@@ -14,6 +14,7 @@ from typing import Any, Callable, Optional
 from aqt.qt import (
     QColor,
     QEvent,
+    QFont,
     QFrame,
     QLinearGradient,
     QObject,
@@ -2090,4 +2091,697 @@ class BattleRewardBackdrop(QWidget):
                 painter.drawEllipse(QPointF(mx, my), m["sz"] * 0.85, m["sz"] * 0.85)
 
         painter.end()
+
+
+# ============================================================================
+# IN-BATTLE DEFEAT — BLOOD DROPLETS, RISING LIQUID POOL & RELIC SHATTER SUITE
+# ============================================================================
+
+
+def _draw_blood_droplet(
+    painter: QPainter,
+    cx: float,
+    cy: float,
+    radius: float,
+    stretch: float,
+    color: QColor,
+    highlight_alpha: int = 110,
+) -> None:
+    """Paint a glossy tapered crimson droplet pointing upward along its fall trail."""
+    path = QPainterPath()
+    top_y = cy - radius * stretch
+    path.moveTo(cx, top_y)
+    path.cubicTo(
+        cx + radius * 0.95,
+        cy - radius * 0.25,
+        cx + radius * 1.05,
+        cy + radius * 0.95,
+        cx,
+        cy + radius,
+    )
+    path.cubicTo(
+        cx - radius * 1.05,
+        cy + radius * 0.95,
+        cx - radius * 0.95,
+        cy - radius * 0.25,
+        cx,
+        top_y,
+    )
+    path.closeSubpath()
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(color)
+    painter.drawPath(path)
+    if highlight_alpha > 0:
+        painter.setBrush(QColor(255, 190, 198, highlight_alpha))
+        painter.drawEllipse(QPointF(cx - radius * 0.26, cy + radius * 0.14), radius * 0.22, radius * 0.34)
+
+
+class DefeatBloodFillOverlay(QWidget):
+    """~2.2s pure-QPainter death sequence over the Battle Arena:
+    1.3s falling blood droplets + rising crimson pool -> 0.5s SLAIN linger -> 0.4s subtle fade into summary."""
+
+    def __init__(
+        self,
+        parent: QWidget,
+        slain_by: str = "",
+        on_finished: Optional[Callable[[], None]] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._slain_by = slain_by
+        self._on_finished = on_finished
+        self._elapsed_ms = 0
+        self._fill_ms = 1300
+        self._linger_ms = 500
+        self._fade_ms = 400
+        self._duration_ms = self._fill_ms + self._linger_ms + self._fade_ms
+        self._phase = 0.0
+        self._done = False
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        parent.installEventFilter(self)
+        self._sync_to_parent()
+
+        rng = random.Random(hash(("blood_fill", slain_by)) & 0xFFFFFFFF)
+        self._drops: list[dict[str, float]] = [
+            {
+                "x": rng.uniform(0.03, 0.97),
+                "y": rng.uniform(-0.85, -0.02),
+                "vy": rng.uniform(0.024, 0.044),
+                "r": rng.uniform(3.4, 6.8),
+                "stretch": rng.uniform(2.2, 3.1),
+                "tint": rng.uniform(0.0, 1.0),
+            }
+            for _ in range(36)
+        ]
+        self._splashes: list[dict[str, float]] = []
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(25)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+        self.show()
+        self.raise_()
+
+    def _sync_to_parent(self) -> None:
+        p = self.parentWidget()
+        if p is not None and p.width() > 0 and p.height() > 0:
+            if self.geometry() != p.rect():
+                self.setGeometry(p.rect())
+
+    def eventFilter(self, obj: Any, event: Any) -> bool:
+        if obj is self.parentWidget() and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            if not self._done:
+                self._sync_to_parent()
+                self.raise_()
+        return super().eventFilter(obj, event)
+
+    def stop(self) -> None:
+        if self._timer.isActive():
+            self._timer.stop()
+
+    def is_active(self) -> bool:
+        return not self._done
+
+    def skip_now(self) -> None:
+        if self._done:
+            return
+        self._done = True
+        self.stop()
+        self.hide()
+        cb = self._on_finished
+        self._on_finished = None
+        self.deleteLater()
+        if cb is not None:
+            QTimer.singleShot(0, cb)
+
+    def mousePressEvent(self, event: Any) -> None:
+        self.skip_now()
+        event.accept()
+
+    def closeEvent(self, event: Any) -> None:
+        self.stop()
+        super().closeEvent(event)
+
+    def _fill_fraction(self) -> float:
+        p = _clamp01(self._elapsed_ms / float(self._fill_ms))
+        return 1.06 * (1.0 - (1.0 - p) ** 2.2)
+
+    def _tick(self) -> None:
+        if self._done:
+            return
+        self._sync_to_parent()
+        self._elapsed_ms += 25
+        self._phase += 0.12
+        if self._elapsed_ms >= self._duration_ms:
+            self.skip_now()
+            return
+
+        surface_norm = 1.0 - self._fill_fraction()
+        for d in self._drops:
+            d["y"] += d["vy"]
+            if d["y"] >= surface_norm and surface_norm > 0.02:
+                if len(self._splashes) < 28:
+                    self._splashes.append({"x": d["x"], "y": surface_norm, "age": 0.0, "r": d["r"] * 1.4})
+                d["y"] = -0.08 - (d["tint"] * 0.25)
+            elif d["y"] > 1.12:
+                d["y"] = -0.08
+
+        next_splashes: list[dict[str, float]] = []
+        for sp in self._splashes:
+            sp["age"] += 0.09
+            if sp["age"] < 1.0:
+                next_splashes.append(sp)
+        self._splashes = next_splashes
+        self.update()
+
+    def paintEvent(self, _event: Any) -> None:
+        w = float(self.width())
+        h = float(self.height())
+        if w < 20 or h < 20:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        fill_frac = self._fill_fraction()
+        if self._elapsed_ms <= self._fill_ms + self._linger_ms:
+            fade_mult = 1.0
+        else:
+            fp = _clamp01((self._elapsed_ms - self._fill_ms - self._linger_ms) / float(self._fade_ms))
+            fade_mult = 1.0 - 0.50 * (fp * fp * (3.0 - 2.0 * fp))
+
+        wash_a = int(68 * _clamp01(self._elapsed_ms / 420.0) * fade_mult)
+        painter.fillRect(QRectF(0.0, 0.0, w, h), QColor(36, 4, 10, wash_a))
+
+        surface_y = h * (1.0 - fill_frac)
+
+        for d in self._drops:
+            dy = d["y"] * h
+            if dy < -20.0 or dy > surface_y + 10.0:
+                continue
+            dx = d["x"] * w
+            d_alpha = int((210 if d["tint"] > 0.4 else 180) * fade_mult)
+            col = QColor(188, 22, 42, d_alpha) if d["tint"] > 0.45 else QColor(142, 14, 30, d_alpha)
+            _draw_blood_droplet(painter, dx, dy, d["r"], d["stretch"], col, int(95 * fade_mult))
+
+        if fill_frac > 0.005:
+            steps = 28
+            amp_scale = max(0.25, 1.0 - max(0.0, fill_frac - 0.85) * 3.5)
+
+            back_path = QPainterPath()
+            back_path.moveTo(0.0, h + 4.0)
+            for i in range(steps + 1):
+                tx = i / float(steps)
+                px = tx * w
+                wy = surface_y - 5.0 + (
+                    math.sin(tx * math.tau * 2.2 - self._phase * 0.95) * 9.0
+                    + math.cos(tx * math.tau * 3.7 + self._phase * 0.65) * 4.5
+                ) * amp_scale
+                back_path.lineTo(px, wy)
+            back_path.lineTo(w, h + 4.0)
+            back_path.closeSubpath()
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(82, 8, 20, int(195 * fade_mult)))
+            painter.drawPath(back_path)
+
+            front_path = QPainterPath()
+            front_path.moveTo(0.0, h + 4.0)
+            crest_pts: list[QPointF] = []
+            for i in range(steps + 1):
+                tx = i / float(steps)
+                px = tx * w
+                wy = surface_y + (
+                    math.sin(tx * math.tau * 2.6 + self._phase * 1.25) * 10.0
+                    + math.sin(tx * math.tau * 5.0 - self._phase * 0.85) * 3.8
+                ) * amp_scale
+                pt = QPointF(px, wy)
+                crest_pts.append(pt)
+                front_path.lineTo(pt)
+            front_path.lineTo(w, h + 4.0)
+            front_path.closeSubpath()
+
+            pool_grad = QLinearGradient(0.0, max(0.0, surface_y), 0.0, h)
+            pool_grad.setColorAt(0.0, QColor(156, 18, 36, int(226 * fade_mult)))
+            pool_grad.setColorAt(0.32, QColor(108, 10, 24, int(236 * fade_mult)))
+            pool_grad.setColorAt(1.0, QColor(42, 4, 12, int(244 * fade_mult)))
+            painter.setBrush(pool_grad)
+            painter.drawPath(front_path)
+
+            if surface_y > -10.0:
+                rim_path = QPainterPath()
+                rim_path.moveTo(crest_pts[0])
+                for pt in crest_pts[1:]:
+                    rim_path.lineTo(pt)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(QPen(QColor(232, 68, 86, int(165 * fade_mult)), 2.2))
+                painter.drawPath(rim_path)
+
+        for sp in self._splashes:
+            sx = sp["x"] * w
+            sy = sp["y"] * h
+            age = sp["age"]
+            sa = int(195 * (1.0 - age) * fade_mult)
+            if sa <= 4:
+                continue
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(224, 58, 76, sa))
+            spread = sp["r"] * (1.2 + age * 2.4)
+            lift = sp["r"] * 2.1 * math.sin(age * math.pi)
+            painter.drawEllipse(QPointF(sx - spread, sy - lift), 2.3 * (1.0 - age * 0.4), 2.3 * (1.0 - age * 0.4))
+            painter.drawEllipse(QPointF(sx + spread, sy - lift * 0.9), 2.1 * (1.0 - age * 0.4), 2.1 * (1.0 - age * 0.4))
+
+        if self._elapsed_ms >= 920:
+            crest_in = _clamp01((self._elapsed_ms - 920) / 360.0)
+            crest_out = 1.0
+            if self._elapsed_ms > self._fill_ms + self._linger_ms:
+                crest_out = 1.0 - _clamp01((self._elapsed_ms - self._fill_ms - self._linger_ms) / 320.0)
+            ca = crest_in * crest_out
+            if ca > 0.02:
+                rg = QRadialGradient(QPointF(w * 0.5, h * 0.48), min(w, h) * 0.34)
+                rg.setColorAt(0.0, QColor(18, 2, 6, int(175 * ca)))
+                rg.setColorAt(1.0, QColor(18, 2, 6, 0))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(rg)
+                painter.drawEllipse(QPointF(w * 0.5, h * 0.48), min(w, h) * 0.34, min(w, h) * 0.20)
+
+                f_main = QFont("Segoe UI", 34, QFont.Weight.Black)
+                f_main.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 8.0)
+                painter.setFont(f_main)
+                painter.setPen(QColor(255, 228, 232, int(245 * ca)))
+                painter.drawText(QRectF(0.0, h * 0.37, w, 64.0), Qt.AlignmentFlag.AlignCenter, "SLAIN")
+
+                if self._slain_by:
+                    f_sub = QFont("Segoe UI", 11, QFont.Weight.DemiBold)
+                    painter.setFont(f_sub)
+                    painter.setPen(QColor(255, 168, 178, int(210 * ca)))
+                    painter.drawText(
+                        QRectF(0.0, h * 0.37 + 58.0, w, 28.0),
+                        Qt.AlignmentFlag.AlignCenter,
+                        f"FELLED BY {self._slain_by.upper()}",
+                    )
+
+        painter.end()
+
+
+class DefeatStageBackdrop(QWidget):
+    """Translucent ambient defeat overlay framing the floating summary card so battle edges stay dimly visible."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._phase = 0.0
+        rng = random.Random(0xD3F3A7)
+        self._edge_drops: list[dict[str, float]] = []
+        for idx in range(18):
+            side_x = rng.uniform(0.02, 0.20) if idx % 2 == 0 else rng.uniform(0.80, 0.98)
+            self._edge_drops.append(
+                {
+                    "x": side_x,
+                    "y": rng.uniform(0.0, 1.0),
+                    "vy": rng.uniform(0.005, 0.011),
+                    "r": rng.uniform(2.6, 4.8),
+                    "stretch": rng.uniform(2.2, 3.0),
+                }
+            )
+        self._timer = QTimer(self)
+        self._timer.setInterval(33)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+
+    def stop(self) -> None:
+        if self._timer.isActive():
+            self._timer.stop()
+
+    def hideEvent(self, event: Any) -> None:
+        self.stop()
+        super().hideEvent(event)
+
+    def closeEvent(self, event: Any) -> None:
+        self.stop()
+        super().closeEvent(event)
+
+    def _tick(self) -> None:
+        self._phase = (self._phase + 0.045) % (math.tau * 200.0)
+        for d in self._edge_drops:
+            d["y"] += d["vy"]
+            if d["y"] > 1.08:
+                d["y"] = -0.06
+        self.update()
+
+    def paintEvent(self, _event: Any) -> None:
+        w = float(self.width())
+        h = float(self.height())
+        if w < 20 or h < 20:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        vg = QRadialGradient(QPointF(w * 0.5, h * 0.5), max(w, h) * 0.62)
+        vg.setColorAt(0.0, QColor(28, 4, 10, 118))
+        vg.setColorAt(0.68, QColor(48, 6, 14, 134))
+        vg.setColorAt(1.0, QColor(24, 3, 8, 178))
+        painter.fillRect(QRectF(0.0, 0.0, w, h), vg)
+
+        low_y = h * 0.90
+        steps = 22
+        pool = QPainterPath()
+        pool.moveTo(0.0, h)
+        for i in range(steps + 1):
+            tx = i / float(steps)
+            wy = low_y + math.sin(tx * math.tau * 2.0 + self._phase) * 4.5
+            pool.lineTo(tx * w, wy)
+        pool.lineTo(w, h)
+        pool.closeSubpath()
+        lg = QLinearGradient(0.0, low_y, 0.0, h)
+        lg.setColorAt(0.0, QColor(124, 14, 30, 96))
+        lg.setColorAt(1.0, QColor(52, 5, 14, 148))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(lg)
+        painter.drawPath(pool)
+
+        for d in self._edge_drops:
+            _draw_blood_droplet(
+                painter,
+                d["x"] * w,
+                d["y"] * h,
+                d["r"],
+                d["stretch"],
+                QColor(176, 22, 42, 148),
+                highlight_alpha=68,
+            )
+
+        painter.end()
+
+
+class BloodFillSummaryCard(QFrame):
+    """Floating dark-obsidian glass summary card whose interior slowly fills with living crimson liquid."""
+
+    def __init__(self, parent: Optional[QWidget] = None, radius: int = 14) -> None:
+        super().__init__(parent)
+        self._radius = float(radius)
+        self._phase = 0.0
+        self._fill = 0.06
+        rng = random.Random(0xB100DC)
+        self._drops: list[dict[str, float]] = [
+            {
+                "x": rng.uniform(0.06, 0.94),
+                "y": rng.uniform(-0.30, 0.35),
+                "vy": rng.uniform(0.011, 0.020),
+                "r": rng.uniform(2.2, 3.8),
+            }
+            for _ in range(11)
+        ]
+        self._bubbles: list[dict[str, float]] = [
+            {
+                "x": rng.uniform(0.08, 0.92),
+                "y": rng.uniform(0.45, 0.98),
+                "vy": rng.uniform(-0.0055, -0.0022),
+                "r": rng.uniform(1.6, 3.4),
+                "ph": rng.uniform(0.0, math.tau),
+            }
+            for _ in range(16)
+        ]
+        self._timer = QTimer(self)
+        self._timer.setInterval(30)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+
+    def stop(self) -> None:
+        if self._timer.isActive():
+            self._timer.stop()
+
+    def hideEvent(self, event: Any) -> None:
+        self.stop()
+        super().hideEvent(event)
+
+    def closeEvent(self, event: Any) -> None:
+        self.stop()
+        super().closeEvent(event)
+
+    def _tick(self) -> None:
+        self._phase = (self._phase + 0.075) % (math.tau * 200.0)
+        if self._fill < 0.86:
+            self._fill = min(0.86, self._fill + 0.0044)
+        surf_norm = 1.0 - self._fill
+        for d in self._drops:
+            d["y"] += d["vy"]
+            if d["y"] > max(0.10, surf_norm + 0.02):
+                d["y"] = -0.04
+        for b in self._bubbles:
+            b["y"] += b["vy"]
+            b["ph"] += 0.08
+            if b["y"] < surf_norm + 0.03:
+                b["y"] = 0.98
+        self.update()
+
+    def paintEvent(self, _event: Any) -> None:
+        w = float(self.width())
+        h = float(self.height())
+        if w < 24 or h < 24:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        rect = QRectF(1.0, 1.0, w - 2.0, h - 2.0)
+        clip = QPainterPath()
+        clip.addRoundedRect(rect, self._radius, self._radius)
+
+        painter.save()
+        painter.setClipPath(clip)
+
+        bg = QLinearGradient(0.0, 0.0, 0.0, h)
+        bg.setColorAt(0.0, QColor(18, 14, 22, 226))
+        bg.setColorAt(1.0, QColor(14, 10, 16, 232))
+        painter.fillRect(rect, bg)
+
+        live_fill = self._fill + 0.015 * math.sin(self._phase * 0.7)
+        surf_y = h * (1.0 - live_fill)
+        for d in self._drops:
+            dy = d["y"] * h
+            if dy < 2.0 or dy > surf_y + 6.0:
+                continue
+            _draw_blood_droplet(
+                painter,
+                d["x"] * w,
+                dy,
+                d["r"],
+                2.5,
+                QColor(178, 24, 44, 155),
+                highlight_alpha=70,
+            )
+
+        steps = 26
+        back_wave = QPainterPath()
+        back_wave.moveTo(0.0, h + 2.0)
+        for i in range(steps + 1):
+            tx = i / float(steps)
+            wy = surf_y - 3.5 + math.sin(tx * math.tau * 2.0 - self._phase * 0.9) * 5.0
+            back_wave.lineTo(tx * w, wy)
+        back_wave.lineTo(w, h + 2.0)
+        back_wave.closeSubpath()
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(88, 10, 22, 118))
+        painter.drawPath(back_wave)
+
+        front_wave = QPainterPath()
+        front_wave.moveTo(0.0, h + 2.0)
+        crest_pts: list[QPointF] = []
+        for i in range(steps + 1):
+            tx = i / float(steps)
+            wy = surf_y + math.sin(tx * math.tau * 2.4 + self._phase * 1.15) * 5.5 + math.cos(tx * math.tau * 4.5 - self._phase) * 2.0
+            pt = QPointF(tx * w, wy)
+            crest_pts.append(pt)
+            front_wave.lineTo(pt)
+        front_wave.lineTo(w, h + 2.0)
+        front_wave.closeSubpath()
+
+        liq = QLinearGradient(0.0, max(0.0, surf_y), 0.0, h)
+        liq.setColorAt(0.0, QColor(142, 18, 36, 128))
+        liq.setColorAt(0.45, QColor(94, 10, 24, 156))
+        liq.setColorAt(1.0, QColor(48, 5, 14, 178))
+        painter.setBrush(liq)
+        painter.drawPath(front_wave)
+
+        rim = QPainterPath()
+        rim.moveTo(crest_pts[0])
+        for pt in crest_pts[1:]:
+            rim.lineTo(pt)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor(228, 62, 82, 145), 1.6))
+        painter.drawPath(rim)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        for b in self._bubbles:
+            by = b["y"] * h
+            if by < surf_y + 8.0:
+                continue
+            bx = (b["x"] + math.sin(b["ph"]) * 0.008) * w
+            painter.setBrush(QColor(235, 96, 112, 46))
+            painter.drawEllipse(QPointF(bx, by), b["r"], b["r"])
+
+        painter.restore()
+
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor(178, 42, 60, 225), 1.8))
+        painter.drawRoundedRect(rect, self._radius, self._radius)
+        painter.setPen(QPen(QColor(255, 180, 190, 48), 1.0))
+        painter.drawLine(QPointF(self._radius, 2.0), QPointF(w - self._radius, 2.0))
+
+        painter.end()
+
+
+class RelicShatterTile(QWidget):
+    """Compact icon tile that automatically cracks & dissolves a lost Relic into rarity dust + payout pill."""
+
+    def __init__(
+        self,
+        relic_id: str,
+        rarity_hex: str,
+        payout_text: str,
+        delay_ms: int = 420,
+        animate: bool = True,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setFixedSize(78, 86)
+        self._relic_id = relic_id
+        self._rarity_col = QColor(rarity_hex)
+        self._payout_text = payout_text
+        self._delay_ms = max(0, int(delay_ms))
+        self._elapsed_ms = 0
+        self._crack_ms = 220
+        self._burst_ms = 620
+        self._total_ms = self._delay_ms + self._crack_ms + self._burst_ms
+        self._done = not animate
+
+        self._pix_alive = load_pixmap("relics", relic_id, 54, 54, border_radius=9, border_hex=rarity_hex)
+        self._pix_dead = load_pixmap("relics", relic_id, 54, 54, border_radius=9, border_hex="#5A3340")
+
+        rng = random.Random(hash(("shatter", relic_id, delay_ms)) & 0xFFFFFFFF)
+        self._sparks: list[dict[str, float]] = [
+            {
+                "ox": rng.uniform(-22.0, 22.0),
+                "oy": rng.uniform(-20.0, 20.0),
+                "vx": rng.uniform(-34.0, 34.0),
+                "vy": rng.uniform(-54.0, -14.0),
+                "sz": rng.uniform(1.8, 3.8),
+                "red": 1.0 if idx % 3 == 0 else 0.0,
+            }
+            for idx in range(24)
+        ]
+
+        self._timer: Optional[QTimer] = None
+        if animate:
+            self._timer = QTimer(self)
+            self._timer.setInterval(25)
+            self._timer.timeout.connect(self._tick)
+            self._timer.start()
+
+    def stop(self) -> None:
+        if self._timer is not None and self._timer.isActive():
+            self._timer.stop()
+
+    def hideEvent(self, event: Any) -> None:
+        self.stop()
+        super().hideEvent(event)
+
+    def closeEvent(self, event: Any) -> None:
+        self.stop()
+        super().closeEvent(event)
+
+    def _tick(self) -> None:
+        self._elapsed_ms += 25
+        if self._elapsed_ms >= self._total_ms:
+            self._done = True
+            self.stop()
+        self.update()
+
+    def paintEvent(self, _event: Any) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        w = float(self.width())
+        icon_x = (w - 54.0) * 0.5
+        icon_y = 6.0
+
+        if self._done:
+            painter.save()
+            painter.setOpacity(0.46)
+            painter.drawPixmap(int(icon_x), int(icon_y), self._pix_dead)
+            painter.restore()
+
+            painter.setPen(QPen(QColor(224, 72, 92, 165), 1.6))
+            painter.drawLine(QPointF(icon_x + 10.0, icon_y + 10.0), QPointF(icon_x + 30.0, icon_y + 28.0))
+            painter.drawLine(QPointF(icon_x + 30.0, icon_y + 28.0), QPointF(icon_x + 44.0, icon_y + 44.0))
+            painter.drawLine(QPointF(icon_x + 30.0, icon_y + 28.0), QPointF(icon_x + 18.0, icon_y + 42.0))
+
+            self._draw_payout_pill(painter, 1.0)
+            painter.end()
+            return
+
+        if self._elapsed_ms < self._delay_ms:
+            painter.drawPixmap(int(icon_x), int(icon_y), self._pix_alive)
+            painter.end()
+            return
+
+        t = self._elapsed_ms - self._delay_ms
+        if t < self._crack_ms:
+            p = _clamp01(t / float(self._crack_ms))
+            jx = math.sin(t * 0.16) * 3.8 * (1.0 - p * 0.3)
+            jy = math.cos(t * 0.21) * 2.5
+            painter.drawPixmap(int(icon_x + jx), int(icon_y + jy), self._pix_alive)
+
+            painter.setPen(QPen(QColor(255, 92, 112, int(235 * p)), 2.2))
+            cx, cy = icon_x + 27.0 + jx, icon_y + 27.0 + jy
+            painter.drawLine(QPointF(cx - 16.0 * p, cy - 16.0 * p), QPointF(cx, cy))
+            painter.drawLine(QPointF(cx, cy), QPointF(cx + 16.0 * p, cy + 16.0 * p))
+            painter.drawLine(QPointF(cx, cy), QPointF(cx - 12.0 * p, cy + 14.0 * p))
+            painter.drawLine(QPointF(cx, cy), QPointF(cx + 14.0 * p, cy - 11.0 * p))
+
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(255, 110, 128, int(130 * p)))
+            painter.drawRoundedRect(QRectF(icon_x + jx, icon_y + jy, 54.0, 54.0), 9.0, 9.0)
+            painter.end()
+            return
+
+        bp = _clamp01((t - self._crack_ms) / float(self._burst_ms))
+        eased = 1.0 - (1.0 - bp) ** 2.0
+
+        painter.save()
+        painter.setOpacity(max(0.46, 1.0 - 0.54 * eased))
+        painter.drawPixmap(int(icon_x), int(icon_y), self._pix_dead if bp > 0.3 else self._pix_alive)
+        painter.restore()
+
+        painter.setPen(QPen(QColor(224, 72, 92, int(165 * eased)), 1.6))
+        painter.drawLine(QPointF(icon_x + 10.0, icon_y + 10.0), QPointF(icon_x + 30.0, icon_y + 28.0))
+        painter.drawLine(QPointF(icon_x + 30.0, icon_y + 28.0), QPointF(icon_x + 44.0, icon_y + 44.0))
+        painter.drawLine(QPointF(icon_x + 30.0, icon_y + 28.0), QPointF(icon_x + 18.0, icon_y + 42.0))
+
+        cx, cy = icon_x + 27.0, icon_y + 27.0
+        painter.setPen(Qt.PenStyle.NoPen)
+        for sp in self._sparks:
+            sa = int(235 * (1.0 - bp))
+            if sa <= 4:
+                continue
+            sx = cx + sp["ox"] + sp["vx"] * eased
+            sy = cy + sp["oy"] + sp["vy"] * eased
+            sc = QColor(235, 68, 86, sa) if sp["red"] > 0.5 else QColor(
+                self._rarity_col.red(), self._rarity_col.green(), self._rarity_col.blue(), sa
+            )
+            painter.setBrush(sc)
+            _draw_diamond(painter, sx, sy, sp["sz"] * (1.0 - 0.35 * bp))
+
+        self._draw_payout_pill(painter, eased)
+        painter.end()
+
+    def _draw_payout_pill(self, painter: QPainter, alpha_frac: float) -> None:
+        if alpha_frac <= 0.04:
+            return
+        w = float(self.width())
+        pill_rect = QRectF(3.0, 64.0, w - 6.0, 19.0)
+        painter.setBrush(QColor(24, 18, 28, int(220 * alpha_frac)))
+        painter.setPen(QPen(QColor(148, 88, 108, int(190 * alpha_frac)), 1.0))
+        painter.drawRoundedRect(pill_rect, 5.0, 5.0)
+        f = QFont("Segoe UI", 8, QFont.Weight.Bold)
+        painter.setFont(f)
+        painter.setPen(QColor(236, 224, 232, int(245 * alpha_frac)))
+        painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, self._payout_text)
 

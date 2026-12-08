@@ -42,6 +42,7 @@ from aqt.qt import (
 
 from ..engine.content import RARITY_COLORS, build_relic_tooltip_html, build_rich_tooltip_html
 from .assets import load_pixmap
+from .node_effects import DefeatBloodFillOverlay
 
 _FRONTLINE_CLASSES = {"vanguard", "siegebreaker", "sentinel", "astral_warden"}
 _MELEE_VFX = {"melee_slash", "shield_slam", "molten_smash", "starfall_slash"}
@@ -1221,6 +1222,7 @@ class BattleArenaWidget(QWidget):
         initial_speed: float = 1.0,
         on_speed_changed: Optional[Callable[[float], None]] = None,
         reward_widget_factory: Optional[Callable[[], QWidget]] = None,
+        defeat_widget_factory: Optional[Callable[[], QWidget]] = None,
         start_at_rewards: bool = False,
         on_battle_watched: Optional[Callable[[], None]] = None,
         is_boss_chest: bool = False,
@@ -1231,9 +1233,11 @@ class BattleArenaWidget(QWidget):
         self._on_finished = on_finished
         self._on_speed_changed = on_speed_changed
         self._reward_widget_factory = reward_widget_factory
+        self._defeat_widget_factory = defeat_widget_factory
         self._on_battle_watched = on_battle_watched
         self._is_boss_chest = bool(is_boss_chest)
         self._chest_overlay: Optional[_LootChestOverlayWidget] = None
+        self._blood_overlay: Optional[DefeatBloodFillOverlay] = None
         self._reward_overlay: Optional[QWidget] = None
         self._chest_delay_timer: Optional[QTimer] = None
         self._index: int = 0
@@ -1349,8 +1353,16 @@ class BattleArenaWidget(QWidget):
 
         self._set_speed(self._speed, persist=False)
         self._log_opening_header()
-        if start_at_rewards and self._reward_widget_factory is not None and bool(self._replay.get("victory", False)):
-            # Reopened Campfire after already watching this fight: jump straight to frosted Reward Cards + full Log!
+        won_replay = bool(self._replay.get("victory", False))
+        can_jump_inline = (
+            start_at_rewards
+            and (
+                (won_replay and self._reward_widget_factory is not None)
+                or ((not won_replay) and self._defeat_widget_factory is not None)
+            )
+        )
+        if can_jump_inline:
+            # Reopened Campfire after already watching this fight: jump straight to inline Reward/Defeat overlay + full Log!
             for ev in self._events:
                 self._log_event(ev)
             self._index = len(self._events)
@@ -1650,6 +1662,14 @@ class BattleArenaWidget(QWidget):
         if self._chest_overlay is not None:
             self._stage_host.remove_overlay(self._chest_overlay)
             self._chest_overlay = None
+        if self._blood_overlay is not None:
+            try:
+                self._blood_overlay.stop()
+                self._blood_overlay.hide()
+                self._blood_overlay.deleteLater()
+            except RuntimeError:
+                pass
+            self._blood_overlay = None
         if self._reward_overlay is not None:
             self._stage_host.remove_overlay(self._reward_overlay)
             self._reward_overlay = None
@@ -1679,6 +1699,25 @@ class BattleArenaWidget(QWidget):
         self._stage_host.add_overlay(self._reward_overlay)
         self._reward_overlay.show()
 
+    def _begin_defeat_blood_fill(self) -> None:
+        self._chest_delay_timer = None
+        if not self._finished or self._defeat_widget_factory is None:
+            return
+        slain_by = str(self._replay.get("enemy_name", ""))
+        self._blood_overlay = DefeatBloodFillOverlay(
+            self._stage_host,
+            slain_by=slain_by,
+            on_finished=self._show_defeat_summary,
+        )
+
+    def _show_defeat_summary(self) -> None:
+        self._blood_overlay = None
+        if self._defeat_widget_factory is None or not self._finished:
+            return
+        self._reward_overlay = self._defeat_widget_factory()
+        self._stage_host.add_overlay(self._reward_overlay)
+        self._reward_overlay.show()
+
     def _complete(self, immediate_rewards: bool = False) -> None:
         if self._finished:
             return
@@ -1689,6 +1728,8 @@ class BattleArenaWidget(QWidget):
         won = bool(self._replay.get("victory", False))
         rounds_n = int(self._replay.get("rounds", 0))
         has_inline_rewards = won and (self._reward_widget_factory is not None)
+        has_inline_defeat = (not won) and (self._defeat_widget_factory is not None)
+        has_inline_overlay = has_inline_rewards or has_inline_defeat
         if won:
             end_banner = (
                 f"★ VICTORY in {rounds_n} Round(s)!"
@@ -1705,9 +1746,17 @@ class BattleArenaWidget(QWidget):
                 f"<span style='color:#6BBF7A; font-weight:800;'>★ VICTORY after {rounds_n} round(s)!</span>"
             )
         else:
-            end_banner = f"☠ SQUAD FALLEN (Round {rounds_n}) — Review the Action Log or click Continue →"
+            end_banner = (
+                f"☠ SLAIN (Round {rounds_n})"
+                if has_inline_defeat
+                else f"☠ SQUAD FALLEN (Round {rounds_n}) — Review the Action Log or click Continue →"
+            )
             self._canvas.set_end_banner(end_banner, "#FF5A67")
-            self._progress_lbl.setText("☠ SQUAD FALLEN — Click Continue → to view Post-Defeat Summary.")
+            self._progress_lbl.setText(
+                "☠ SLAIN — Review summary above or click ↻ Replay to rewatch."
+                if has_inline_defeat
+                else "☠ SQUAD FALLEN — Click Continue → to view Post-Defeat Summary."
+            )
             self._append_log_html(
                 f"<span style='color:#FF5A67; font-weight:800;'>☠ SQUAD FALLEN on Round {rounds_n}.</span>"
             )
@@ -1720,7 +1769,7 @@ class BattleArenaWidget(QWidget):
         self._btn_pause.setVisible(False)
         self._btn_skip.setVisible(False)
         self._btn_replay.setVisible(True)
-        self._btn_continue.setVisible(not has_inline_rewards)
+        self._btn_continue.setVisible(not has_inline_overlay)
 
         if self._on_battle_watched is not None:
             self._on_battle_watched()
@@ -1733,6 +1782,14 @@ class BattleArenaWidget(QWidget):
                 self._chest_delay_timer.setSingleShot(True)
                 self._chest_delay_timer.timeout.connect(self._begin_chest_reveal)
                 self._chest_delay_timer.start(480)
+        elif has_inline_defeat:
+            if immediate_rewards:
+                self._show_defeat_summary()
+            else:
+                self._chest_delay_timer = QTimer(self)
+                self._chest_delay_timer.setSingleShot(True)
+                self._chest_delay_timer.timeout.connect(self._begin_defeat_blood_fill)
+                self._chest_delay_timer.start(320)
 
     def _restart_replay(self) -> None:
         self._beat_timer.stop()

@@ -896,6 +896,10 @@ class TestWorldAndPersistence(unittest.TestCase):
                 "OutpostActionBurstOverlay",
                 "BattleRewardBackdrop",
                 "BattleRewardClaimOverlay",
+                "DefeatBloodFillOverlay",
+                "DefeatStageBackdrop",
+                "BloodFillSummaryCard",
+                "RelicShatterTile",
             }.issubset(fx_classes.keys())
         )
         # Regression checks: centered resize sync + crash-safe deferred callbacks after deleteLater()
@@ -907,6 +911,7 @@ class TestWorldAndPersistence(unittest.TestCase):
             "ConvoyResolveOverlay",
             "OutpostActionBurstOverlay",
             "BattleRewardClaimOverlay",
+            "DefeatBloodFillOverlay",
         ):
             skip_fn = next(
                 n for n in fx_classes[ov_name].body if isinstance(n, ast.FunctionDef) and n.name == "skip_now"
@@ -915,6 +920,14 @@ class TestWorldAndPersistence(unittest.TestCase):
             self.assertIn("self.deleteLater()", skip_src)
             self.assertIn("QTimer.singleShot(0, cb)", skip_src)
             self.assertLess(skip_src.index("self.deleteLater()"), skip_src.index("QTimer.singleShot(0, cb)"))
+
+        arena_src = (ui_dir / "battle_arena.py").read_text(encoding="utf-8")
+        self.assertIn("defeat_widget_factory", arena_src)
+        self.assertIn("DefeatBloodFillOverlay", arena_src)
+        self.assertIn("_begin_defeat_blood_fill", arena_src)
+        self.assertIn("def _build_battle_defeat_overlay", camp_src)
+        self.assertIn("BloodFillSummaryCard", camp_src)
+        self.assertIn("RelicShatterTile", camp_src)
 
         fx_ids = {
             *(n.id for n in ast.walk(fx_tree) if isinstance(n, ast.Name)),

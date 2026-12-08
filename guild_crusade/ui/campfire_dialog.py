@@ -127,10 +127,13 @@ from .map_canvas import RegionMapCanvas
 from .node_effects import (
     SHRINE_MOOD_COLORS,
     BattleRewardBackdrop,
+    BloodFillSummaryCard,
     ConvoyCrateDropCover,
     ConvoyStageBackdrop,
+    DefeatStageBackdrop,
     OutpostStageBackdrop,
     RarePrismaticCard,
+    RelicShatterTile,
     ShrineStageBackdrop,
     install_hover_tracker,
 )
@@ -4711,8 +4714,8 @@ class CampfireDialog(QDialog):
                 bool(offer.get("battle_watched", False)) or (self._battle_revealed_id == offer_token)
             )
 
-            # Skirmish & Region Boss Victory: rewards live DIRECTLY inside BattleArenaWidget over the frosted battlefield!
-            if kind in ("skirmish", "boss_victory"):
+            # Skirmish, Region Boss Victory & Region Defeat: inline overlays live DIRECTLY inside BattleArenaWidget!
+            if kind in ("skirmish", "boss_victory", "region_defeat"):
                 self._decision_spotlight.overlay.set_active(False)
                 self._header.setVisible(False)
                 self._tabs.setVisible(False)
@@ -4727,20 +4730,35 @@ class CampfireDialog(QDialog):
                         self._storage.save_state(self._state)
 
                 if replay is not None:
-                    arena = BattleArenaWidget(
-                        replay,
-                        on_finished=lambda: None,
-                        initial_speed=self._config.battle_speed,
-                        on_speed_changed=self._on_battle_speed_changed,
-                        reward_widget_factory=lambda o=offer, anim=(not already_watched): self._build_battle_reward_overlay(
-                            o, animate_deal=anim
-                        ),
-                        start_at_rewards=already_watched,
-                        on_battle_watched=_mark_battle_watched,
-                        is_boss_chest=(kind == "boss_victory"),
-                    )
+                    if kind == "region_defeat":
+                        arena = BattleArenaWidget(
+                            replay,
+                            on_finished=lambda: None,
+                            initial_speed=self._config.battle_speed,
+                            on_speed_changed=self._on_battle_speed_changed,
+                            defeat_widget_factory=lambda o=offer, anim=(not already_watched): self._build_battle_defeat_overlay(
+                                o, animate_shatter=anim
+                            ),
+                            start_at_rewards=already_watched,
+                            on_battle_watched=_mark_battle_watched,
+                        )
+                    else:
+                        arena = BattleArenaWidget(
+                            replay,
+                            on_finished=lambda: None,
+                            initial_speed=self._config.battle_speed,
+                            on_speed_changed=self._on_battle_speed_changed,
+                            reward_widget_factory=lambda o=offer, anim=(not already_watched): self._build_battle_reward_overlay(
+                                o, animate_deal=anim
+                            ),
+                            start_at_rewards=already_watched,
+                            on_battle_watched=_mark_battle_watched,
+                            is_boss_chest=(kind == "boss_victory"),
+                        )
                     self._active_arena = arena
                     self._battle_stage_layout.addWidget(arena, 1)
+                elif kind == "region_defeat":
+                    self._render_defeat_fullscreen(offer)
                 else:
                     self._battle_stage_layout.addWidget(
                         self._build_battle_reward_overlay(offer, animate_deal=False), 1
@@ -6521,8 +6539,8 @@ class CampfireDialog(QDialog):
         root.addWidget(self._build_fullscreen_loadout_hp_bar())
         self._battle_stage_layout.addWidget(outer, 1)
 
-    def _render_defeat_fullscreen(self, offer: dict[str, Any]) -> None:
-        """Whole-frame zero-scroll Post-Defeat / Death Summary detailing Kept Relics, Dismantled Payouts & Expired Buffs."""
+    def _build_battle_defeat_overlay(self, offer: dict[str, Any], animate_shatter: bool = True) -> QWidget:
+        """Compact, low-text floating Death Summary card with continuing blood-fill & auto-shattering lost Relics."""
         st = self._state
         cont = st.continent
         kept_ids = [r for r in offer.get("kept_relics", []) if r in RELICS]
@@ -6533,134 +6551,186 @@ class CampfireDialog(QDialog):
         cleared_tonics = [t for t in offer.get("cleared_tonics", []) if t in WAR_TONICS]
         kept_banishes = int(offer.get("kept_banishes", getattr(cont, "wheel_banishes", 0) if cont else 0))
         reg_num = int(offer.get("region_number", (cont.region_index + 1) if cont else 1))
-        cont_num = int(offer.get("continent_number", cont.number if cont else 1))
         ins_total = int(offer.get("lessons_insight", 45))
         sal_total = int(offer.get("lessons_salvage", 40))
 
-        outer = QWidget()
-        root = QVBoxLayout(outer)
-        root.setContentsMargins(22, 14, 22, 14)
-        root.setSpacing(11)
+        replay = offer.get("battle_replay")
+        slain_by = str(replay.get("enemy_name", "")) if isinstance(replay, dict) else ""
+        if not slain_by:
+            raw_t = str(offer.get("title", ""))
+            slain_by = raw_t.split("—", 1)[-1].strip() if "—" in raw_t else "Frontier Foes"
 
-        # 1. Crimson Post-Defeat Header Banner + Recovery Payout + Replay Button
-        hdr = QFrame()
-        hdr.setProperty("class", "gameCardDanger")
-        hl = QHBoxLayout(hdr)
-        hl.setContentsMargins(16, 11, 16, 11)
-        hl.setSpacing(14)
+        backdrop = DefeatStageBackdrop()
+        outer_lay = QVBoxLayout(backdrop)
+        outer_lay.setContentsMargins(16, 12, 16, 12)
+        outer_lay.setSpacing(0)
 
-        em = QLabel()
-        em.setStyleSheet("border: none; background: transparent;")
-        em.setPixmap(load_pixmap("emblems", "defeat_banner", 60, 60, border_radius=10, border_hex="#E06C75"))
-        hl.addWidget(em)
+        card = BloodFillSummaryCard(radius=14)
+        card.setFixedWidth(568)
+        card.setStyleSheet("QFrame { background: transparent; border: none; }")
+        cl = QVBoxLayout(card)
+        cl.setContentsMargins(20, 16, 20, 16)
+        cl.setSpacing(12)
 
-        tcol = QVBoxLayout()
-        tcol.setSpacing(3)
-        eyebrow = QLabel(f"☠ EXPEDITION REPELLED  •  CONTINENT {cont_num} REGION {reg_num} REFRESHED")
-        eyebrow.setStyleSheet("font-size: 9.5px; font-weight: 800; color: #FF8A93; letter-spacing: 0.7px;")
-        tl = QLabel(str(offer.get("title", "Expedition Repelled")))
-        tl.setStyleSheet("font-size: 16.5px; font-weight: 800; color: #FFE4E6;")
-        sub_row = QHBoxLayout()
-        sub_row.setSpacing(6)
-        sub_row.addWidget(_make_pill(f"✦ +{ins_total} Insight Recovered", "#56D4E0", "#102833"))
-        sub_row.addWidget(_make_pill(f"◈ +{sal_total} Salvage Recovered", "#C084FC", "#241634"))
-        sub_row.addWidget(_make_pill("♥ Squad Restored 100%", "#6BBF7A", "#10291D"))
-        sub_row.addStretch(1)
-        tcol.addWidget(eyebrow)
-        tcol.addWidget(tl)
-        tcol.addLayout(sub_row)
-        hl.addLayout(tcol, 1)
+        # 1. Clean Dramatic Header (Zero Prose)
+        hdr_col = QVBoxLayout()
+        hdr_col.setSpacing(3)
+        slain_lbl = QLabel("☠  SLAIN")
+        slain_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        slain_lbl.setStyleSheet(
+            "font-size: 22px; font-weight: 900; color: #FFE4E6; letter-spacing: 3px; "
+            "border: none; background: transparent;"
+        )
+        hdr_col.addWidget(slain_lbl)
 
-        if offer.get("battle_replay") is not None:
-            rep_btn = QPushButton("↻ Replay Battle")
-            rep_btn.setObjectName("shopBuyBtn")
-            rep_btn.setMinimumHeight(36)
-            rep_btn.clicked.connect(lambda _c=False: self._rewatch_battle())
-            hl.addWidget(rep_btn)
-        root.addWidget(hdr)
+        by_lbl = QLabel(f"Felled by {slain_by}  •  Region {reg_num} Restarted")
+        by_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        by_lbl.setStyleSheet(
+            "font-size: 11px; font-weight: 700; color: #FDA4AF; border: none; background: transparent;"
+        )
+        hdr_col.addWidget(by_lbl)
+        cl.addLayout(hdr_col)
 
-        # 2. Two Balanced Side-by-Side Columns: Left = Kept Items, Right = Dismantled & Expired
-        cols = QHBoxLayout()
-        cols.setSpacing(14)
+        # 2. Compact Status Pill Strip (Instant visual clarity, full safety details on hover)
+        pills_row = QHBoxLayout()
+        pills_row.setSpacing(6)
+        pills_row.addStretch(1)
 
-        # --- Left Column: KEPT FOR RETRY ---
-        left_box = QFrame()
-        left_box.setStyleSheet("QFrame { background-color: #141C26; border: 1.5px solid #2A5C48; border-radius: 11px; }")
-        ll = QVBoxLayout(left_box)
-        ll.setContentsMargins(14, 12, 14, 12)
-        ll.setSpacing(8)
+        reset_pill = _make_pill(f"↻ Region {reg_num} Reset", "#FF8A93", "#2E1019")
+        reset_pill.setToolTip(
+            build_rich_tooltip_html(
+                f"Region {reg_num} Checkpoint Reset",
+                subtitle="PROGRESS SAFEGUARDED",
+                bullets=[
+                    ("Reset", f"Region {reg_num} map route refreshed"),
+                    ("Kept Forever", "Earlier Regions, Citadel, Hero Ranks, Forge Tiers & Wonders"),
+                ],
+                accent_hex="#FF8A93",
+            )
+        )
+        pills_row.addWidget(reset_pill)
+        pills_row.addWidget(_make_pill("♥ 100% HP", "#6BBF7A", "#10291D"))
+        pills_row.addWidget(_make_pill(f"✦ +{ins_total} Insight", "#56D4E0", "#102833"))
+        pills_row.addWidget(_make_pill(f"◈ +{sal_total} Salvage", "#C084FC", "#241634"))
+        pills_row.addStretch(1)
+        cl.addLayout(pills_row)
 
-        lhdr = QLabel(f"🛡 KEPT FOR RETRY ({len(kept_ids)} RELICS)  —  TOP 50% HIGHEST RARITY (MIN 2)")
-        lhdr.setStyleSheet("font-size: 11px; font-weight: 800; color: #6BBF7A; letter-spacing: 0.4px; border: none;")
-        ll.addWidget(lhdr)
+        # 3. Visual Relic Shelf — Side-by-Side Icon Grids (Kept vs. Auto-Shattered)
+        shelf_row = QHBoxLayout()
+        shelf_row.setSpacing(10)
 
-        if kept_ids:
-            for rid in kept_ids:
-                rdef = RELICS[rid]
-                rcol = RARITY_COLORS.get(rdef.rarity, "#CBD5E1")
-                rtier = int(st.citadel.forged_relic_levels.get(rid, 0))
-                rpol = int(kept_polish.get(rid, 0))
+        # Left Panel: KEPT
+        kept_box = QFrame()
+        kept_box.setStyleSheet(
+            "QFrame { background-color: rgba(14, 24, 22, 186); border: 1px solid #2A5C48; border-radius: 10px; }"
+        )
+        kl = QVBoxLayout(kept_box)
+        kl.setContentsMargins(10, 8, 10, 10)
+        kl.setSpacing(8)
 
-                row = QFrame()
-                row.setStyleSheet(f"QFrame {{ background: #182330; border: 1px solid {rcol}; border-radius: 8px; }}")
-                row.setToolTip(_build_relic_tooltip_html(rid, rtier, temp_polish=rpol, is_equipped=True, compact_footer=True))
-                rl = QHBoxLayout(row)
-                rl.setContentsMargins(8, 6, 10, 6)
-                rl.setSpacing(9)
+        khdr = QLabel(f"🛡  KEPT ({len(kept_ids)})")
+        khdr.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        khdr.setStyleSheet(
+            "font-size: 10px; font-weight: 800; color: #6BBF7A; letter-spacing: 0.8px; "
+            "border: none; background: transparent;"
+        )
+        khdr.setToolTip(_wrap_tooltip_html("Top 50% highest-rarity Relics (minimum 2) stay equipped for your retry.", 230))
+        kl.addWidget(khdr)
 
-                ric = QLabel()
-                ric.setStyleSheet("border: none;")
-                ric.setPixmap(load_pixmap("relics", rid, 34, 34, border_radius=6, border_hex=rcol))
-                rl.addWidget(ric)
+        kept_grid = QGridLayout()
+        kept_grid.setSpacing(6)
+        kept_grid.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        k_items_count = 0
+        for idx, rid in enumerate(kept_ids):
+            rdef = RELICS[rid]
+            rcol = RARITY_COLORS.get(rdef.rarity, "#CBD5E1")
+            rtier = int(st.citadel.forged_relic_levels.get(rid, 0))
+            rpol = int(kept_polish.get(rid, 0))
 
-                rmid = QVBoxLayout()
-                rmid.setSpacing(1)
-                rnm = QLabel(rdef.name)
-                rnm.setStyleSheet(f"font-size: 12px; font-weight: 800; color: {rcol}; border: none;")
-                rmid.addWidget(rnm)
-                meta_parts = [rdef.rarity.title()]
-                if rtier > 0:
-                    meta_parts.append(f"Forge Lv {rtier}")
-                if rpol > 0:
-                    meta_parts.append(f"+{rpol} Temp Polish Kept")
-                rmeta = QLabel("  •  ".join(meta_parts))
-                rmeta.setStyleSheet("font-size: 10px; color: #94A3B8; font-weight: 600; border: none;")
-                rmid.addWidget(rmeta)
-                rl.addLayout(rmid, 1)
+            tile = QFrame()
+            tile.setFixedSize(64, 74)
+            tile.setStyleSheet("QFrame { background: transparent; border: none; }")
+            tile.setToolTip(_build_relic_tooltip_html(rid, rtier, temp_polish=rpol, is_equipped=True, compact_footer=True))
+            tl = QVBoxLayout(tile)
+            tl.setContentsMargins(2, 2, 2, 2)
+            tl.setSpacing(3)
 
-                rl.addWidget(_make_pill("✓ KEPT", "#6BBF7A", "#10291D"))
-                ll.addWidget(row)
-        else:
-            empty_k = QLabel("No Expedition Relics were equipped on this attempt.")
-            empty_k.setStyleSheet("font-size: 11px; color: #64748B; border: none;")
-            ll.addWidget(empty_k)
+            ic = QLabel()
+            ic.setStyleSheet("border: none; background: transparent;")
+            ic.setPixmap(load_pixmap("relics", rid, 52, 52, border_radius=9, border_hex=rcol))
+            tl.addWidget(ic, alignment=Qt.AlignmentFlag.AlignCenter)
+
+            pip_txt = f"✓ +{rpol}" if rpol > 0 else "✓ KEPT"
+            pip = QLabel(pip_txt)
+            pip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            pip.setStyleSheet(
+                "font-size: 8.5px; font-weight: 800; color: #A7F3D0; background: #10291D; "
+                "border: 1px solid #2A5C48; border-radius: 4px; padding: 1px 4px;"
+            )
+            tl.addWidget(pip, alignment=Qt.AlignmentFlag.AlignCenter)
+            kept_grid.addWidget(tile, k_items_count // 3, k_items_count % 3)
+            k_items_count += 1
 
         if kept_banishes > 0:
-            ban_row = QFrame()
-            ban_row.setStyleSheet("QFrame { background: #191B28; border: 1px solid #3A4966; border-radius: 7px; }")
-            bl = QHBoxLayout(ban_row)
-            bl.setContentsMargins(9, 5, 9, 5)
-            bl.addWidget(QLabel(f"🚫 Wheel Banish Seals ({kept_banishes}/{MAX_WHEEL_BANISHES}) — Carried safely for Continent {cont_num}"))
-            bl.addStretch(1)
-            bl.addWidget(_make_pill("✓ KEPT", "#6BBF7A", "#10291D"))
-            ll.addWidget(ban_row)
+            btile = QFrame()
+            btile.setFixedSize(64, 74)
+            btile.setStyleSheet("QFrame { background: transparent; border: none; }")
+            btile.setToolTip(
+                _wrap_tooltip_html(
+                    f"Wheel Banish Seals ({kept_banishes}/{MAX_WHEEL_BANISHES}) — kept safely for the Continent Carry Wheel.",
+                    235,
+                )
+            )
+            bl = QVBoxLayout(btile)
+            bl.setContentsMargins(2, 2, 2, 2)
+            bl.setSpacing(3)
+            bic = QLabel()
+            bic.setStyleSheet("border: none; background: transparent;")
+            bic.setPixmap(load_pixmap("items", "wheel_banish_seal", 52, 52, border_radius=9, border_hex="#56D4E0"))
+            bl.addWidget(bic, alignment=Qt.AlignmentFlag.AlignCenter)
+            bpip = QLabel(f"✓ ×{kept_banishes}")
+            bpip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            bpip.setStyleSheet(
+                "font-size: 8.5px; font-weight: 800; color: #A7F3D0; background: #10291D; "
+                "border: 1px solid #2A5C48; border-radius: 4px; padding: 1px 4px;"
+            )
+            bl.addWidget(bpip, alignment=Qt.AlignmentFlag.AlignCenter)
+            kept_grid.addWidget(btile, k_items_count // 3, k_items_count % 3)
+            k_items_count += 1
 
-        ll.addStretch(1)
-        cols.addWidget(left_box, 1)
+        if k_items_count > 0:
+            kl.addLayout(kept_grid)
+        else:
+            emp = QLabel("No Relics Carried")
+            emp.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            emp.setStyleSheet("font-size: 10.5px; color: #64748B; border: none; background: transparent; padding: 18px 4px;")
+            kl.addWidget(emp)
+        kl.addStretch(1)
+        shelf_row.addWidget(kept_box, 1)
 
-        # --- Right Column: DISMANTLED & EXPIRED ---
-        right_box = QFrame()
-        right_box.setStyleSheet("QFrame { background-color: #1A1622; border: 1.5px solid #4A3856; border-radius: 11px; }")
-        rlay = QVBoxLayout(right_box)
-        rlay.setContentsMargins(14, 12, 14, 12)
-        rlay.setSpacing(8)
+        # Right Panel: SHATTERED -> DUST
+        lost_box = QFrame()
+        lost_box.setStyleSheet(
+            "QFrame { background-color: rgba(28, 12, 18, 186); border: 1px solid #6E2837; border-radius: 10px; }"
+        )
+        ll = QVBoxLayout(lost_box)
+        ll.setContentsMargins(10, 8, 10, 10)
+        ll.setSpacing(8)
 
-        rhdr = QLabel(f"💨 DISMANTLED INTO LOOT ({len(dism_ids)} RELICS)  —  SCALED BY RARITY")
-        rhdr.setStyleSheet("font-size: 11px; font-weight: 800; color: #CBD5E1; letter-spacing: 0.4px; border: none;")
-        rlay.addWidget(rhdr)
+        lhdr = QLabel(f"💥  SHATTERED ({len(dism_ids)})")
+        lhdr.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lhdr.setStyleSheet(
+            "font-size: 10px; font-weight: 800; color: #FDA4AF; letter-spacing: 0.8px; "
+            "border: none; background: transparent;"
+        )
+        lhdr.setToolTip(_wrap_tooltip_html("Lower-rarity Relics shatter into Insight & Salvage. Blueprints and Citadel Forge Tiers remain permanent.", 240))
+        ll.addWidget(lhdr)
 
         if dism_ids:
-            for rid in dism_ids:
+            lost_grid = QGridLayout()
+            lost_grid.setSpacing(4)
+            lost_grid.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            for idx, rid in enumerate(dism_ids):
                 rdef = RELICS[rid]
                 rcol = RARITY_COLORS.get(rdef.rarity, "#CBD5E1")
                 rtier = int(st.citadel.forged_relic_levels.get(rid, 0))
@@ -6670,124 +6740,103 @@ class CampfireDialog(QDialog):
                 else:
                     p_ins, p_sal = relic_dismantle_payout(rid, ascension=(cont.ascension if cont else 0))
 
-                row = QFrame()
-                row.setStyleSheet("QFrame { background: #16131E; border: 1px dashed #475569; border-radius: 8px; }")
-                row.setToolTip(_build_relic_tooltip_html(rid, rtier, is_equipped=False, compact_footer=True))
-                dl = QHBoxLayout(row)
-                dl.setContentsMargins(8, 6, 10, 6)
-                dl.setSpacing(9)
-
-                dic = QLabel()
-                dic.setStyleSheet("border: none;")
-                dic.setPixmap(load_pixmap("relics", rid, 34, 34, border_radius=6, border_hex="#475569"))
-                dl.addWidget(dic)
-
-                dmid = QVBoxLayout()
-                dmid.setSpacing(1)
-                dnm = QLabel(f"{rdef.name}")
-                dnm.setStyleSheet(f"font-size: 11.5px; font-weight: 700; color: {rcol}; text-decoration: line-through; border: none;")
-                dmid.addWidget(dnm)
-                dmeta = QLabel(
-                    f"{rdef.rarity.title()} • Blueprint & Forge Lv {rtier} kept permanently"
-                    if rtier > 0
-                    else f"{rdef.rarity.title()} • Blueprint kept permanently in Citadel Forge"
+                shatter_tile = RelicShatterTile(
+                    relic_id=rid,
+                    rarity_hex=rcol,
+                    payout_text=f"+{p_ins}I / +{p_sal}S",
+                    delay_ms=360 + idx * 240,
+                    animate=animate_shatter,
                 )
-                dmeta.setStyleSheet("font-size: 9.5px; color: #94A3B8; border: none;")
-                dmid.addWidget(dmeta)
-                dl.addLayout(dmid, 1)
-
-                pay_pill = QLabel(f"+{p_ins}I / +{p_sal}S")
-                pay_pill.setStyleSheet(
-                    "color: #E2E8F0; background: #1F293B; border: 1px solid #475569; "
-                    "border-radius: 5px; padding: 2px 7px; font-size: 10px; font-weight: 800;"
+                shatter_tile.setToolTip(
+                    _build_relic_tooltip_html(rid, rtier, is_equipped=False, compact_footer=True)
                 )
-                dl.addWidget(pay_pill)
-                rlay.addWidget(row)
+                lost_grid.addWidget(shatter_tile, idx // 3, idx % 3)
+            ll.addLayout(lost_grid)
         else:
-            prot = QFrame()
-            prot.setStyleSheet("QFrame { background: #13221D; border: 1px solid #2A5C48; border-radius: 8px; }")
-            pl = QVBoxLayout(prot)
-            pl.setContentsMargins(10, 8, 10, 8)
-            pt = QLabel("✓ Small Pack Protection Active (≤2 Relics) — 0 Relics Dismantled!")
-            pt.setStyleSheet("font-size: 11.5px; font-weight: 800; color: #6BBF7A; border: none;")
-            pd = QLabel(
-                f"You kept every carried Relic and still received the baseline Recovery Bonus (+{ins_total} Insight, +{sal_total} Salvage)."
+            prot_pill = _make_pill("🛡 All Relics Protected", "#6BBF7A", "#10291D")
+            prot_pill.setToolTip(
+                _wrap_tooltip_html(
+                    f"Small Pack Protection (≤2 Relics): 0 Relics shattered, plus +{ins_total} Insight & +{sal_total} Salvage.",
+                    235,
+                )
             )
-            pd.setWordWrap(True)
-            pd.setStyleSheet("font-size: 10.5px; color: #CBD5E1; border: none;")
-            pl.addWidget(pt)
-            pl.addWidget(pd)
-            rlay.addWidget(prot)
+            ll.addStretch(1)
+            ll.addWidget(prot_pill, alignment=Qt.AlignmentFlag.AlignCenter)
+        ll.addStretch(1)
+        shelf_row.addWidget(lost_box, 1)
 
-        # Cleared Region Blessings & War Tonics notice (if any were active)
+        cl.addLayout(shelf_row)
+
+        # 4. Compact Micro-Strip for Expired Blessings / Tonics (Icons Only, Hover for Details)
         if cleared_blessings or cleared_tonics:
-            exp_hdr = QLabel("EXPIRED WITH REGION RESET:")
-            exp_hdr.setStyleSheet("font-size: 10px; font-weight: 800; color: #94A3B8; margin-top: 4px; border: none;")
-            rlay.addWidget(exp_hdr)
             exp_row = QHBoxLayout()
             exp_row.setSpacing(6)
+            exp_row.addStretch(1)
+            elbl = QLabel("Expired:")
+            elbl.setStyleSheet("font-size: 9.5px; font-weight: 700; color: #94A3B8; border: none; background: transparent;")
+            exp_row.addWidget(elbl)
             for bid in cleared_blessings:
                 bdef = REGION_BLESSINGS[bid]
-                bp = _make_pill(f"✦ {bdef.name} (Expired)", "#94A3B8", "#141923")
-                bp.setToolTip(
+                bic = QLabel()
+                bic.setStyleSheet("border: none; background: transparent;")
+                bic.setPixmap(load_pixmap("blessings", bid, 26, 26, border_radius=5, border_hex="#5A3340"))
+                bic.setToolTip(
                     build_rich_tooltip_html(
                         bdef.name,
-                        subtitle="REGION BLESSING • EXPIRED ON REGION RESET",
+                        subtitle="EXPIRED REGION BLESSING",
                         description=bdef.description,
                         accent_hex=RARITY_COLORS.get(bdef.rarity, "#6BBF7A"),
                     )
                 )
-                exp_row.addWidget(bp)
+                exp_row.addWidget(bic)
             for tid in cleared_tonics:
                 tdef = WAR_TONICS[tid]
-                tp = _make_pill(f"⚗ {tdef.name} (Cleared)", "#94A3B8", "#141923")
-                tp.setToolTip(
+                tic = QLabel()
+                tic.setStyleSheet("border: none; background: transparent;")
+                tic.setPixmap(load_pixmap("tonics", tid, 26, 26, border_radius=5, border_hex="#5A3340"))
+                tic.setToolTip(
                     build_rich_tooltip_html(
                         tdef.name,
-                        subtitle="WAR TONIC • CLEARED ON DEFEAT",
+                        subtitle="CONSUMED WAR TONIC",
                         description=tdef.description,
                         accent_hex=RARITY_COLORS.get(tdef.rarity, "#56D4E0"),
                     )
                 )
-                exp_row.addWidget(tp)
+                exp_row.addWidget(tic)
             exp_row.addStretch(1)
-            rlay.addLayout(exp_row)
+            cl.addLayout(exp_row)
 
-        rlay.addStretch(1)
-        cols.addWidget(right_box, 1)
-        root.addLayout(cols, 1)
-
-        # 3. Permanently Safe Strip
-        safe_bar = QFrame()
-        safe_bar.setStyleSheet("QFrame { background: #10211B; border: 1px solid #2A5C48; border-radius: 8px; }")
-        sl = QHBoxLayout(safe_bar)
-        sl.setContentsMargins(12, 7, 12, 7)
-        safe_txt = QLabel(
-            f"✓ PERMANENTLY SAFE (NEVER RESET):   Earlier Regions Cleared  •  Hero Ranks  •  Citadel Districts  •  "
-            f"Relic Forge Tiers (T0–T5)  •  Great Wonders  •  Ultra-Mythic Heirlooms"
-        )
-        safe_txt.setWordWrap(True)
-        safe_txt.setStyleSheet("font-size: 10.5px; font-weight: 700; color: #A7F3D0; border: none;")
-        sl.addWidget(safe_txt)
-        root.addWidget(safe_bar)
-
-        # 4. Bottom Action Buttons
+        # 5. Two Crisp Action Buttons
         cta_row = QHBoxLayout()
-        cta_row.setSpacing(12)
-        cit_btn = QPushButton("🏰 Open Citadel && Upgrade Squad →")
-        cit_btn.setObjectName("primaryBtn")
-        cit_btn.setMinimumHeight(40)
+        cta_row.setSpacing(10)
+        retry_btn = QPushButton(f"↻ Retry Region {reg_num}")
+        retry_btn.setObjectName("primaryBtn")
+        retry_btn.setMinimumHeight(38)
+        retry_btn.clicked.connect(lambda _c=False: self._on_node_action("continue", goto_citadel=False))
+        cta_row.addWidget(retry_btn, 2)
+
+        cit_btn = QPushButton("🏰 Citadel")
+        cit_btn.setObjectName("shopBuyBtn")
+        cit_btn.setMinimumHeight(38)
         cit_btn.clicked.connect(lambda _c=False: self._on_node_action("continue", goto_citadel=True))
-        cta_row.addWidget(cit_btn, 2)
+        cta_row.addWidget(cit_btn, 1)
+        cl.addLayout(cta_row)
 
-        stay_btn = QPushButton(f"🗺 Return to Refreshed Region {reg_num}")
-        stay_btn.setObjectName("shopBuyBtn")
-        stay_btn.setMinimumHeight(40)
-        stay_btn.clicked.connect(lambda _c=False: self._on_node_action("continue", goto_citadel=False))
-        cta_row.addWidget(stay_btn, 1)
-        root.addLayout(cta_row)
+        center_row = QHBoxLayout()
+        center_row.addStretch(1)
+        center_row.addWidget(card)
+        center_row.addStretch(1)
 
-        self._battle_stage_layout.addWidget(outer, 1)
+        outer_lay.addStretch(1)
+        outer_lay.addLayout(center_row)
+        outer_lay.addStretch(1)
+        return backdrop
+
+    def _render_defeat_fullscreen(self, offer: dict[str, Any]) -> None:
+        """Fallback defeat view when no battle replay is attached (reuses the Blood-Fill Death Summary overlay)."""
+        overlay = self._build_battle_defeat_overlay(offer, animate_shatter=False)
+        self._active_node_stage = overlay
+        self._battle_stage_layout.addWidget(overlay, 1)
 
     def _render_continent_ceremony_fullscreen(self, offer: dict[str, Any]) -> None:
         """Full-dialog, zero-scroll Continent Reclaimed Ceremony with single-row Carry-Forward Relic picker."""
