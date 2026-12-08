@@ -538,6 +538,7 @@ def run_auto_battle(
     tonic_heal_mult = 1.0 + max(0.0, float(tonic_mods.get("heal_mult", 0.0)))
     tonic_debuff_immune = float(tonic_mods.get("debuff_immune", 0.0)) > 0.0
     phoenix_saves = {"left": int(round(max(0.0, float(tonic_mods.get("phoenix_save", 0.0)))))}
+    phoenix_hp_pct = max(0.25, float(tonic_mods.get("phoenix_save_hp_pct", 0.25)))
 
     if enemies_spec:
         raw_specs = list(enemies_spec)
@@ -693,14 +694,16 @@ def run_auto_battle(
         for h in candidates:
             if not h.alive and phoenix_saves["left"] > 0:
                 phoenix_saves["left"] -= 1
-                rev_hp = max(15, round(h.max_hp * 0.25))
+                rev_hp = max(15, round(h.max_hp * phoenix_hp_pct))
                 h.hp = min(h.max_hp, rev_hp)
+                rev_pct_lbl = int(round(phoenix_hp_pct * 100))
+                save_src = "Sanctuary Ambrosia" if phoenix_hp_pct >= 0.35 else "Phoenix Ember Tonic"
                 push_event(
                     "heal", h.class_id, h.class_id, h.hp,
-                    f"🔥 Phoenix Ember Tonic ignites — {h.name} defies defeat at 25% HP (+{h.hp} HP)!",
-                    f"PHOENIX +{h.hp}", "#F6C85F",
+                    f"🔥 {save_src} ignites — {h.name} defies defeat at {rev_pct_lbl}% HP (+{h.hp} HP)!",
+                    f"REVIVE +{h.hp}", "#C084FC" if phoenix_hp_pct >= 0.35 else "#F6C85F",
                     is_crit=True, vfx="heal_beam",
-                    targets=[h.class_id], target_popups={h.class_id: f"PHOENIX +{h.hp}"},
+                    targets=[h.class_id], target_popups={h.class_id: f"REVIVE +{h.hp}"},
                 )
 
     def maybe_briar_thorns(hero: HeroCombatant, hit_enemies: list[EnemyCombatant]) -> None:

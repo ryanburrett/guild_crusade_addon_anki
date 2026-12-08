@@ -37,6 +37,7 @@ from .content import (
     compute_hero_combat_stats,
     compute_party_combat_rating,
     district_upgrade_cost,
+    effect_convert_payout,
     eternal_spire_cost,
     get_biome_for_region,
     hero_promotion_cost,
@@ -788,6 +789,138 @@ SHRINE_CRATE_RARITY_WEIGHTS: dict[str, float] = {
     "mythic": 26.0,
 }
 
+# Unified Rarity-Tiered Loot Tables (Non-Rarity Common 60% / Common 25% / Uncommon 10% / Rare 4.95% / Exclusive Mythic 0.05%)
+SHRINE_SLOT_RARITY_WEIGHTS: dict[str, float] = {
+    "fixed": 60.0,
+    "common": 25.0,
+    "uncommon": 10.0,
+    "rare": 4.95,
+    "mythic": 0.05,
+}
+CONVOY_SLOT_RARITY_WEIGHTS: dict[str, float] = {
+    "fixed": 60.0,
+    "common": 25.0,
+    "uncommon": 10.0,
+    "rare": 4.95,
+    "mythic": 0.05,
+}
+SHRINE_THEMATIC_AFFINITIES: dict[str, tuple[str, ...]] = {
+    "wandering_smith": ("heal", "boss_ward", "atk_crit"),
+    "obsidian_obelisk": ("rare_box", "skill_burst", "economy"),
+    "merchant_caravan": ("heal", "economy", "rare_box"),
+    "echoing_vault": ("heal", "boss_ward", "shield"),
+    "sunken_archive": ("economy", "skill_burst"),
+    "watchtower_cache": ("boss_ward", "shield"),
+}
+SHRINE_FIXED_CHOICE_FAMILIES: dict[str, str] = {
+    "decode_scrolls": "economy",
+    "salvage_brass": "economy",
+    "harvest_dust": "economy",
+    "light_beacon": "economy",
+    "rest_hearth": "heal",
+    "escort_free": "heal",
+    "amber_pedestal": "heal",
+    "pay_temper": "boss_ward",
+    "study_charts": "boss_ward",
+    "iron_pedestal": "boss_ward",
+    "blood_oath": "rare_box",
+    "buy_crate": "rare_box",
+}
+SKIRMISH_COMMON_TONIC_CHANCE: float = 0.12
+BATTLE_EXCLUSIVE_MYTHIC_TONIC_CHANCE: float = 0.001
+
+_RES_LABELS: dict[str, str] = {
+    "gold": "Gold",
+    "grit": "Grit",
+    "insight": "Insight",
+    "salvage": "Salvage",
+}
+
+
+def _roll_variance(rng: random.Random) -> tuple[float, bool]:
+    """Deterministic ±10% organic variance for fixed resource rewards; top quartile (+6%..+10%) is a Rich Haul."""
+    mult = round(rng.uniform(0.90, 1.10), 4)
+    return mult, (mult >= 1.06)
+
+
+def _scale_reward_dict(
+    base_rewards: dict[str, int | float],
+    scale: float,
+    variance_mult: float,
+) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for res, amt in base_rewards.items():
+        val = float(amt)
+        if val <= 0:
+            continue
+        out[res] = max(5, round(val * scale * variance_mult))
+    return out
+
+
+def _format_reward_tags(rewards: dict[str, int]) -> list[str]:
+    return [f"+{int(amt)} {_RES_LABELS.get(res, res.title())}" for res, amt in rewards.items() if int(amt) > 0]
+
+
+def _parse_effect_action(action_id: str) -> tuple[str, Optional[str], bool]:
+    """Split '<base>', '<base>:replace:<old_id>', or '<base>:convert'."""
+    if ":replace:" in action_id:
+        base, old_id = action_id.split(":replace:", 1)
+        return base, old_id, False
+    if action_id.endswith(":convert"):
+        return action_id[: -len(":convert")], None, True
+    return action_id, None, False
+
+
+def _apply_tonic_or_blessing(
+    state: CampaignState,
+    category: str,
+    effect_id: str,
+    replace_id: Optional[str] = None,
+    convert: bool = False,
+) -> tuple[bool, str]:
+    """Equip a War Tonic or Region Blessing with explicit Slot 1/2 replacement or Gold+Salvage conversion."""
+    if state.continent is None:
+        return False, "No active Continent."
+    is_tonic = category == "tonic"
+    catalog = WAR_TONICS if is_tonic else REGION_BLESSINGS
+    defn = catalog.get(effect_id)
+    if defn is None:
+        return False, "Unknown War Tonic." if is_tonic else "Unknown Region Blessing."
+
+    if convert:
+        g_pay, s_pay = effect_convert_payout(defn.rarity)
+        state.resources.add(ResourceBundle(gold=float(g_pay), salvage=float(s_pay)))
+        return True, f"Converted {defn.name} into +{g_pay} Gold & +{s_pay} Salvage!"
+
+    active = state.continent.active_tonics if is_tonic else state.continent.active_region_blessings
+    cap = MAX_ACTIVE_TONICS if is_tonic else MAX_ACTIVE_REGION_BLESSINGS
+    scope_txt = "for Next Battle" if is_tonic else "for This Region"
+    verb_txt = "Readied" if is_tonic else "Activated"
+
+    if effect_id in active:
+        return False, f"{defn.name} is already active {scope_txt.lower()}."
+
+    replaced_note = ""
+    if len(active) >= cap:
+        if replace_id is not None:
+            if replace_id not in active:
+                return False, "Selected active slot is no longer equipped."
+            idx = active.index(replace_id)
+            old_name = catalog[replace_id].name if replace_id in catalog else replace_id
+            active[idx] = effect_id
+            replaced_note = f" (replaced {old_name})"
+        else:
+            old_id = active.pop(0)
+            old_name = catalog[old_id].name if old_id in catalog else old_id
+            active.append(effect_id)
+            replaced_note = f" (replaced {old_name})"
+    else:
+        active.append(effect_id)
+
+    if not is_tonic:
+        sync_hero_hp_map(state)
+    return True, f"{verb_txt} {defn.name} {scope_txt}{replaced_note}!"
+
 
 def _peek_ultra_rare_heirloom(state: CampaignState, rng: random.Random) -> Optional[dict[str, str]]:
     """Deterministically preview 1 unlockable Mythic Hero Weapon or Skill Awakening without mutating state."""
@@ -1098,7 +1231,11 @@ def _trigger_region_checkpoint_reset(
     sum_ins = 0
     sum_sal = 0
     for rid in dismantled_relics:
-        d_ins, d_sal = relic_dismantle_payout(rid)
+        d_ins, d_sal = relic_dismantle_payout(
+            rid,
+            ascension=cont.ascension,
+            temp_polish=int(cont.temp_relic_polish.get(rid, 0)),
+        )
         dismantled_payouts[rid] = [d_ins, d_sal]
         sum_ins += d_ins
         sum_sal += d_sal
@@ -1285,6 +1422,7 @@ def _generate_outpost_slots(
 
     avoid = set(avoid_keys or set())
     used_keys: set[str] = set()
+    used_families: set[str] = set()
     slots: list[dict[str, Any]] = []
 
     def _pick_weighted_by_rarity(candidates: list[Any]) -> Optional[Any]:
@@ -1317,17 +1455,21 @@ def _generate_outpost_slots(
         if cat == "tonic":
             cands = [
                 t for tid, t in WAR_TONICS.items()
-                if tid not in active_tonics
+                if not t.exclusive_source
+                and tid not in active_tonics
                 and f"tonic:{tid}" not in used_keys
                 and (allow_avoided or f"tonic:{tid}" not in avoid)
             ]
-            chosen = _pick_weighted_by_rarity(cands)
+            fresh_fam = [t for t in cands if t.effect_family not in used_families]
+            chosen = _pick_weighted_by_rarity(fresh_fam or cands)
             if chosen is None:
                 return None
             used_keys.add(f"tonic:{chosen.effect_id}")
+            used_families.add(chosen.effect_family)
             return {
                 "slot_type": "tonic",
                 "effect_id": chosen.effect_id,
+                "effect_family": chosen.effect_family,
                 "name": chosen.name,
                 "rarity": chosen.rarity,
                 "duration_badge": chosen.duration_badge,
@@ -1340,17 +1482,21 @@ def _generate_outpost_slots(
         if cat == "blessing":
             cands = [
                 b for bid, b in REGION_BLESSINGS.items()
-                if bid not in active_blessings
+                if not b.exclusive_source
+                and bid not in active_blessings
                 and f"blessing:{bid}" not in used_keys
                 and (allow_avoided or f"blessing:{bid}" not in avoid)
             ]
-            chosen = _pick_weighted_by_rarity(cands)
+            fresh_fam = [b for b in cands if b.effect_family not in used_families]
+            chosen = _pick_weighted_by_rarity(fresh_fam or cands)
             if chosen is None:
                 return None
             used_keys.add(f"blessing:{chosen.effect_id}")
+            used_families.add(chosen.effect_family)
             return {
                 "slot_type": "blessing",
                 "effect_id": chosen.effect_id,
+                "effect_family": chosen.effect_family,
                 "name": chosen.name,
                 "rarity": chosen.rarity,
                 "duration_badge": chosen.duration_badge,
@@ -1527,10 +1673,391 @@ def _build_outpost_offer(
         "purchases_used": 0,
         "max_purchases": MAX_OUTPOST_PURCHASES,
         "rest_cost": rest_cost,
-        "rest_heal_pct": 45,
+        "rest_heal_pct": 38,
         "rested": False,
         "reroll_cost": 25,
         "reroll_count": 0,
+        "ledger": ledger_dict or {},
+    }
+
+
+def _build_shrine_offer(
+    state: CampaignState,
+    node_id: str,
+    rng_seed: int,
+    ledger_dict: Optional[dict[str, Any]] = None,
+    include_heirloom: bool = True,
+    title_prefix: str = "",
+) -> dict[str, Any]:
+    """Generate a 2-slot Ancient Shrine offer using the unified 60/25/10/4.95/0.05 rarity table.
+
+    - Zero heal protection (healing at Shrines is full RNG).
+    - Per-Shrine thematic affinities apply a 2.5x weight within each rolled rarity tier.
+    - Enforces effect_family anti-redundancy across both slots and guarantees >=1 Gold-free slot.
+    - Locks ±10% variance and Rich Haul flags directly into the offer dict (anti-save-scum).
+    """
+    assert state.continent is not None
+    rng = random.Random(rng_seed)
+    event = rng.choice(SHRINE_EVENTS)
+    heirloom = roll_ultra_rare_heirloom(state, "shrine", rng_seed) if include_heirloom else None
+    affinities = set(SHRINE_THEMATIC_AFFINITIES.get(event.event_id, ()))
+
+    all_shrine_choices = [c for ev in SHRINE_EVENTS for c in ev.choices]
+    fixed_pool = [c for c in all_shrine_choices if not c.grant_relic_rarity]
+    rare_box_pool = [c for c in all_shrine_choices if c.grant_relic_rarity]
+
+    shrine_gold_scale = 1.0 + 0.12 * state.continent.ascension
+    active_tonics = set(state.continent.active_tonics)
+    active_blessings = set(state.continent.active_region_blessings)
+
+    tiers = list(SHRINE_SLOT_RARITY_WEIGHTS.keys())
+    tier_weights = [SHRINE_SLOT_RARITY_WEIGHTS[t] for t in tiers]
+
+    used_ids: set[str] = set()
+    used_families: set[str] = set()
+    has_gold_cost = False
+    choices_payload: list[dict[str, Any]] = []
+
+    def _aff_w(family: str) -> float:
+        return 2.5 if family in affinities else 1.0
+
+    def _make_effect_choice(defn: Any, is_exclusive: bool = False) -> dict[str, Any]:
+        cid = f"{defn.category}:{defn.effect_id}"
+        return {
+            "choice_id": cid,
+            "slot_kind": defn.category,
+            "rarity": defn.rarity,
+            "effect_id": defn.effect_id,
+            "effect_family": defn.effect_family,
+            "is_exclusive": is_exclusive,
+            "label": defn.name,
+            "duration_badge": defn.duration_badge,
+            "stat_tags": list(defn.stat_tags),
+            "description": defn.description,
+            "cost": {},
+            "reward": {},
+            "hp_delta": 0,
+            "boss_damage_pct": 0.0,
+            "grant_relic_rarity": "",
+            "is_rich_haul": False,
+        }
+
+    def _make_box_choice(c: Any) -> dict[str, Any]:
+        nonlocal has_gold_cost
+        scaled_cost = dict(c.cost)
+        scaled_tags = list(c.stat_tags)
+        if scaled_cost.get("gold", 0) > 0:
+            scaled_g = max(25, int(round((scaled_cost["gold"] * shrine_gold_scale) / 5.0) * 5))
+            scaled_cost["gold"] = scaled_g
+            has_gold_cost = True
+            scaled_tags = [
+                f"-{scaled_g} Gold" if t.startswith("-") and "Gold" in t else t
+                for t in scaled_tags
+            ]
+        return {
+            "choice_id": c.choice_id,
+            "slot_kind": "rare_box",
+            "rarity": "rare",
+            "effect_family": "rare_box",
+            "label": c.label,
+            "stat_tags": scaled_tags,
+            "description": c.description,
+            "cost": scaled_cost,
+            "reward": dict(c.reward),
+            "hp_delta": c.hp_delta,
+            "boss_damage_pct": c.boss_damage_pct,
+            "grant_relic_rarity": c.grant_relic_rarity,
+            "is_rich_haul": False,
+        }
+
+    def _make_fixed_choice(c: Any) -> dict[str, Any]:
+        nonlocal has_gold_cost
+        fam = SHRINE_FIXED_CHOICE_FAMILIES.get(c.choice_id, "economy")
+        var_mult, is_rich = _roll_variance(rng)
+        rolled_reward = _scale_reward_dict(c.reward, 1.0, var_mult)
+        scaled_cost = dict(c.cost)
+        tags: list[str] = []
+        if scaled_cost.get("gold", 0) > 0:
+            scaled_g = max(25, int(round((scaled_cost["gold"] * shrine_gold_scale) / 5.0) * 5))
+            scaled_cost["gold"] = scaled_g
+            has_gold_cost = True
+            tags.append(f"-{scaled_g} Gold")
+        if c.hp_delta > 0:
+            tags.append(f"+{c.hp_delta}% Squad HP")
+        elif c.hp_delta < 0:
+            tags.append(f"-{abs(c.hp_delta)}% Squad HP")
+        if c.boss_damage_pct > 0:
+            tags.append(f"-{round(c.boss_damage_pct * 100)}% Boss HP")
+        tags.extend(_format_reward_tags(rolled_reward))
+        return {
+            "choice_id": c.choice_id,
+            "slot_kind": "fixed",
+            "rarity": "fixed",
+            "effect_family": fam,
+            "label": c.label,
+            "stat_tags": tags,
+            "description": c.description,
+            "cost": scaled_cost,
+            "reward": rolled_reward,
+            "hp_delta": c.hp_delta,
+            "boss_damage_pct": c.boss_damage_pct,
+            "grant_relic_rarity": "",
+            "is_rich_haul": is_rich and bool(rolled_reward),
+        }
+
+    def _tier_effect_candidates(tier_name: str) -> list[Any]:
+        pool: list[Any] = []
+        for tid, tdef in WAR_TONICS.items():
+            if tdef.rarity == tier_name and not tdef.exclusive_source:
+                if tid not in active_tonics and f"tonic:{tid}" not in used_ids:
+                    pool.append(tdef)
+        for bid, bdef in REGION_BLESSINGS.items():
+            if bdef.rarity == tier_name and not bdef.exclusive_source:
+                if bid not in active_blessings and f"blessing:{bid}" not in used_ids:
+                    pool.append(bdef)
+        fresh = [x for x in pool if x.effect_family not in used_families]
+        return fresh or pool
+
+    for _slot_idx in range(2):
+        tier = rng.choices(tiers, weights=tier_weights, k=1)[0]
+        built: Optional[dict[str, Any]] = None
+
+        if tier == "mythic":
+            amb = WAR_TONICS.get("sanctuary_ambrosia")
+            if (
+                amb is not None
+                and "sanctuary_ambrosia" not in active_tonics
+                and "tonic:sanctuary_ambrosia" not in used_ids
+            ):
+                built = _make_effect_choice(amb, is_exclusive=True)
+            else:
+                tier = "rare"
+
+        if built is None and tier == "rare":
+            elig_boxes = [
+                c for c in rare_box_pool
+                if c.choice_id not in used_ids
+                and "rare_box" not in used_families
+                and (not has_gold_cost or c.cost.get("gold", 0) <= 0)
+            ]
+            elig_items = _tier_effect_candidates("rare")
+            box_w = (50.0 * _aff_w("rare_box")) if elig_boxes else 0.0
+            item_w = (
+                50.0 * (sum(_aff_w(x.effect_family) for x in elig_items) / len(elig_items))
+                if elig_items
+                else 0.0
+            )
+            if box_w + item_w > 0.0:
+                if rng.random() < (box_w / (box_w + item_w)):
+                    picked_box = rng.choice(elig_boxes)
+                    built = _make_box_choice(picked_box)
+                else:
+                    ws = [_aff_w(x.effect_family) for x in elig_items]
+                    picked_item = rng.choices(elig_items, weights=ws, k=1)[0]
+                    built = _make_effect_choice(picked_item)
+            else:
+                tier = "fixed"
+
+        if built is None and tier in ("common", "uncommon"):
+            elig_items = _tier_effect_candidates(tier)
+            if elig_items:
+                ws = [_aff_w(x.effect_family) for x in elig_items]
+                picked_item = rng.choices(elig_items, weights=ws, k=1)[0]
+                built = _make_effect_choice(picked_item)
+            else:
+                tier = "fixed"
+
+        if built is None:
+            elig_fixed = [
+                c for c in fixed_pool
+                if c.choice_id not in used_ids
+                and (not has_gold_cost or c.cost.get("gold", 0) <= 0)
+            ]
+            fresh_fixed = [
+                c for c in elig_fixed
+                if SHRINE_FIXED_CHOICE_FAMILIES.get(c.choice_id, "economy") not in used_families
+            ]
+            pick_pool = fresh_fixed or elig_fixed or fixed_pool
+            ws = [_aff_w(SHRINE_FIXED_CHOICE_FAMILIES.get(c.choice_id, "economy")) for c in pick_pool]
+            picked_fixed = rng.choices(pick_pool, weights=ws, k=1)[0]
+            built = _make_fixed_choice(picked_fixed)
+
+        used_ids.add(str(built["choice_id"]))
+        used_families.add(str(built.get("effect_family", "general")))
+        choices_payload.append(built)
+
+    # Ensure any Gold-costing or high-stakes Rare Box ritual sits in Slot 0 so Slot 1 is always steady & Gold-free
+    if len(choices_payload) == 2:
+        c0_gold = float((choices_payload[0].get("cost") or {}).get("gold", 0))
+        c1_gold = float((choices_payload[1].get("cost") or {}).get("gold", 0))
+        c0_risky = c0_gold > 0 or choices_payload[0].get("slot_kind") == "rare_box" or int(choices_payload[0].get("hp_delta", 0)) < 0
+        c1_risky = c1_gold > 0 or choices_payload[1].get("slot_kind") == "rare_box" or int(choices_payload[1].get("hp_delta", 0)) < 0
+        if (c1_gold > 0 and c0_gold <= 0) or (c1_risky and not c0_risky):
+            choices_payload[0], choices_payload[1] = choices_payload[1], choices_payload[0]
+
+    return {
+        "node_id": node_id,
+        "kind": "shrine",
+        "event_id": event.event_id,
+        "title": f"{title_prefix}{event.title}",
+        "subtitle": event.prompt,
+        "heirloom_found": heirloom,
+        "choices": choices_payload,
+        "ledger": ledger_dict or {},
+    }
+
+
+def _build_convoy_offer(
+    state: CampaignState,
+    node_id: str,
+    title: str,
+    rng_seed: int,
+    ledger_dict: Optional[dict[str, Any]] = None,
+    force_contraband: bool = False,
+    allow_contraband: bool = True,
+) -> dict[str, Any]:
+    """Generate a Supply Convoy offer: Slot 1 protected Heal (25% HP) + Slots 2-3 unified 60/25/10/4.95/0.05 + 5% Contraband."""
+    assert state.continent is not None
+    rng = random.Random(rng_seed)
+    scale = 1.0 + 0.12 * state.continent.ascension + 0.06 * state.continent.region_index
+    active_tonics = set(state.continent.active_tonics)
+    active_blessings = set(state.continent.active_region_blessings)
+
+    # Slot 1: Protected Heal crate (Non-Rarity Common neutral chrome, tightened +25% Squad HP)
+    v_prov, rich_prov = _roll_variance(rng)
+    prov_grit = max(15, round(65 * scale * v_prov))
+    crates: list[dict[str, Any]] = [
+        {
+            "crate_id": "provisions_siege",
+            "slot_kind": "fixed",
+            "rarity": "fixed",
+            "effect_family": "heal",
+            "label": "Field Provisions & Siege",
+            "stat_tags": ["+25% Squad HP", f"+{prov_grit} Grit", "-15% Boss HP"],
+            "description": "Heals all 3 Heroes and softens the Region Boss.",
+            "reward": {"grit": prov_grit},
+            "hp_delta": 25,
+            "boss_damage_pct": 0.15,
+            "is_rich_haul": rich_prov,
+        }
+    ]
+
+    used_ids: set[str] = {"provisions_siege"}
+    used_families: set[str] = {"heal"}
+    used_fixed_econ: set[str] = set()
+
+    tiers = list(CONVOY_SLOT_RARITY_WEIGHTS.keys())
+    tier_weights = [CONVOY_SLOT_RARITY_WEIGHTS[t] for t in tiers]
+
+    def _make_fixed_econ(template_id: str) -> dict[str, Any]:
+        vm, is_rich = _roll_variance(rng)
+        if template_id == "gold_salvage":
+            g_amt = max(20, round(85 * scale * vm))
+            s_amt = max(15, round(55 * scale * vm))
+            return {
+                "crate_id": "gold_salvage",
+                "slot_kind": "fixed",
+                "rarity": "fixed",
+                "effect_family": "economy",
+                "label": "Treasury & Salvage Crate",
+                "stat_tags": [f"+{g_amt} Gold", f"+{s_amt} Salvage"],
+                "description": "High-value expedition currency & reclamation dust.",
+                "reward": {"gold": g_amt, "salvage": s_amt},
+                "is_rich_haul": is_rich,
+            }
+        ins_amt = max(20, round(95 * scale * vm))
+        g_amt = max(10, round(35 * scale * vm))
+        return {
+            "crate_id": "insight_pack",
+            "slot_kind": "fixed",
+            "rarity": "fixed",
+            "effect_family": "economy",
+            "label": "Observatory Folio",
+            "stat_tags": [f"+{ins_amt} Insight", f"+{g_amt} Gold"],
+            "description": "Accelerates Citadel research & Prestige class unlocks.",
+            "reward": {"insight": ins_amt, "gold": g_amt},
+            "is_rich_haul": is_rich,
+        }
+
+    def _make_effect_crate(defn: Any, is_exclusive: bool = False) -> dict[str, Any]:
+        return {
+            "crate_id": f"{defn.category}:{defn.effect_id}",
+            "slot_kind": defn.category,
+            "rarity": defn.rarity,
+            "effect_id": defn.effect_id,
+            "effect_family": defn.effect_family,
+            "is_exclusive": is_exclusive,
+            "label": defn.name,
+            "duration_badge": defn.duration_badge,
+            "stat_tags": list(defn.stat_tags),
+            "description": defn.description,
+            "reward": {},
+            "is_rich_haul": False,
+        }
+
+    for _slot_i in range(2):
+        tier = rng.choices(tiers, weights=tier_weights, k=1)[0]
+        built: Optional[dict[str, Any]] = None
+
+        if tier == "mythic":
+            flask = WAR_TONICS.get("imperial_reserve_flask")
+            if (
+                flask is not None
+                and "imperial_reserve_flask" not in active_tonics
+                and "tonic:imperial_reserve_flask" not in used_ids
+            ):
+                built = _make_effect_crate(flask, is_exclusive=True)
+            else:
+                tier = "rare"
+
+        if built is None and tier in ("common", "uncommon", "rare"):
+            cands: list[Any] = []
+            for tid, tdef in WAR_TONICS.items():
+                if tdef.rarity == tier and not tdef.exclusive_source:
+                    if tid not in active_tonics and f"tonic:{tid}" not in used_ids:
+                        cands.append(tdef)
+            for bid, bdef in REGION_BLESSINGS.items():
+                if bdef.rarity == tier and not bdef.exclusive_source:
+                    if bid not in active_blessings and f"blessing:{bid}" not in used_ids:
+                        cands.append(bdef)
+            fresh = [x for x in cands if x.effect_family not in used_families]
+            pick_pool = fresh or [x for x in cands if x.effect_family != "heal"]
+            if pick_pool:
+                picked = rng.choice(pick_pool)
+                built = _make_effect_crate(picked)
+            else:
+                tier = "fixed"
+
+        if built is None:
+            avail_econ = [t for t in ("gold_salvage", "insight_pack") if t not in used_fixed_econ]
+            tpl = rng.choice(avail_econ) if avail_econ else "gold_salvage"
+            used_fixed_econ.add(tpl)
+            built = _make_fixed_econ(tpl)
+
+        used_ids.add(str(built["crate_id"]))
+        if built.get("slot_kind") != "fixed":
+            used_families.add(str(built.get("effect_family", "general")))
+        crates.append(built)
+
+    contraband = (
+        roll_convoy_contraband_crate(state, rng_seed, force_spawn=force_contraband)
+        if allow_contraband
+        else None
+    )
+    if contraband is not None:
+        crates.append(contraband)
+
+    return {
+        "node_id": node_id,
+        "kind": "convoy",
+        "title": title,
+        "subtitle": (
+            "Rare Contraband Manifesto detected! Claim 1 Supply Crate or unseal the Imperial Contraband:"
+            if contraband is not None
+            else "Citadel supply caravan arrived. Claim 1 crate:"
+        ),
+        "has_contraband": contraband is not None,
+        "crates": crates,
         "ledger": ledger_dict or {},
     }
 
@@ -1639,9 +2166,10 @@ def enter_map_node(
 
         risk_mult = 1.35 if enc_style == "swarm" else (1.22 if enc_style == "duo" else 1.0)
         effort_bonus = (1.0 + 0.04 * max(0.0, ledger.avg_difficulty - 4.0) + 0.02 * ledger.overdue_cards) * risk_mult
-        gold_loot = round((42.0 + state.continent.number * 9.0) * effort_bonus)
-        grit_loot = round((26.0 + ledger.hard_count * 1.2) * effort_bonus)
-        salvage_loot = round((22.0 + ledger.overdue_cards * 0.9) * effort_bonus)
+        base_var, base_rich = _roll_variance(rng)
+        gold_loot = max(10, round((42.0 + state.continent.number * 9.0) * effort_bonus * base_var))
+        grit_loot = max(10, round((26.0 + ledger.hard_count * 1.2) * effort_bonus * base_var))
+        salvage_loot = max(10, round((22.0 + ledger.overdue_cards * 0.9) * effort_bonus * base_var))
         state.resources.add(ResourceBundle(gold=gold_loot, grit=grit_loot, salvage=salvage_loot))
 
         # Trim Skirmish Relic drops (~50% lower) so 6-slot packs stay curated and Outposts/Bosses feel special!
@@ -1652,123 +2180,95 @@ def enter_map_node(
             if rng.random() < relic_drop_chance
             else []
         )
+        # Roll Skirmish bonus War Tonic: 0.10% Battle-Exclusive Mythic OR 12.0% Common War Tonic
+        bonus_tonic_id: Optional[str] = None
+        tonic_roll = rng.random()
+        if tonic_roll < BATTLE_EXCLUSIVE_MYTHIC_TONIC_CHANCE:
+            bonus_tonic_id = "warlords_blood_distillate"
+        elif tonic_roll < BATTLE_EXCLUSIVE_MYTHIC_TONIC_CHANCE + SKIRMISH_COMMON_TONIC_CHANCE:
+            active_t = set(state.continent.active_tonics)
+            common_tonics = [
+                tid for tid, tdef in WAR_TONICS.items()
+                if tdef.rarity == "common" and not tdef.exclusive_source and tid not in active_t
+            ] or [
+                tid for tid, tdef in WAR_TONICS.items()
+                if tdef.rarity == "common" and not tdef.exclusive_source
+            ]
+            if common_tonics:
+                bonus_tonic_id = rng.choice(common_tonics)
+
         spoils_scale = (1.0 + 0.14 * state.continent.ascension + 0.08 * state.continent.region_index) * risk_mult
+        wc_var, wc_rich = _roll_variance(rng)
+        wc_gold = max(15, round(55 * spoils_scale * wc_var))
+        wc_salvage = max(10, round(35 * spoils_scale * wc_var))
+        fb_var, fb_rich = _roll_variance(rng)
+        fb_grit = max(10, round(32 * spoils_scale * fb_var))
+        skip_var, _ = _roll_variance(rng)
+        skip_salvage = max(20, round(35 * skip_var))
+
         spoils_choices = [
             {
                 "spoils_id": "war_chest",
+                "rarity": "fixed",
                 "label": "War Chest",
-                "stat_tags": [f"+{round(55 * spoils_scale)} Gold", f"+{round(35 * spoils_scale)} Salvage"],
+                "stat_tags": [f"+{wc_gold} Gold", f"+{wc_salvage} Salvage"],
                 "description": "Claim captured coin and frontier salvage for Outposts & Citadel.",
-                "reward": {"gold": round(55 * spoils_scale), "salvage": round(35 * spoils_scale)},
+                "reward": {"gold": wc_gold, "salvage": wc_salvage},
                 "heal_pct": 0,
+                "is_rich_haul": wc_rich,
             },
             {
                 "spoils_id": "field_bandage",
+                "rarity": "fixed",
                 "label": "Field Bandage & Trophies",
-                "stat_tags": ["+22% Squad HP", f"+{round(32 * spoils_scale)} Grit"],
+                "stat_tags": ["+15% Squad HP", f"+{fb_grit} Grit"],
                 "description": "Tend every Hero's wounds after the clash and claim extra Grit.",
-                "reward": {"grit": round(32 * spoils_scale)},
-                "heal_pct": 22,
+                "reward": {"grit": fb_grit},
+                "heal_pct": 15,
+                "is_rich_haul": fb_rich,
             },
         ]
 
+        rich_note = " (✦ Rich Haul!)" if base_rich else ""
         state.active_node_offer = {
             "node_id": node_id,
             "kind": "skirmish",
             "title": f"Victory vs. {raider_name}!",
             "subtitle": (
-                f"Looted +{gold_loot} Gold, +{grit_loot} Grit, +{salvage_loot} Salvage. "
+                f"Looted +{gold_loot} Gold, +{grit_loot} Grit, +{salvage_loot} Salvage{rich_note}. "
                 + ("Bonus Relic discovered! Claim 1 reward:" if bonus_relic_ids else "Choose 1 Battlefield Spoil:")
             ),
             "battle_replay": replay,
             "spoils_choices": spoils_choices,
             "draft_relics": bonus_relic_ids,
-            "skip_salvage_bonus": 35,
+            "bonus_tonic_id": bonus_tonic_id,
+            "bonus_tonic_claimed": False,
+            "base_loot_rich_haul": base_rich,
+            "skip_salvage_bonus": skip_salvage,
             "ledger": ledger.to_dict(),
         }
         return True, f"Defeated {raider_name}!"
 
     if node.kind == "shrine":
-        rng = random.Random(rng_seed)
-        event = rng.choice(SHRINE_EVENTS)
-        heirloom = roll_ultra_rare_heirloom(state, "shrine", rng_seed)
-        shrine_gold_scale = 1.0 + 0.12 * state.continent.ascension
-        choices_payload: list[dict[str, Any]] = []
-        for c in event.choices:
-            scaled_cost = dict(c.cost)
-            scaled_tags = list(c.stat_tags)
-            if "gold" in scaled_cost and scaled_cost["gold"] > 0:
-                scaled_g = max(25, int(round((scaled_cost["gold"] * shrine_gold_scale) / 5.0) * 5))
-                scaled_cost["gold"] = scaled_g
-                scaled_tags = [
-                    f"-{scaled_g} Gold" if t.startswith("-") and "Gold" in t else t
-                    for t in scaled_tags
-                ]
-            choices_payload.append(
-                {
-                    "choice_id": c.choice_id,
-                    "label": c.label,
-                    "stat_tags": scaled_tags,
-                    "description": c.description,
-                    "cost": scaled_cost,
-                    "hp_delta": c.hp_delta,
-                }
-            )
-        state.active_node_offer = {
-            "node_id": node_id,
-            "kind": "shrine",
-            "event_id": event.event_id,
-            "title": event.title,
-            "subtitle": event.prompt,
-            "heirloom_found": heirloom,
-            "choices": choices_payload,
-            "ledger": ledger.to_dict(),
-        }
-        return True, f"Discovered {event.title}."
+        state.active_node_offer = _build_shrine_offer(
+            state,
+            node_id=node_id,
+            rng_seed=rng_seed,
+            ledger_dict=ledger.to_dict(),
+            include_heirloom=True,
+        )
+        return True, f"Discovered {state.active_node_offer['title']}."
 
     if node.kind == "convoy":
-        scale = 1.0 + 0.12 * state.continent.ascension + 0.06 * state.continent.region_index
-        crates: list[dict[str, Any]] = [
-            {
-                "crate_id": "gold_salvage",
-                "label": "Treasury & Salvage Crate",
-                "stat_tags": [f"+{round(85 * scale)} Gold", f"+{round(55 * scale)} Salvage"],
-                "description": "High-value expedition currency & reclamation dust.",
-                "reward": {"gold": round(85 * scale), "salvage": round(55 * scale)},
-            },
-            {
-                "crate_id": "insight_pack",
-                "label": "Observatory Folio",
-                "stat_tags": [f"+{round(95 * scale)} Insight", f"+{round(35 * scale)} Gold"],
-                "description": "Accelerates Citadel research & Prestige class unlocks.",
-                "reward": {"insight": round(95 * scale), "gold": round(35 * scale)},
-            },
-            {
-                "crate_id": "provisions_siege",
-                "label": "Field Provisions & Siege",
-                "stat_tags": ["+55% Squad HP", f"+{round(65 * scale)} Grit", "-15% Boss HP"],
-                "description": "Heals all 3 Heroes and softens the Region Boss.",
-                "reward": {"grit": round(65 * scale)},
-                "hp_delta": 55,
-                "boss_damage_pct": 0.15,
-            },
-        ]
-        contraband = roll_convoy_contraband_crate(state, rng_seed)
-        if contraband is not None:
-            crates.append(contraband)
-        state.active_node_offer = {
-            "node_id": node_id,
-            "kind": "convoy",
-            "title": node.title,
-            "subtitle": (
-                "Rare Contraband Manifesto detected! Claim 1 Supply Crate or unseal the Imperial Contraband:"
-                if contraband is not None
-                else "Citadel supply caravan arrived. Claim 1 crate:"
-            ),
-            "has_contraband": contraband is not None,
-            "crates": crates,
-            "ledger": ledger.to_dict(),
-        }
+        state.active_node_offer = _build_convoy_offer(
+            state,
+            node_id=node_id,
+            title=node.title,
+            rng_seed=rng_seed,
+            ledger_dict=ledger.to_dict(),
+            force_contraband=False,
+            allow_contraband=True,
+        )
         return True, f"Rendezvous with {node.title}."
 
     # --- Region Boss Live Auto-Battle Showdown ---
@@ -1820,13 +2320,20 @@ def enter_map_node(
         sync_hero_hp_map(state, full_heal=True)
 
         reward_scale = 1.0 + 0.18 * state.continent.ascension + 0.10 * state.continent.region_index
+        boss_rng = random.Random(rng_seed ^ 0xB055)
+        boss_var, boss_rich = _roll_variance(boss_rng)
         boss_reward = ResourceBundle(
-            gold=round(155 * reward_scale),
-            grit=round(85 * reward_scale),
-            insight=round(95 * reward_scale),
-            salvage=round(120 * reward_scale),
+            gold=max(25, round(155 * reward_scale * boss_var)),
+            grit=max(20, round(85 * reward_scale * boss_var)),
+            insight=max(20, round(95 * reward_scale * boss_var)),
+            salvage=max(25, round(120 * reward_scale * boss_var)),
         )
         state.resources.add(boss_reward)
+        boss_bonus_tonic_id: Optional[str] = (
+            "warlords_blood_distillate"
+            if boss_rng.random() < BATTLE_EXCLUSIVE_MYTHIC_TONIC_CHANCE
+            else None
+        )
         is_cont_boss = state.continent.region_index + 1 >= state.continent.total_regions
         heirloom = roll_ultra_rare_heirloom(
             state, "continent_boss" if is_cont_boss else "boss", rng_seed
@@ -1847,11 +2354,14 @@ def enter_map_node(
                 boss_loot=boss_loot,
                 heirloom_found=heirloom,
                 boss_name=region.boss_name,
+                bonus_tonic_id=boss_bonus_tonic_id,
+                base_loot_rich_haul=boss_rich,
             )
             return True, f"Defeated {region.boss_name} — Continent Reclaimed!"
         else:
             trophy_min_rarity = "rare" if state.continent.region_index >= 2 else "uncommon"
             mythic_or_rare = _pick_shop_relics(state, count=3, rng_seed=rng_seed, min_rarity=trophy_min_rarity)
+            rich_note = " • ✦ Rich Haul!" if boss_rich else ""
             state.active_node_offer = {
                 "node_id": node_id,
                 "kind": "boss_victory",
@@ -1861,12 +2371,15 @@ def enter_map_node(
                 "title": f"{region.boss_name} Vanquished!",
                 "subtitle": (
                     f"Squad healed to 100% • Looted +{int(boss_reward.gold)}G "
-                    f"+{int(boss_reward.grit)}Gr +{int(boss_reward.insight)}I +{int(boss_reward.salvage)}S. "
+                    f"+{int(boss_reward.grit)}Gr +{int(boss_reward.insight)}I +{int(boss_reward.salvage)}S{rich_note}. "
                     f"Claim 1 Trophy Relic to advance!"
                 ),
                 "battle_replay": replay,
                 "heirloom_found": heirloom,
                 "draft_relics": mythic_or_rare,
+                "bonus_tonic_id": boss_bonus_tonic_id,
+                "bonus_tonic_claimed": False,
+                "base_loot_rich_haul": boss_rich,
                 "carry_relics": [],
                 "ledger": ledger.to_dict(),
             }
@@ -1913,7 +2426,7 @@ def _apply_relic_with_pack_cap(
         state.citadel.discovered_relics.append(incoming_rid)
 
     if dismantle_incoming:
-        d_ins, d_sal = relic_dismantle_payout(incoming_rid)
+        d_ins, d_sal = relic_dismantle_payout(incoming_rid, ascension=cont.ascension, temp_polish=0)
         state.resources.add(ResourceBundle(insight=float(d_ins), salvage=float(d_sal)))
         return (
             True,
@@ -1930,7 +2443,8 @@ def _apply_relic_with_pack_cap(
     if replace_rid and replace_rid in cont.expedition_relics:
         idx = cont.expedition_relics.index(replace_rid)
         old_name = RELICS[replace_rid].name if replace_rid in RELICS else replace_rid
-        d_ins, d_sal = relic_dismantle_payout(replace_rid)
+        old_polish = int(cont.temp_relic_polish.get(replace_rid, 0))
+        d_ins, d_sal = relic_dismantle_payout(replace_rid, ascension=cont.ascension, temp_polish=old_polish)
         cont.expedition_relics[idx] = incoming_rid
         cont.temp_relic_polish.pop(replace_rid, None)
         state.resources.add(ResourceBundle(insight=float(d_ins), salvage=float(d_sal)))
@@ -1966,6 +2480,8 @@ def _advance_region_or_continent(
     boss_loot: Optional[dict[str, int]] = None,
     heirloom_found: Optional[dict[str, str]] = None,
     boss_name: str = "",
+    bonus_tonic_id: Optional[str] = None,
+    base_loot_rich_haul: bool = False,
 ) -> str:
     assert state.continent is not None
     cont = state.continent
@@ -2046,6 +2562,9 @@ def _advance_region_or_continent(
         "boss_name": boss_name,
         "boss_loot": boss_loot,
         "heirloom_found": heirloom_found,
+        "bonus_tonic_id": bonus_tonic_id,
+        "bonus_tonic_claimed": False,
+        "base_loot_rich_haul": base_loot_rich_haul,
         "battle_replay": battle_replay,
         "cards_reviewed": prev_cards,
         "overdue_cleared": prev_overdue,
@@ -2095,7 +2614,7 @@ def resolve_node_choice(
             cost = ResourceBundle(gold=float(offer.get("rest_cost", 35)))
             if not state.resources.spend(cost):
                 return False, "Not enough Gold to rest."
-            gained = heal_all_heroes_pct(state, float(offer.get("rest_heal_pct", 45)))
+            gained = heal_all_heroes_pct(state, float(offer.get("rest_heal_pct", 38)))
             offer["rested"] = True
             return True, f"Campfire Rest healed all Heroes for +{gained} total Vitality!"
 
@@ -2192,16 +2711,13 @@ def resolve_node_choice(
                     return False, "Unknown War Tonic."
                 if eid in state.continent.active_tonics:
                     return False, f"{tdef.name} is already active for your next battle."
+                if replace_rid is not None and replace_rid not in state.continent.active_tonics:
+                    return False, "Selected War Tonic slot is no longer active."
                 state.resources.spend(cost)
-                replaced_note = ""
-                if len(state.continent.active_tonics) >= MAX_ACTIVE_TONICS:
-                    old_tid = state.continent.active_tonics.pop(0)
-                    old_name = WAR_TONICS[old_tid].name if old_tid in WAR_TONICS else old_tid
-                    replaced_note = f" (replaced {old_name})"
-                state.continent.active_tonics.append(eid)
+                ok_t, msg_t = _apply_tonic_or_blessing(state, "tonic", eid, replace_id=replace_rid)
                 slot["bought"] = True
                 offer["purchases_used"] = purchases_used + 1
-                return True, f"Readied {tdef.name} for Next Battle{replaced_note} ({int(cost.gold)}G)!"
+                return ok_t, f"{msg_t.rstrip('!')} ({int(cost.gold)}G)!"
 
             if stype == "blessing":
                 eid = str(slot.get("effect_id", ""))
@@ -2210,17 +2726,13 @@ def resolve_node_choice(
                     return False, "Unknown Region Blessing."
                 if eid in state.continent.active_region_blessings:
                     return False, f"{bdef.name} is already active for this Region."
+                if replace_rid is not None and replace_rid not in state.continent.active_region_blessings:
+                    return False, "Selected Region Blessing slot is no longer active."
                 state.resources.spend(cost)
-                replaced_note = ""
-                if len(state.continent.active_region_blessings) >= MAX_ACTIVE_REGION_BLESSINGS:
-                    old_bid = state.continent.active_region_blessings.pop(0)
-                    old_name = REGION_BLESSINGS[old_bid].name if old_bid in REGION_BLESSINGS else old_bid
-                    replaced_note = f" (replaced {old_name})"
-                state.continent.active_region_blessings.append(eid)
-                sync_hero_hp_map(state)
+                ok_b, msg_b = _apply_tonic_or_blessing(state, "blessing", eid, replace_id=replace_rid)
                 slot["bought"] = True
                 offer["purchases_used"] = purchases_used + 1
-                return True, f"Activated {bdef.name} for This Region{replaced_note} ({int(cost.gold)}G)!"
+                return ok_b, f"{msg_b.rstrip('!')} ({int(cost.gold)}G)!"
 
             if stype == "caravan":
                 rewards = slot.get("rewards") or {}
@@ -2267,6 +2779,18 @@ def resolve_node_choice(
         return False, "Unknown Outpost action."
 
     if kind == "skirmish":
+        if action_id == "claim_bonus_tonic" or action_id.startswith("claim_bonus_tonic:"):
+            bonus_tid = str(offer.get("bonus_tonic_id") or "")
+            if not bonus_tid or offer.get("bonus_tonic_claimed"):
+                return False, "Bonus War Tonic has already been claimed."
+            _, replace_id, do_convert = _parse_effect_action(action_id)
+            ok_t, msg_t = _apply_tonic_or_blessing(
+                state, "tonic", bonus_tid, replace_id=replace_id, convert=do_convert
+            )
+            if ok_t:
+                offer["bonus_tonic_claimed"] = True
+            return ok_t, msg_t
+
         if action_id.startswith("spoils:"):
             sid = action_id.split(":", 1)[1]
             choice = next((c for c in offer.get("spoils_choices", []) if c["spoils_id"] == sid), None)
@@ -2313,40 +2837,79 @@ def resolve_node_choice(
         return False, "Unknown Skirmish action."
 
     if kind == "shrine":
-        event_map = {e.event_id: e for e in SHRINE_EVENTS}
-        event = event_map.get(offer.get("event_id", ""))
-        if event is None:
-            state.active_node_offer = None
-            return True, "Left shrine."
-
-        choice = next((c for c in event.choices if c.choice_id == action_id), None)
-        if choice is None:
-            return False, "Unknown shrine choice."
-
-        # Prefer dynamically Continent-scaled cost stored on the Shrine offer when present
+        base_action, replace_id, do_convert = _parse_effect_action(action_id)
         offer_choice = next(
-            (oc for oc in offer.get("choices", []) if oc.get("choice_id") == action_id),
+            (oc for oc in offer.get("choices", []) if oc.get("choice_id") == base_action),
             None,
         )
-        raw_cost = offer_choice.get("cost") if isinstance(offer_choice, dict) and offer_choice.get("cost") is not None else choice.cost
+        all_shrine_choices = {c.choice_id: c for ev in SHRINE_EVENTS for c in ev.choices}
+        legacy_def = all_shrine_choices.get(base_action)
+        event_title = str(offer.get("title") or "Ancient Shrine")
+
+        if offer_choice is None and legacy_def is None:
+            return False, "Unknown shrine choice."
+
+        slot_kind = str((offer_choice or {}).get("slot_kind", "fixed"))
+        if slot_kind in ("tonic", "blessing"):
+            eid = str((offer_choice or {}).get("effect_id", ""))
+            ok_eff, msg_eff = _apply_tonic_or_blessing(
+                state, slot_kind, eid, replace_id=replace_id, convert=do_convert
+            )
+            if not ok_eff:
+                return False, msg_eff
+            if node is not None:
+                node.cleared = True
+            state.active_node_offer = None
+            return True, f"Resolved {event_title}: {msg_eff}"
+
+        raw_cost = (
+            offer_choice.get("cost")
+            if isinstance(offer_choice, dict) and offer_choice.get("cost") is not None
+            else (legacy_def.cost if legacy_def is not None else {})
+        )
         cost = ResourceBundle.from_dict(raw_cost)
         if not state.resources.spend(cost):
             return False, "Not enough resources for that choice."
 
-        state.resources.add(ResourceBundle.from_dict(choice.reward))
+        raw_reward = (
+            offer_choice.get("reward")
+            if isinstance(offer_choice, dict) and offer_choice.get("reward") is not None
+            else (legacy_def.reward if legacy_def is not None else {})
+        )
+        hp_delta = int(
+            offer_choice.get("hp_delta")
+            if isinstance(offer_choice, dict) and offer_choice.get("hp_delta") is not None
+            else (legacy_def.hp_delta if legacy_def is not None else 0)
+        )
+        boss_dmg_pct = float(
+            offer_choice.get("boss_damage_pct")
+            if isinstance(offer_choice, dict) and offer_choice.get("boss_damage_pct") is not None
+            else (legacy_def.boss_damage_pct if legacy_def is not None else 0.0)
+        )
+        grant_relic_rarity = str(
+            offer_choice.get("grant_relic_rarity")
+            if isinstance(offer_choice, dict) and offer_choice.get("grant_relic_rarity") is not None
+            else (legacy_def.grant_relic_rarity if legacy_def is not None else "")
+        )
+        choice_label = str(
+            (offer_choice or {}).get("label")
+            or (legacy_def.label if legacy_def is not None else base_action)
+        )
+
+        state.resources.add(ResourceBundle.from_dict(raw_reward))
         extra = ""
-        if choice.hp_delta > 0:
-            healed = heal_all_heroes_pct(state, float(choice.hp_delta))
+        if hp_delta > 0:
+            healed = heal_all_heroes_pct(state, float(hp_delta))
             extra += f" Healed squad +{healed} HP."
-        elif choice.hp_delta < 0:
-            lost = damage_all_heroes_pct(state, float(abs(choice.hp_delta)))
+        elif hp_delta < 0:
+            lost = damage_all_heroes_pct(state, float(abs(hp_delta)))
             extra += f" Sacrificed {lost} squad HP."
         pending_swap_rid: Optional[str] = None
         crate_winner_rid: Optional[str] = None
         crate_pool: list[str] = []
-        if choice.grant_relic_rarity:
+        if grant_relic_rarity:
             rarity_order = ("common", "uncommon", "rare", "mythic")
-            min_idx = rarity_order.index(choice.grant_relic_rarity) if choice.grant_relic_rarity in rarity_order else 2
+            min_idx = rarity_order.index(grant_relic_rarity) if grant_relic_rarity in rarity_order else 2
             owned_set = set(state.continent.expedition_relics)
             unowned_elig = [
                 rid for rid, rdef in RELICS.items()
@@ -2357,7 +2920,7 @@ def resolve_node_choice(
                 if rarity_order.index(rdef.rarity) >= min_idx
             ]
             crate_pool = unowned_elig if len(unowned_elig) >= 4 else all_elig
-            picked = _pick_shop_relics(state, count=1, min_rarity=choice.grant_relic_rarity)
+            picked = _pick_shop_relics(state, count=1, min_rarity=grant_relic_rarity)
             if picked:
                 winner_rid = picked[0]
                 if winner_rid not in crate_pool:
@@ -2370,8 +2933,8 @@ def resolve_node_choice(
                     if pending_swap_rid not in state.citadel.discovered_relics:
                         state.citadel.discovered_relics.append(pending_swap_rid)
                     extra += f" Discovered {RELICS[pending_swap_rid].name} — choose a Relic to swap!"
-        if choice.boss_damage_pct > 0:
-            extra += _damage_region_boss(state, choice.boss_damage_pct)
+        if boss_dmg_pct > 0:
+            extra += _damage_region_boss(state, boss_dmg_pct)
 
         if node is not None:
             node.cleared = True
@@ -2380,9 +2943,9 @@ def resolve_node_choice(
                 "node_id": offer["node_id"],
                 "kind": "relic_swap",
                 "title": f"Pack Full ({MAX_EXPEDITION_RELICS}/{MAX_EXPEDITION_RELICS}) — {RELICS[pending_swap_rid].name}",
-                "subtitle": f"From {event.title}: choose an equipped Relic to dismantle & replace, or dismantle the incoming Relic.",
+                "subtitle": f"From {event_title}: choose an equipped Relic to dismantle & replace, or dismantle the incoming Relic.",
                 "incoming_relic_id": pending_swap_rid,
-                "source_title": event.title,
+                "source_title": event_title,
                 "crate_pool": crate_pool,
                 "rarity_weights": dict(SHRINE_CRATE_RARITY_WEIGHTS),
                 "crate_spun": False,
@@ -2392,16 +2955,16 @@ def resolve_node_choice(
                 "node_id": offer["node_id"],
                 "kind": "relic_crate",
                 "title": f"Sealed Relic Crate — {RELICS[crate_winner_rid].name}",
-                "subtitle": f"From {event.title}: your sealed Relic has been unsealed and equipped!",
+                "subtitle": f"From {event_title}: your sealed Relic has been unsealed and equipped!",
                 "winner_relic_id": crate_winner_rid,
                 "crate_pool": crate_pool,
                 "rarity_weights": dict(SHRINE_CRATE_RARITY_WEIGHTS),
-                "source_title": event.title,
+                "source_title": event_title,
                 "crate_spun": False,
             }
         else:
             state.active_node_offer = None
-        return True, f"Resolved {event.title}: {choice.label}.{extra}"
+        return True, f"Resolved {event_title}: {choice_label}.{extra}"
 
     if kind == "relic_crate":
         winner_rid = str(offer.get("winner_relic_id", ""))
@@ -2430,9 +2993,21 @@ def resolve_node_choice(
         return False, "Choose a Relic to replace or dismantle the incoming Relic."
 
     if kind == "convoy":
-        crate = next((c for c in offer.get("crates", []) if c["crate_id"] == action_id), None)
+        base_action, replace_id, do_convert = _parse_effect_action(action_id)
+        crate = next((c for c in offer.get("crates", []) if c["crate_id"] == base_action), None)
         if crate is None:
             return False, "Unknown convoy crate."
+        if crate.get("slot_kind") in ("tonic", "blessing"):
+            eid = str(crate.get("effect_id", ""))
+            ok_eff, msg_eff = _apply_tonic_or_blessing(
+                state, str(crate["slot_kind"]), eid, replace_id=replace_id, convert=do_convert
+            )
+            if not ok_eff:
+                return False, msg_eff
+            if node is not None:
+                node.cleared = True
+            state.active_node_offer = None
+            return True, f"Claimed from Convoy: {msg_eff}"
         if crate.get("is_contraband"):
             if node is not None:
                 node.cleared = True
@@ -2507,6 +3082,18 @@ def resolve_node_choice(
         return True, "Returned to Citadel at full Vitality. Upgrade and retry the refreshed Region!"
 
     if kind == "continent_complete":
+        if action_id == "claim_bonus_tonic" or action_id.startswith("claim_bonus_tonic:"):
+            bonus_tid = str(offer.get("bonus_tonic_id") or "")
+            if not bonus_tid or offer.get("bonus_tonic_claimed"):
+                return False, "Bonus War Tonic has already been claimed."
+            _, replace_id, do_convert = _parse_effect_action(action_id)
+            ok_t, msg_t = _apply_tonic_or_blessing(
+                state, "tonic", bonus_tid, replace_id=replace_id, convert=do_convert
+            )
+            if ok_t:
+                offer["bonus_tonic_claimed"] = True
+            return ok_t, msg_t
+
         carry_pool = [r for r in offer.get("carry_relics", []) if r in RELICS]
         banish_seals = min(MAX_WHEEL_BANISHES, max(0, int(offer.get("banish_seals", 0))))
         banished = [r for r in offer.get("banished_relics", []) if r in carry_pool]
@@ -2574,6 +3161,18 @@ def resolve_node_choice(
         return False, "Spin the Relic Carry Wheel before departing!"
 
     if kind == "boss_victory":
+        if action_id == "claim_bonus_tonic" or action_id.startswith("claim_bonus_tonic:"):
+            bonus_tid = str(offer.get("bonus_tonic_id") or "")
+            if not bonus_tid or offer.get("bonus_tonic_claimed"):
+                return False, "Bonus War Tonic has already been claimed."
+            _, replace_id, do_convert = _parse_effect_action(action_id)
+            ok_t, msg_t = _apply_tonic_or_blessing(
+                state, "tonic", bonus_tid, replace_id=replace_id, convert=do_convert
+            )
+            if ok_t:
+                offer["bonus_tonic_claimed"] = True
+            return ok_t, msg_t
+
         if action_id.startswith("draft:"):
             rid, replace_rid, dismantle_inc = _parse_relic_action(action_id, "draft")
             if rid not in offer.get("draft_relics", []):
@@ -2891,22 +3490,29 @@ def debug_launch_test_battle(
             "spoils_choices": [
                 {
                     "spoils_id": "war_chest",
+                    "rarity": "fixed",
                     "label": "War Chest",
-                    "stat_tags": ["+60 Gold", "+40 Salvage"],
+                    "stat_tags": ["+64 Gold", "+42 Salvage"],
                     "description": "Claim captured coin and frontier salvage.",
-                    "reward": {"gold": 60, "salvage": 40},
+                    "reward": {"gold": 64, "salvage": 42},
                     "heal_pct": 0,
+                    "is_rich_haul": True,
                 },
                 {
                     "spoils_id": "field_bandage",
+                    "rarity": "fixed",
                     "label": "Field Bandage & Trophies",
-                    "stat_tags": ["+22% Squad HP", "+35 Grit"],
+                    "stat_tags": ["+15% Squad HP", "+34 Grit"],
                     "description": "Tend every Hero's wounds and claim extra Grit.",
-                    "reward": {"grit": 35},
-                    "heal_pct": 22,
+                    "reward": {"grit": 34},
+                    "heal_pct": 15,
+                    "is_rich_haul": False,
                 },
             ],
             "draft_relics": _pick_shop_relics(state, 1, seed),
+            "bonus_tonic_id": "quickstep_oil",
+            "bonus_tonic_claimed": False,
+            "base_loot_rich_haul": False,
             "skip_salvage_bonus": 35,
         }
         return f"Launched Sandbox {s_label} Skirmish."
@@ -3161,7 +3767,7 @@ def debug_preview_outpost_showcase(
         "purchases_used": 0,
         "max_purchases": MAX_OUTPOST_PURCHASES,
         "rest_cost": rest_cost,
-        "rest_heal_pct": 45,
+        "rest_heal_pct": 38,
         "rested": False,
         "reroll_cost": 25,
         "reroll_count": 0,
@@ -3247,44 +3853,19 @@ def debug_preview_shrine(
     config: AddonConfig,
     calibration: Optional[CollectionCalibration] = None,
 ) -> str:
-    """Sandbox helper: open a Shrine Dilemma (cycling/random event) immediately."""
+    """Sandbox helper: open a Shrine Dilemma using the unified 60/25/10/4.95/0.05 loot table."""
     ensure_campaign_initialized(state, config, calibration)
     assert state.continent is not None
     seed = int(time.time() * 1000) & 0x7FFFFFFF
-    event = random.Random(seed).choice(SHRINE_EVENTS)
-    shrine_gold_scale = 1.0 + 0.12 * state.continent.ascension
-    choices_payload: list[dict[str, Any]] = []
-    for c in event.choices:
-        scaled_cost = dict(c.cost)
-        scaled_tags = list(c.stat_tags)
-        if "gold" in scaled_cost and scaled_cost["gold"] > 0:
-            scaled_g = max(25, int(round((scaled_cost["gold"] * shrine_gold_scale) / 5.0) * 5))
-            scaled_cost["gold"] = scaled_g
-            scaled_tags = [
-                f"-{scaled_g} Gold" if t.startswith("-") and "Gold" in t else t
-                for t in scaled_tags
-            ]
-        choices_payload.append(
-            {
-                "choice_id": c.choice_id,
-                "label": c.label,
-                "stat_tags": scaled_tags,
-                "description": c.description,
-                "cost": scaled_cost,
-                "hp_delta": c.hp_delta,
-            }
-        )
-    state.active_node_offer = {
-        "node_id": state.continent.region.current_node_id,
-        "kind": "shrine",
-        "event_id": event.event_id,
-        "title": f"[Sandbox] {event.title}",
-        "subtitle": event.prompt,
-        "heirloom_found": None,
-        "choices": choices_payload,
-        "ledger": {},
-    }
-    return f"Opened Sandbox Shrine: {event.title}."
+    state.active_node_offer = _build_shrine_offer(
+        state,
+        node_id=state.continent.region.current_node_id,
+        rng_seed=seed,
+        ledger_dict={},
+        include_heirloom=False,
+        title_prefix="[Sandbox] ",
+    )
+    return f"Opened Sandbox Shrine: {state.active_node_offer['title']}."
 
 
 def debug_preview_convoy(
@@ -3293,50 +3874,17 @@ def debug_preview_convoy(
     calibration: Optional[CollectionCalibration] = None,
     include_contraband: bool = True,
 ) -> str:
-    """Sandbox helper: open a Supply Convoy screen (with optional 5% Imperial Contraband Crate preview)."""
+    """Sandbox helper: open a Supply Convoy screen using the unified loot table (with optional 5% Contraband preview)."""
     ensure_campaign_initialized(state, config, calibration)
     assert state.continent is not None
-    scale = 1.0 + 0.12 * state.continent.ascension + 0.06 * state.continent.region_index
-    crates: list[dict[str, Any]] = [
-        {
-            "crate_id": "gold_salvage",
-            "label": "Treasury & Salvage Crate",
-            "stat_tags": [f"+{round(85 * scale)} Gold", f"+{round(55 * scale)} Salvage"],
-            "description": "High-value expedition currency & reclamation dust.",
-            "reward": {"gold": round(85 * scale), "salvage": round(55 * scale)},
-        },
-        {
-            "crate_id": "insight_pack",
-            "label": "Observatory Folio",
-            "stat_tags": [f"+{round(95 * scale)} Insight", f"+{round(35 * scale)} Gold"],
-            "description": "Accelerates Citadel research & Prestige class unlocks.",
-            "reward": {"insight": round(95 * scale), "gold": round(35 * scale)},
-        },
-        {
-            "crate_id": "provisions_siege",
-            "label": "Field Provisions & Siege",
-            "stat_tags": ["+55% Squad HP", f"+{round(65 * scale)} Grit", "-15% Boss HP"],
-            "description": "Heals all 3 Heroes and softens the Region Boss.",
-            "reward": {"grit": round(65 * scale)},
-            "hp_delta": 55,
-            "boss_damage_pct": 0.15,
-        },
-    ]
-    if include_contraband:
-        contra = roll_convoy_contraband_crate(state, int(time.time() * 1000) & 0xFFFFFFFF, force_spawn=True)
-        if contra is not None:
-            crates.append(contra)
-    state.active_node_offer = {
-        "node_id": state.continent.region.current_node_id,
-        "kind": "convoy",
-        "title": "[Sandbox] Imperial Supply Convoy",
-        "subtitle": (
-            "Rare Contraband Manifesto detected! Claim 1 Supply Crate or unseal the Imperial Contraband:"
-            if include_contraband
-            else "Citadel supply caravan arrived. Claim 1 crate:"
-        ),
-        "has_contraband": include_contraband,
-        "crates": crates,
-        "ledger": {},
-    }
+    seed = int(time.time() * 1000) & 0x7FFFFFFF
+    state.active_node_offer = _build_convoy_offer(
+        state,
+        node_id=state.continent.region.current_node_id,
+        title="[Sandbox] Imperial Supply Convoy",
+        rng_seed=seed,
+        ledger_dict={},
+        force_contraband=include_contraband,
+        allow_contraband=include_contraband,
+    )
     return "Opened Sandbox Supply Convoy (with 5% Contraband Crate preview)." if include_contraband else "Opened Sandbox Supply Convoy."

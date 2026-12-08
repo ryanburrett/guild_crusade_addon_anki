@@ -437,6 +437,33 @@ JOBS: list[tuple[str, str, str, list[tuple[str, float, float, float, float, int,
             ("tonics/aether_overdrive.jpg", 0.550, 0.550, 0.385, 0.380, 192, 192),
         ],
     ),
+    (
+        "tonics_c",
+        "1:1",
+        STYLE_ICON
+        + "\nGenerate 4 dark painted fantasy RPG war tonic & exclusive mythic elixir bottles in a 2x2 grid (PURE ART ONLY — ABSOLUTELY NO text, NO captions, NO letters anywhere):\n"
+        "- Top-Left (Common Slate-Silver lighting): Quickstep Oil — sleek slender iron-capped leather-bound glass vial filled with shimmering silver-grey mercury oil and wind wisps.\n"
+        "- Top-Right (Common Warm-Iron lighting): Sapper's Vial — rugged riveted dark-iron alchemical grenade-vial filled with glowing molten orange-amber siege powder.\n"
+        "- Bottom-Left (Mythic Royal-Purple & Sanctuary Gold lighting): Sanctuary Ambrosia — radiant ancient temple chalice-flask crowned with golden laurel filigree overflowing with luminous royal-purple (#C084FC) and warm golden healing nectar.\n"
+        "- Bottom-Right (Mythic Royal-Purple & Imperial Gold lighting): Imperial Reserve Flask — majestic imperial royal crystal decanter bound in gilded crown collars glowing with intense royal-violet (#C084FC) and golden starburst essence.",
+        [
+            ("tonics/quickstep_oil.jpg", 0.068, 0.065, 0.402, 0.402, 192, 192),
+            ("tonics/sappers_vial.jpg", 0.525, 0.065, 0.402, 0.402, 192, 192),
+            ("tonics/sanctuary_ambrosia.jpg", 0.068, 0.525, 0.402, 0.402, 192, 192),
+            ("tonics/imperial_reserve_flask.jpg", 0.525, 0.525, 0.402, 0.402, 192, 192),
+        ],
+    ),
+    (
+        "tonic_warlord",
+        "1:1",
+        "Dark Painted Fantasy Atlas RPG mythic artifact potion icon inspired by Darkest Dungeon, Slay the Spire, and The Banner Saga. "
+        "Hand-painted digital oil and gouache with bold dark ink contours, dramatic chiaroscuro lighting, royal purple (#C084FC) arcane energy and warm gold highlights (#F6C85F), "
+        "centered cleanly on a deep obsidian-slate background (#141821). CRITICAL RULE: Pure artwork only — ABSOLUTELY NO text, NO captions, NO letters, NO borders.\n"
+        "Subject: Warlord's Blood-Distillate — imposing spiked obsidian-and-gilded warlord battle-flask crackling with fierce royal-purple (#C084FC) lightning and crimson-gold battle aura.",
+        [
+            ("tonics/warlords_blood_distillate.jpg", 0.02, 0.02, 0.96, 0.96, 192, 192),
+        ],
+    ),
     # --- 8 Region Blessings (Rarity-Harmonized Lighting) ---
     (
         "blessings_a",

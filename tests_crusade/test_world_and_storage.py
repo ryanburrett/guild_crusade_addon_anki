@@ -316,10 +316,16 @@ class TestWorldAndPersistence(unittest.TestCase):
                         resolve_node_choice(state, "spoils:war_chest", cfg, cal)
                 elif kind == "shrine":
                     resolve_node_choice(state, offer["choices"][1]["choice_id"], cfg, cal)
-                    if state.active_node_offer and state.active_node_offer.get("kind") == "relic_swap":
+                    if state.active_node_offer and state.active_node_offer.get("kind") == "relic_crate":
+                        resolve_node_choice(state, "claim", cfg, cal)
+                    elif state.active_node_offer and state.active_node_offer.get("kind") == "relic_swap":
                         resolve_node_choice(state, "dismantle_incoming", cfg, cal)
                 elif kind == "convoy":
                     resolve_node_choice(state, offer["crates"][2]["crate_id"], cfg, cal)
+                    if state.active_node_offer and state.active_node_offer.get("kind") == "relic_crate":
+                        resolve_node_choice(state, "claim", cfg, cal)
+                    elif state.active_node_offer and state.active_node_offer.get("kind") == "relic_swap":
+                        resolve_node_choice(state, "dismantle_incoming", cfg, cal)
                 elif kind == "region_defeat":
                     resolve_node_choice(state, "continue", cfg, cal)
                 elif kind == "continent_complete":
@@ -966,6 +972,279 @@ class TestWorldAndPersistence(unittest.TestCase):
             self.assertTrue((assets_dir / "items" / f"{item_id}.jpg").is_file(), f"Missing painted item: {item_id}")
         # Superseded SVGs are cleanly removed
         self.assertEqual(list(assets_dir.rglob("*.svg")), [])
+
+    def test_dismantle_rebalance_and_late_game_anti_exploit(self) -> None:
+        from guild_crusade.engine.content import CARAVAN_TRADES, relic_dismantle_payout
+
+        # Base payouts at Continent 1 (asc=0)
+        self.assertEqual(relic_dismantle_payout("whetstone_charm", ascension=0), (25, 20))
+        self.assertEqual(relic_dismantle_payout("guild_banner", ascension=0), (45, 35))
+        self.assertEqual(relic_dismantle_payout("aether_furnace", ascension=0), (75, 60))
+        self.assertEqual(relic_dismantle_payout("starforged_sextant", ascension=0), (125, 100))
+
+        # Temp Polish refund adds +15 Insight / +15 Salvage per tier
+        i0, s0 = relic_dismantle_payout("aether_furnace", ascension=0, temp_polish=0)
+        i2, s2 = relic_dismantle_payout("aether_furnace", ascension=0, temp_polish=2)
+        self.assertEqual((i2 - i0, s2 - s0), (30, 30))
+
+        # Anti-exploit check across Continents 1..25 (asc=0..24) at max -30% Wayfarer Market discount:
+        # Outpost Relic purchase + immediate dismantle must stay strictly below Rare/Mythic Caravan Trade res/Gold!
+        rare_caravan = CARAVAN_TRADES["forge_manifest"]
+        rare_caravan_eff = sum(rare_caravan.base_rewards.values()) / float(rare_caravan.base_gold)
+        max_discount = 0.30
+        for asc in range(25):
+            relic_price_scale = 2.20 + 0.30 * asc
+            for rid, rdef in RELICS.items():
+                discounted_price = max(35, round(rdef.cost_gold * relic_price_scale * (1.0 - max_discount)))
+                d_ins, d_sal = relic_dismantle_payout(rid, ascension=asc, temp_polish=0)
+                eff = (d_ins + d_sal) / float(discounted_price)
+                self.assertLess(
+                    eff,
+                    rare_caravan_eff,
+                    f"Arbitrage exploit detected for {rid} at asc={asc}: {eff:.3f} >= {rare_caravan_eff:.3f}",
+                )
+
+    def test_tightened_healing_curve_across_all_nodes(self) -> None:
+        from guild_crusade.engine.content import SHRINE_EVENTS
+        from guild_crusade.engine.world import (
+            _build_convoy_offer,
+            _build_outpost_offer,
+            debug_launch_test_battle,
+        )
+
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+
+        # 1. Outpost Paid Campfire Rest == 38%
+        outpost = _build_outpost_offer(state, "n_out", "Outpost", rng_seed=101, discount=0.0)
+        self.assertEqual(outpost["rest_heal_pct"], 38)
+
+        # 2. Supply Convoy Slot 1 Protected Heal == 25%
+        convoy = _build_convoy_offer(state, "n_conv", "Convoy", rng_seed=202)
+        self.assertEqual(convoy["crates"][0]["crate_id"], "provisions_siege")
+        self.assertEqual(convoy["crates"][0]["hp_delta"], 25)
+
+        # 3. Ancient Shrine heals == 22% / 18% / 16%
+        shrine_heals = sorted(
+            c.hp_delta for ev in SHRINE_EVENTS for c in ev.choices if c.hp_delta > 0
+        )
+        self.assertEqual(shrine_heals, [16, 18, 22])
+
+        # 4. Skirmish Field Bandage == 15%
+        for cid in state.citadel.active_party:
+            state.citadel.class_ranks[cid] = 8
+        debug_launch_test_battle(state, cfg, is_boss=False, encounter_style="pack")
+        assert state.active_node_offer is not None
+        bandage = next(
+            c for c in state.active_node_offer["spoils_choices"] if c["spoils_id"] == "field_bandage"
+        )
+        self.assertEqual(bandage["heal_pct"], 15)
+
+    def test_unified_shrine_and_convoy_rarity_tables_and_anti_redundancy(self) -> None:
+        from guild_crusade.engine.content import WAR_TONICS
+        from guild_crusade.engine.world import (
+            CONVOY_SLOT_RARITY_WEIGHTS,
+            SHRINE_SLOT_RARITY_WEIGHTS,
+            _build_convoy_offer,
+            _build_shrine_offer,
+            _generate_outpost_slots,
+        )
+
+        # Exact 60 / 25 / 10 / 4.95 / 0.05 distribution
+        for tbl in (SHRINE_SLOT_RARITY_WEIGHTS, CONVOY_SLOT_RARITY_WEIGHTS):
+            self.assertAlmostEqual(sum(tbl.values()), 100.0, places=6)
+            self.assertEqual(tbl["fixed"], 60.0)
+            self.assertEqual(tbl["common"], 25.0)
+            self.assertEqual(tbl["uncommon"], 10.0)
+            self.assertEqual(tbl["rare"], 4.95)
+            self.assertEqual(tbl["mythic"], 0.05)
+
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+
+        # Outpost NEVER rolls any of the 3 location-exclusive 0.1% Mythic Tonics
+        exclusive_ids = {tid for tid, t in WAR_TONICS.items() if t.exclusive_source}
+        self.assertEqual(
+            exclusive_ids,
+            {"sanctuary_ambrosia", "imperial_reserve_flask", "warlords_blood_distillate"},
+        )
+        for s in range(1, 250):
+            slots = _generate_outpost_slots(state, rng_seed=s * 73, discount=0.0, count=3)
+            for sl in slots:
+                if sl.get("slot_type") == "tonic":
+                    self.assertNotIn(sl.get("effect_id"), exclusive_ids)
+
+        # Shrine: 2 independent slots, NO heal protection (majority have no heal), no duplicate effect_family, Slot 1 always Gold-free
+        shrine_tier_counts: dict[str, int] = {"fixed": 0, "common": 0, "uncommon": 0, "rare": 0, "mythic": 0}
+        shrines_with_heal = 0
+        for s in range(1, 601):
+            sh = _build_shrine_offer(state, "n_sh", rng_seed=10_000 + s, include_heirloom=False)
+            chs = sh["choices"]
+            self.assertEqual(len(chs), 2)
+            # Slot 1 is always Gold-free (anti-softlock)
+            self.assertEqual(float((chs[1].get("cost") or {}).get("gold", 0)), 0.0)
+            # Distinct choice IDs and distinct effect families
+            self.assertNotEqual(chs[0]["choice_id"], chs[1]["choice_id"])
+            self.assertNotEqual(chs[0]["effect_family"], chs[1]["effect_family"])
+            if any(int(c.get("hp_delta", 0)) > 0 for c in chs):
+                shrines_with_heal += 1
+            for c in chs:
+                shrine_tier_counts[str(c["rarity"])] += 1
+        self.assertGreater(shrine_tier_counts["fixed"], shrine_tier_counts["common"])
+        self.assertGreater(shrine_tier_counts["common"], shrine_tier_counts["uncommon"])
+        self.assertGreater(shrine_tier_counts["uncommon"], shrine_tier_counts["rare"])
+        # Unprotected heal RNG: strictly below 65% of shrines offer a heal (expected ~30-45% with affinities)
+        self.assertLess(shrines_with_heal, 400)
+        self.assertGreater(shrines_with_heal, 90)
+
+        # Convoy: Slot 1 always protected Heal; Slots 2 & 3 never duplicate heal family or each other
+        convoy_tier_counts: dict[str, int] = {"fixed": 0, "common": 0, "uncommon": 0, "rare": 0, "mythic": 0}
+        for s in range(1, 401):
+            cv = _build_convoy_offer(state, "n_cv", "Convoy", rng_seed=20_000 + s, allow_contraband=False)
+            cr = cv["crates"]
+            self.assertEqual(len(cr), 3)
+            self.assertEqual(cr[0]["crate_id"], "provisions_siege")
+            self.assertEqual(cr[0]["hp_delta"], 25)
+            self.assertNotEqual(cr[1]["crate_id"], cr[2]["crate_id"])
+            for c in cr[1:]:
+                self.assertNotEqual(c.get("effect_family"), "heal")
+                convoy_tier_counts[str(c["rarity"])] += 1
+        self.assertGreater(convoy_tier_counts["fixed"], convoy_tier_counts["common"])
+        self.assertGreater(convoy_tier_counts["common"], convoy_tier_counts["uncommon"])
+        self.assertGreater(convoy_tier_counts["uncommon"], convoy_tier_counts["rare"])
+
+    def test_fixed_reward_variance_and_anti_save_scum(self) -> None:
+        import copy
+
+        from guild_crusade.engine.world import _build_convoy_offer, _build_shrine_offer
+
+        cfg = AddonConfig()
+        state = CampaignState(banked_turns=5)
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+
+        # Verify ±10% organic variance produces distinct amounts & Rich Haul flags on Convoy/Shrine
+        prov_grits: set[int] = set()
+        saw_rich = False
+        for s in range(1, 80):
+            cv = _build_convoy_offer(state, "n_cv", "Convoy", rng_seed=30_000 + s, allow_contraband=False)
+            grit_val = int(cv["crates"][0]["reward"]["grit"])
+            self.assertGreaterEqual(grit_val, 58)  # 65 * 0.90 = 58.5
+            self.assertLessEqual(grit_val, 72)     # 65 * 1.10 = 71.5
+            prov_grits.add(grit_val)
+            if cv["crates"][0].get("is_rich_haul"):
+                saw_rich = True
+        self.assertGreaterEqual(len(prov_grits), 8)
+        self.assertTrue(saw_rich)
+
+        # Verify locked variance persists identically across SQLite close & reopen
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "variance_lock.sqlite3"
+            sh_offer = _build_shrine_offer(state, "n_sh", rng_seed=424242, include_heirloom=False)
+            state.active_node_offer = sh_offer
+            snap_offer = copy.deepcopy(sh_offer)
+            store = CrusadeStorage(db_path)
+            try:
+                store.save_state(state)
+            finally:
+                store.close()
+            store2 = CrusadeStorage(db_path)
+            try:
+                reloaded = store2.load_state()
+                self.assertEqual(reloaded.active_node_offer, snap_offer)
+            finally:
+                store2.close()
+
+    def test_tonic_blessing_explicit_swap_and_exclusive_combat_hooks(self) -> None:
+        import ast
+
+        from guild_crusade.engine.combat import run_auto_battle
+        from guild_crusade.engine.content import WAR_TONICS, effect_convert_payout
+        from guild_crusade.engine.models import TurnLedger
+        from guild_crusade.engine.world import sync_hero_hp_map
+
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+        state.resources.gold = 1000.0
+
+        # 1. Explicit Slot 2 (:replace:<slot1_id>) swap on Outpost keeps Slot 1 intact!
+        state.continent.active_tonics = ["ironbark_draught", "whetstone_oil"]
+        state.active_node_offer = {
+            "node_id": "n_out",
+            "kind": "outpost",
+            "title": "Swap Test Outpost",
+            "purchases_used": 0,
+            "max_purchases": 3,
+            "items": [
+                {
+                    "slot_type": "tonic",
+                    "effect_id": "quickstep_oil",
+                    "name": "Quickstep Oil",
+                    "rarity": "common",
+                    "price_gold": 45,
+                    "bought": False,
+                }
+            ],
+        }
+        ok_sw, _ = resolve_node_choice(state, "buy_slot:0:replace:whetstone_oil", cfg)
+        self.assertTrue(ok_sw)
+        self.assertEqual(state.continent.active_tonics, ["ironbark_draught", "quickstep_oil"])
+
+        # 2. Explicit :convert on Battle Bonus Tonic awards effect_convert_payout without touching belt
+        g0, s0 = state.resources.gold, state.resources.salvage
+        exp_g, exp_s = effect_convert_payout("mythic")
+        state.active_node_offer = {
+            "node_id": "n_sk",
+            "kind": "skirmish",
+            "title": "Skirmish",
+            "spoils_choices": [],
+            "draft_relics": [],
+            "bonus_tonic_id": "warlords_blood_distillate",
+            "bonus_tonic_claimed": False,
+        }
+        ok_conv, _ = resolve_node_choice(state, "claim_bonus_tonic:convert", cfg)
+        self.assertTrue(ok_conv)
+        self.assertTrue(state.active_node_offer["bonus_tonic_claimed"])
+        self.assertEqual(state.continent.active_tonics, ["ironbark_draught", "quickstep_oil"])
+        self.assertAlmostEqual(state.resources.gold, g0 + exp_g)
+        self.assertAlmostEqual(state.resources.salvage, s0 + exp_s)
+
+        # 3. Sanctuary Ambrosia triggers 40% HP Phoenix Revive in combat!
+        state.active_node_offer = None
+        state.continent.active_tonics = ["sanctuary_ambrosia"]
+        state.continent.hero_hp["archivist"] = 1
+        sync_hero_hp_map(state, full_heal=False)
+        replay = run_auto_battle(
+            state=state,
+            enemy_name="Lethal Tester",
+            is_boss=True,
+            biome_id="ashen_steppe",
+            enemy_hp=900,
+            enemy_atk=180,
+            enemy_def=10,
+            ledger=TurnLedger(cards_reviewed=50),
+            seed=42,
+        )
+        self.assertTrue(any("Sanctuary Ambrosia" in str(ev.get("label", "")) for ev in replay["events"]))
+
+        # 4. All 13 WAR_TONICS have painted JPEG art & TonicBlessingSwapDialog exists in campfire_dialog.py
+        self.assertEqual(len(WAR_TONICS), 13)
+        assets_dir = Path(__file__).resolve().parents[1] / "guild_crusade" / "assets"
+        for tid in WAR_TONICS:
+            self.assertTrue((assets_dir / "tonics" / f"{tid}.jpg").is_file(), f"Missing tonic art: {tid}")
+        camp_src = (Path(__file__).resolve().parents[1] / "guild_crusade" / "ui" / "campfire_dialog.py").read_text(
+            encoding="utf-8"
+        )
+        camp_tree = ast.parse(camp_src)
+        camp_classes = {n.name for n in camp_tree.body if isinstance(n, ast.ClassDef)}
+        self.assertIn("TonicBlessingSwapDialog", camp_classes)
+        self.assertIn("✦ Rich Haul", camp_src)
 
 
 if __name__ == "__main__":

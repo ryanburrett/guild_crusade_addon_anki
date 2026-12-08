@@ -1403,10 +1403,10 @@ class TestCombatAndProgression(unittest.TestCase):
         from guild_crusade.engine.content import build_rich_tooltip_html, relic_dismantle_payout
         from guild_crusade.engine.world import debug_preview_convoy, debug_preview_shrine
 
-        self.assertEqual(relic_dismantle_payout("whetstone_charm"), (25, 20))     # common
-        self.assertEqual(relic_dismantle_payout("guild_banner"), (35, 30))        # uncommon
-        self.assertEqual(relic_dismantle_payout("aether_furnace"), (55, 45))      # rare
-        self.assertEqual(relic_dismantle_payout("starforged_sextant"), (85, 75))  # mythic
+        self.assertEqual(relic_dismantle_payout("whetstone_charm"), (25, 20))      # common
+        self.assertEqual(relic_dismantle_payout("guild_banner"), (45, 35))         # uncommon
+        self.assertEqual(relic_dismantle_payout("aether_furnace"), (75, 60))       # rare
+        self.assertEqual(relic_dismantle_payout("starforged_sextant"), (125, 100)) # mythic
 
         tip = build_rich_tooltip_html(
             "Test Title",

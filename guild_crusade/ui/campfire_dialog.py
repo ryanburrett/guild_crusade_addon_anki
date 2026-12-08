@@ -75,6 +75,7 @@ from ..engine.content import (
     compute_hero_combat_stats,
     compute_party_combat_rating,
     district_upgrade_cost,
+    effect_convert_payout,
     eternal_spire_cost,
     format_relic_live_tags,
     get_biome_by_id,
@@ -1763,6 +1764,8 @@ class _DustDissolveWidget(QWidget):
         rarity: str = "common",
         insight_payout: Optional[int] = None,
         salvage_payout: Optional[int] = None,
+        ascension: int = 0,
+        temp_polish: int = 0,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
@@ -1770,7 +1773,7 @@ class _DustDissolveWidget(QWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._rarity = rarity if rarity in self._RARITY_DUST_PALETTES else "common"
         halo_hex, title_hex, dust_hexes = self._RARITY_DUST_PALETTES[self._rarity]
-        d_ins, d_sal = relic_dismantle_payout(relic_id)
+        d_ins, d_sal = relic_dismantle_payout(relic_id, ascension=ascension, temp_polish=temp_polish)
         self._insight_payout = int(insight_payout if insight_payout is not None else d_ins)
         self._salvage_payout = int(salvage_payout if salvage_payout is not None else d_sal)
 
@@ -2106,8 +2109,13 @@ class RelicSwapDialog(QDialog):
             src_lbl.setStyleSheet("font-size: 11px; color: #94A3B8; font-weight: 600;")
             hdr_row.addWidget(src_lbl)
         hdr_row.addStretch(1)
-        inc_ins, inc_sal = relic_dismantle_payout(inc.relic_id)
-        payout = QLabel("Dismantle scales by rarity (Common +25I/+20S → Mythic +85I/+75S)")
+        asc = cont.ascension if cont else 0
+        inc_ins, inc_sal = relic_dismantle_payout(inc.relic_id, ascension=asc, temp_polish=0)
+        c_ins, c_sal = relic_dismantle_payout("whetstone_charm", ascension=asc)
+        m_ins, m_sal = relic_dismantle_payout("starforged_sextant", ascension=asc)
+        payout = QLabel(
+            f"Dismantle (C{asc + 1}): Common +{c_ins}I/+{c_sal}S → Mythic +{m_ins}I/+{m_sal}S (+15I/+15S per Polish)"
+        )
         payout.setStyleSheet("font-size: 10px; color: #94A3B8; font-weight: 600;")
         hdr_row.addWidget(payout)
         self._root.addLayout(hdr_row)
@@ -2197,7 +2205,7 @@ class RelicSwapDialog(QDialog):
             rcol = RARITY_COLORS.get(rdef.rarity, "#CBD5E1")
             rtier = int(st.citadel.forged_relic_levels.get(rid, 0))
             rpol = int(temp_polishes.get(rid, 0))
-            r_ins, r_sal = relic_dismantle_payout(rid)
+            r_ins, r_sal = relic_dismantle_payout(rid, ascension=asc, temp_polish=rpol)
             is_sel = rid == self._selected_replace_id
 
             slot = _ClickableCard(lambda r=rid: self._select_replace(r))
@@ -2300,7 +2308,8 @@ class RelicSwapDialog(QDialog):
 
         if self._selected_replace_id and self._selected_replace_id in RELICS:
             sel_name = RELICS[self._selected_replace_id].name
-            s_ins, s_sal = relic_dismantle_payout(self._selected_replace_id)
+            sel_pol = int(temp_polishes.get(self._selected_replace_id, 0))
+            s_ins, s_sal = relic_dismantle_payout(self._selected_replace_id, ascension=asc, temp_polish=sel_pol)
             swap_btn = QPushButton(f"⚒ Swap {sel_name} (+{s_ins}I / +{s_sal}S) → Equip New")
             swap_btn.setObjectName("primaryBtn")
             swap_btn.setEnabled(True)
@@ -2334,12 +2343,14 @@ class RelicSwapDialog(QDialog):
         self._committed = True
         self.result_mode = "replace"
         self.replace_relic_id = old_rid
+        old_pol = int(self._state.continent.temp_relic_polish.get(old_rid, 0)) if self._state.continent else 0
         self._play_dust_dissolve(
             discarded_rid=old_rid,
             discarded_name=old_def.name,
             rarity=old_def.rarity,
             rarity_hex=RARITY_COLORS.get(old_def.rarity, "#CBD5E1"),
             summary=f"Equipped {inc_def.name}  •  Citadel Forge upgrades remain permanent",
+            temp_polish=old_pol,
         )
 
     def _confirm_dismantle_incoming(self) -> None:
@@ -2353,6 +2364,7 @@ class RelicSwapDialog(QDialog):
             rarity=inc_def.rarity,
             rarity_hex=RARITY_COLORS.get(inc_def.rarity, "#CBD5E1"),
             summary="✓ Blueprint Unlocked in Citadel Forge  •  Active 6-Relic Pack Unchanged",
+            temp_polish=0,
         )
 
     def _play_dust_dissolve(
@@ -2362,9 +2374,11 @@ class RelicSwapDialog(QDialog):
         rarity: str,
         rarity_hex: str,
         summary: str,
+        temp_polish: int = 0,
     ) -> None:
         _clear_layout(self._root)
-        d_ins, d_sal = relic_dismantle_payout(discarded_rid)
+        asc = self._state.continent.ascension if self._state.continent else 0
+        d_ins, d_sal = relic_dismantle_payout(discarded_rid, ascension=asc, temp_polish=temp_polish)
         self._dissolve_widget = _DustDissolveWidget(
             relic_id=discarded_rid,
             relic_name=discarded_name,
@@ -2374,9 +2388,274 @@ class RelicSwapDialog(QDialog):
             rarity=rarity,
             insight_payout=d_ins,
             salvage_payout=d_sal,
+            ascension=asc,
+            temp_polish=temp_polish,
             parent=self,
         )
         self._root.addWidget(self._dissolve_widget, 1)
+
+
+class TonicBlessingSwapDialog(QDialog):
+    """Shop-matched explicit swap modal when 2/2 War Tonics or 2/2 Region Blessings are full."""
+
+    def __init__(
+        self,
+        parent: Optional[QWidget],
+        state: CampaignState,
+        category: str,
+        incoming_effect_id: str,
+        source_label: str = "",
+        allow_convert: bool = True,
+        allow_cancel: bool = True,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("GuildCrusadeCampfire")
+        self._is_tonic = category == "tonic"
+        self._catalog = WAR_TONICS if self._is_tonic else REGION_BLESSINGS
+        self._art_cat = "tonics" if self._is_tonic else "blessings"
+        self._cap = MAX_ACTIVE_TONICS if self._is_tonic else MAX_ACTIVE_REGION_BLESSINGS
+        noun = "War Tonic Belt" if self._is_tonic else "Region Blessings"
+        self.setWindowTitle(f"{noun} Full ({self._cap}/{self._cap}) — Replace or Convert")
+        self.setModal(True)
+        if not allow_cancel:
+            self.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
+        self.resize(620, 460)
+        self.setStyleSheet(DIALOG_QSS)
+
+        self._state = state
+        self._incoming_id = incoming_effect_id
+        self._source_label = source_label
+        self._allow_convert = allow_convert
+        self._allow_cancel = allow_cancel
+        self._selected_replace_id: Optional[str] = None
+
+        self.result_mode: Optional[str] = None  # "replace" | "convert"
+        self.replace_effect_id: Optional[str] = None
+
+        self._root = QVBoxLayout(self)
+        self._root.setContentsMargins(18, 16, 18, 14)
+        self._root.setSpacing(12)
+        self._render_picker()
+
+    def _select_replace(self, effect_id: str) -> None:
+        self._selected_replace_id = effect_id
+        self._render_picker()
+
+    def _render_picker(self) -> None:
+        _clear_layout(self._root)
+        cont = self._state.continent
+        active_list = list(
+            (cont.active_tonics if self._is_tonic else cont.active_region_blessings) if cont else []
+        )
+        inc = self._catalog[self._incoming_id]
+        inc_col = RARITY_COLORS.get(inc.rarity, "#CBD5E1")
+        conv_g, conv_s = effect_convert_payout(inc.rarity)
+
+        # 1. Header Row
+        hdr_row = QHBoxLayout()
+        hdr_row.setSpacing(8)
+        noun_up = "WAR TONIC BELT FULL" if self._is_tonic else "REGION BLESSINGS FULL"
+        hdr = QLabel(f"{noun_up} ({len(active_list)}/{self._cap})")
+        hdr.setStyleSheet("font-size: 14px; font-weight: 800; color: #F8FAFC; letter-spacing: 0.6px;")
+        hdr_row.addWidget(hdr)
+        if self._source_label:
+            src_lbl = QLabel(f"•  {self._source_label}")
+            src_lbl.setStyleSheet("font-size: 11px; color: #94A3B8; font-weight: 600;")
+            hdr_row.addWidget(src_lbl)
+        hdr_row.addStretch(1)
+        self._root.addLayout(hdr_row)
+
+        # 2. Incoming Tonic / Blessing Banner
+        inc_card: QFrame
+        if inc.rarity == "mythic":
+            inc_card = _ParticleAuraFrame("mythic", active=True, radius=10)
+            inc_card.setStyleSheet(
+                "QFrame { background-color: #1F162E; border: 1.8px solid #C084FC; border-radius: 10px; }"
+            )
+        else:
+            inc_card = QFrame()
+            inc_card.setStyleSheet(
+                f"QFrame {{ background-color: #192030; border: 1.5px solid {inc_col}; border-radius: 10px; }}"
+            )
+        il = QHBoxLayout(inc_card)
+        il.setContentsMargins(14, 10, 14, 10)
+        il.setSpacing(12)
+
+        ic = QLabel()
+        ic.setStyleSheet("border: none; background: transparent;")
+        ic.setPixmap(load_pixmap(self._art_cat, inc.effect_id, 56, 56, border_radius=9, border_hex=inc_col))
+        il.addWidget(ic)
+
+        imid = QVBoxLayout()
+        imid.setSpacing(4)
+        itop = QHBoxLayout()
+        itop.setSpacing(6)
+        inc_pill = QLabel("⚗ INCOMING TONIC" if self._is_tonic else "✦ INCOMING BLESSING")
+        inc_pill.setStyleSheet(
+            "color: #94A3B8; background: #121824; border: 1px solid #2A354D; "
+            "border-radius: 5px; padding: 2px 6px; font-size: 9.5px; font-weight: 800;"
+        )
+        itop.addWidget(inc_pill)
+        iname = QLabel(inc.name)
+        iname.setStyleSheet(
+            f"font-size: 14px; font-weight: 800; color: {inc_col}; border: none; background: transparent;"
+        )
+        itop.addWidget(iname)
+        itop.addWidget(_make_pill(inc.rarity.upper(), inc_col))
+        if inc.exclusive_source:
+            itop.addWidget(_make_pill(f"{inc.exclusive_source.upper()} EXCLUSIVE", "#E7C87B", "#292214"))
+        itop.addStretch(1)
+        imid.addLayout(itop)
+
+        ichips = QHBoxLayout()
+        ichips.setSpacing(5)
+        for tag in inc.stat_tags[:3]:
+            sp = QLabel(tag)
+            sp.setStyleSheet(
+                "color: #E2E8F0; background: #111622; border: 1px solid #2E3A52; "
+                "border-radius: 5px; padding: 2px 7px; font-size: 10.5px; font-weight: 700;"
+            )
+            ichips.addWidget(sp)
+        ichips.addStretch(1)
+        imid.addLayout(ichips)
+
+        idesc = QLabel(inc.description)
+        idesc.setWordWrap(True)
+        idesc.setStyleSheet("font-size: 10.5px; color: #94A3B8; border: none; background: transparent;")
+        imid.addWidget(idesc)
+        il.addLayout(imid, 1)
+        self._root.addWidget(inc_card)
+
+        # 3. Side-by-side Clickable Active Slots
+        prompt = QLabel("SELECT AN ACTIVE SLOT TO REPLACE:")
+        prompt.setStyleSheet("font-size: 10px; font-weight: 800; color: #94A3B8; letter-spacing: 0.5px;")
+        self._root.addWidget(prompt)
+
+        slots_row = QHBoxLayout()
+        slots_row.setSpacing(12)
+        for slot_i, eid in enumerate(active_list[: self._cap]):
+            edef = self._catalog.get(eid)
+            if edef is None:
+                continue
+            ecol = RARITY_COLORS.get(edef.rarity, "#CBD5E1")
+            is_sel = eid == self._selected_replace_id
+
+            slot_card = _ClickableCard(lambda e=eid: self._select_replace(e))
+            if is_sel:
+                slot_card.setStyleSheet(
+                    "QFrame { background: #2B1722; border: 2px solid #E06C75; border-radius: 10px; }"
+                )
+            elif edef.rarity == "mythic":
+                slot_card.setStyleSheet(
+                    "QFrame { background: #1F162E; border: 1.5px solid #C084FC; border-radius: 10px; }"
+                )
+            else:
+                slot_card.setStyleSheet(
+                    f"QFrame {{ background: #171E2C; border: 1.3px solid {ecol}; border-radius: 10px; }}"
+                )
+
+            sl = QVBoxLayout(slot_card)
+            sl.setContentsMargins(12, 10, 12, 10)
+            sl.setSpacing(6)
+
+            top_meta = QHBoxLayout()
+            top_meta.setSpacing(5)
+            top_meta.addStretch(1)
+            if is_sel:
+                sel_tag = QLabel(f"✕ REPLACE SLOT {slot_i + 1}")
+                sel_tag.setStyleSheet(
+                    "font-size: 9px; font-weight: 800; color: #FFE4E6; background: #881D2B; "
+                    "border: none; border-radius: 4px; padding: 2px 7px;"
+                )
+                top_meta.addWidget(sel_tag)
+            else:
+                slot_lbl = QLabel(f"SLOT {slot_i + 1}")
+                slot_lbl.setStyleSheet(
+                    "color: #94A3B8; background: #121824; border: 1px solid #2A354D; "
+                    "border-radius: 4px; padding: 1px 6px; font-size: 8.5px; font-weight: 800;"
+                )
+                top_meta.addWidget(slot_lbl)
+                top_meta.addWidget(_make_pill(edef.rarity.upper(), ecol))
+            top_meta.addStretch(1)
+            sl.addLayout(top_meta)
+
+            eic = QLabel()
+            eic.setStyleSheet("border: none; background: transparent;")
+            eic.setPixmap(load_pixmap(self._art_cat, eid, 50, 50, border_radius=8, border_hex="#E06C75" if is_sel else ecol))
+            sl.addWidget(eic, alignment=Qt.AlignmentFlag.AlignCenter)
+
+            enm = QLabel(edef.name)
+            enm.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            enm.setWordWrap(True)
+            enm.setStyleSheet(
+                f"font-size: 13px; font-weight: 800; color: {'#FF8A93' if is_sel else ecol}; border: none; background: transparent;"
+            )
+            sl.addWidget(enm)
+
+            chips_row = QHBoxLayout()
+            chips_row.setSpacing(4)
+            chips_row.addStretch(1)
+            for t_txt in edef.stat_tags[:2]:
+                clbl = QLabel(t_txt)
+                clbl.setStyleSheet(
+                    "font-size: 9.5px; font-weight: 700; color: #E2E8F0; background: #111622; "
+                    "border: 1px solid #2A354D; border-radius: 4px; padding: 2px 6px;"
+                )
+                chips_row.addWidget(clbl)
+            chips_row.addStretch(1)
+            sl.addLayout(chips_row)
+
+            edesc = QLabel(edef.description)
+            edesc.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            edesc.setWordWrap(True)
+            edesc.setStyleSheet("font-size: 10px; color: #94A3B8; border: none; background: transparent;")
+            sl.addWidget(edesc)
+            sl.addStretch(1)
+
+            slots_row.addWidget(slot_card, 1)
+        self._root.addLayout(slots_row, 1)
+
+        # 4. Action Buttons
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        if self._selected_replace_id and self._selected_replace_id in self._catalog:
+            sel_nm = self._catalog[self._selected_replace_id].name.replace("&", "and")
+            rep_btn = QPushButton(f"Replace {sel_nm}")
+            rep_btn.setObjectName("primaryBtn")
+            rep_btn.setEnabled(True)
+            rep_btn.clicked.connect(self._confirm_replace)
+        else:
+            rep_btn = QPushButton("Select an Active Slot Above to Replace")
+            rep_btn.setEnabled(False)
+        rep_btn.setMinimumHeight(38)
+        btn_row.addWidget(rep_btn, 2)
+
+        if self._allow_convert:
+            conv_btn = QPushButton(f"Convert Incoming (+{conv_g}G / +{conv_s}S)")
+            conv_btn.setObjectName("shopBuyBtn")
+            conv_btn.setMinimumHeight(38)
+            conv_btn.clicked.connect(self._confirm_convert)
+            btn_row.addWidget(conv_btn, 1)
+
+        if self._allow_cancel:
+            cancel_btn = QPushButton("Cancel")
+            cancel_btn.setMinimumHeight(38)
+            cancel_btn.clicked.connect(self.reject)
+            btn_row.addWidget(cancel_btn)
+
+        self._root.addLayout(btn_row)
+
+    def _confirm_replace(self) -> None:
+        if not self._selected_replace_id or self._selected_replace_id not in self._catalog:
+            return
+        self.result_mode = "replace"
+        self.replace_effect_id = self._selected_replace_id
+        self.accept()
+
+    def _confirm_convert(self) -> None:
+        self.result_mode = "convert"
+        self.replace_effect_id = None
+        self.accept()
 
 
 class _RelicWheelWidget(QWidget):
@@ -3186,6 +3465,141 @@ class CampfireDialog(QDialog):
             return
         self._on_node_action(f"{prefix}:{tok}")
 
+    def _acquire_effect_choice(
+        self,
+        action_base: str,
+        category: str,
+        effect_id: str,
+        source_label: str = "",
+        allow_convert: bool = True,
+        allow_cancel: bool = True,
+        on_commit_action: Optional[Callable[[str], None]] = None,
+    ) -> None:
+        """Route War Tonic / Region Blessing acquisitions through TonicBlessingSwapDialog when 2/2 full."""
+        cont = self._state.continent
+        is_tonic = category == "tonic"
+        active = (cont.active_tonics if is_tonic else cont.active_region_blessings) if cont else []
+        cap = MAX_ACTIVE_TONICS if is_tonic else MAX_ACTIVE_REGION_BLESSINGS
+        final_action = action_base
+
+        if cont is not None and len(active) >= cap:
+            dlg = TonicBlessingSwapDialog(
+                self,
+                self._state,
+                category=category,
+                incoming_effect_id=effect_id,
+                source_label=source_label,
+                allow_convert=allow_convert,
+                allow_cancel=allow_cancel,
+            )
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            if dlg.result_mode == "replace" and dlg.replace_effect_id:
+                final_action = f"{action_base}:replace:{dlg.replace_effect_id}"
+            elif dlg.result_mode == "convert":
+                final_action = f"{action_base}:convert"
+            else:
+                return
+
+        if on_commit_action is not None:
+            on_commit_action(final_action)
+        else:
+            self._on_node_action(final_action)
+
+    def _build_bonus_tonic_banner(self, offer: dict[str, Any]) -> Optional[QFrame]:
+        """Compact horizontal bonus War Tonic pickup banner for Skirmish (12% Common) & Battle 0.1% Mythic drops."""
+        bonus_tid = str(offer.get("bonus_tonic_id") or "")
+        tdef = WAR_TONICS.get(bonus_tid)
+        if tdef is None:
+            return None
+        cont = self._state.continent
+        claimed = bool(offer.get("bonus_tonic_claimed", False))
+        is_mythic = tdef.rarity == "mythic"
+        rcol = RARITY_COLORS.get(tdef.rarity, "#CBD5E1")
+        active_t = list(cont.active_tonics) if cont else []
+        already_active = bonus_tid in active_t
+        belt_full = len(active_t) >= MAX_ACTIVE_TONICS
+        conv_g, conv_s = effect_convert_payout(tdef.rarity)
+
+        bar: QFrame
+        if is_mythic and not claimed:
+            bar = _ParticleAuraFrame("mythic", active=True, radius=9)
+            bar.setStyleSheet(
+                "QFrame { background-color: rgba(34, 21, 52, 224); border: 1.6px solid #C084FC; border-radius: 9px; }"
+            )
+        else:
+            bar = QFrame()
+            bar.setStyleSheet(
+                f"QFrame {{ background-color: rgba(18, 24, 38, 210); border: 1.3px solid {'#3A4966' if claimed else rcol}; border-radius: 9px; }}"
+            )
+        bar.setToolTip(
+            build_rich_tooltip_html(
+                tdef.name,
+                subtitle=f"{tdef.rarity.title()} War Tonic • {tdef.duration_badge}",
+                bullets=[(t, "") for t in tdef.stat_tags],
+                description=tdef.description,
+                footer="Bonus battlefield drop — claim alongside your main reward!",
+                accent_hex=rcol,
+            )
+        )
+        bl = QHBoxLayout(bar)
+        bl.setContentsMargins(12, 6, 12, 6)
+        bl.setSpacing(10)
+
+        ic = QLabel()
+        ic.setStyleSheet("border: none; background: transparent;")
+        ic.setPixmap(load_pixmap("tonics", bonus_tid, 36, 36, border_radius=7, border_hex="#475569" if claimed else rcol))
+        bl.addWidget(ic)
+
+        mid = QVBoxLayout()
+        mid.setSpacing(2)
+        top_r = QHBoxLayout()
+        top_r.setSpacing(6)
+        eyebrow = QLabel("⚗ BONUS BATTLE TONIC")
+        eyebrow.setStyleSheet("font-size: 9px; font-weight: 800; color: #94A3B8; border: none; background: transparent;")
+        top_r.addWidget(eyebrow)
+        nm = QLabel(tdef.name)
+        nm.setStyleSheet(f"font-size: 12.5px; font-weight: 800; color: {'#64748B' if claimed else rcol}; border: none; background: transparent;")
+        top_r.addWidget(nm)
+        top_r.addWidget(_make_pill(tdef.rarity.upper(), "#64748B" if claimed else rcol))
+        if tdef.exclusive_source:
+            top_r.addWidget(_make_pill("BATTLE EXCLUSIVE", "#E7C87B", "#292214"))
+        top_r.addStretch(1)
+        mid.addLayout(top_r)
+
+        tag_lbl = QLabel("  •  ".join(tdef.stat_tags))
+        tag_lbl.setStyleSheet("font-size: 10px; font-weight: 600; color: #CBD5E1; border: none; background: transparent;")
+        mid.addWidget(tag_lbl)
+        bl.addLayout(mid, 1)
+
+        if claimed:
+            btn = QPushButton("✓ Tonic Claimed")
+            btn.setEnabled(False)
+        elif already_active:
+            btn = QPushButton(f"Convert Duplicate (+{conv_g}G / +{conv_s}S)")
+            btn.setObjectName("shopBuyBtn")
+            btn.clicked.connect(lambda _c=False: self._on_node_action("claim_bonus_tonic:convert"))
+        elif belt_full:
+            btn = QPushButton("Swap / Convert Tonic")
+            btn.setObjectName("primaryBtn" if is_mythic else "shopBuyBtn")
+            btn.clicked.connect(
+                lambda _c=False, tid=bonus_tid: self._acquire_effect_choice(
+                    "claim_bonus_tonic",
+                    "tonic",
+                    tid,
+                    source_label="Battlefield Bonus Tonic",
+                    allow_convert=True,
+                    allow_cancel=True,
+                )
+            )
+        else:
+            btn = QPushButton("Equip Bonus Tonic")
+            btn.setObjectName("primaryBtn" if is_mythic else "shopBuyBtn")
+            btn.clicked.connect(lambda _c=False: self._on_node_action("claim_bonus_tonic"))
+        btn.setMinimumHeight(32)
+        bl.addWidget(btn)
+        return bar
+
     def _open_pending_relic_crate(self) -> None:
         """Open the Odds-Weighted Spinning Relic Crate Reel modal for a pending Shrine or Convoy grant."""
         offer = self._state.active_node_offer
@@ -3819,6 +4233,8 @@ class CampfireDialog(QDialog):
             f"font-size: 13px; font-weight: 800; color: {rib_col}; letter-spacing: 0.5px; border: none; background: transparent;"
         )
         rl.addWidget(rt)
+        if offer.get("base_loot_rich_haul"):
+            rl.addWidget(_make_pill("✦ Rich Loot", "#E7C87B", "#292214"))
         rl.addStretch(1)
         pk_col = "#F6C85F" if pack_full else "#94A3B8"
         pk_bg = "#2D2414" if pack_full else "#121824"
@@ -3829,6 +4245,10 @@ class CampfireDialog(QDialog):
         if offer.get("heirloom_found"):
             root.addWidget(self._render_heirloom_banner(offer["heirloom_found"]))
             self._maybe_celebrate_heirloom(offer)
+
+        bonus_tonic_bar = self._build_bonus_tonic_banner(offer)
+        if bonus_tonic_bar is not None:
+            root.addWidget(bonus_tonic_bar)
 
         # 2. Framed Side-by-Side Translucent Reward Cards with Live Hover Spotlight & Claim Payoff Burst
         cards_row = QHBoxLayout()
@@ -4068,8 +4488,12 @@ class CampfireDialog(QDialog):
             for sp_item in spoils:
                 sid = str(sp_item.get("spoils_id", ""))
                 is_heal = sid != "war_chest"
+                is_rich = bool(sp_item.get("is_rich_haul", False))
                 art_k = "field_bandage" if is_heal else "war_chest"
-                acc = "#6BBF7A" if is_heal else "#56D4E0"
+                # Calm Neutral Forged-Slate / Warm-Brass chrome for non-rarity Spoils (never fake Green/Cyan!)
+                bdr_col = "#B08D42" if is_rich else "#4A5B7A"
+                title_col = "#E7C87B" if is_rich else "#E2E8F0"
+                hover_col = "#D4A853"
                 cat_txt = "♥ FIELD PROVISIONS • SQUAD HEAL" if is_heal else "🪙 WAR SPOILS • INSTANT LOOT"
                 tags = [str(t) for t in sp_item.get("stat_tags", [])]
                 desc = str(sp_item.get("description", ""))
@@ -4077,38 +4501,45 @@ class CampfireDialog(QDialog):
                 card = QFrame()
                 card.setFixedWidth(card_w)
                 card.setStyleSheet(
-                    f"QFrame {{ background: rgba(18, 24, 38, 206); border: 1.5px solid {acc}; border-radius: 11px; }}"
+                    f"QFrame {{ background: rgba(18, 24, 38, 206); border: 1.5px solid {bdr_col}; border-radius: 11px; }}"
                 )
                 card.setToolTip(
                     build_rich_tooltip_html(
                         str(sp_item.get("label", "Battlefield Spoils")),
-                        subtitle=cat_txt,
+                        subtitle=f"{cat_txt}{' • ✦ Rich Haul' if is_rich else ''}",
                         bullets=[(t, "") for t in tags],
                         description=desc,
-                        accent_hex=acc,
+                        accent_hex=hover_col,
                     )
                 )
-                _wire_hover(card, card_idx, acc)
+                _wire_hover(card, card_idx, hover_col)
                 cl = QVBoxLayout(card)
                 cl.setContentsMargins(15, 11, 15, 11)
                 cl.setSpacing(7)
 
+                top_p_row = QHBoxLayout()
+                top_p_row.setSpacing(5)
+                top_p_row.addStretch(1)
                 cat_p = QLabel(cat_txt)
                 cat_p.setStyleSheet(
                     "color: #94A3B8; background: #121824; border: 1px solid #2A354D; "
                     "border-radius: 5px; padding: 2px 7px; font-size: 9px; font-weight: 800;"
                 )
-                cl.addWidget(cat_p, alignment=Qt.AlignmentFlag.AlignCenter)
+                top_p_row.addWidget(cat_p)
+                if is_rich:
+                    top_p_row.addWidget(_make_pill("✦ Rich Haul", "#E7C87B", "#292214"))
+                top_p_row.addStretch(1)
+                cl.addLayout(top_p_row)
 
                 art = QLabel()
                 art.setStyleSheet("border: none; background: transparent;")
-                art.setPixmap(load_pixmap("items", art_k, 64, 64, border_radius=9, border_hex=acc))
+                art.setPixmap(load_pixmap("items", art_k, 64, 64, border_radius=9, border_hex=bdr_col))
                 cl.addWidget(art, alignment=Qt.AlignmentFlag.AlignCenter)
 
                 nm = QLabel(str(sp_item.get("label", "Spoils")))
                 nm.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 nm.setWordWrap(True)
-                nm.setStyleSheet(f"font-size: 14px; font-weight: 800; color: {acc}; border: none; background: transparent;")
+                nm.setStyleSheet(f"font-size: 14px; font-weight: 800; color: {title_col}; border: none; background: transparent;")
                 cl.addWidget(nm)
 
                 trow = QHBoxLayout()
@@ -4135,7 +4566,7 @@ class CampfireDialog(QDialog):
                 btn.setObjectName("shopBuyBtn")
                 btn.setMinimumHeight(34)
                 btn.clicked.connect(
-                    lambda _c=False, cw=card, hx=acc, s=sid: _claim_with_burst(
+                    lambda _c=False, cw=card, hx=hover_col, s=sid: _claim_with_burst(
                         cw, hx, lambda s_=s: self._on_node_action(f"spoils:{s_}")
                     )
                 )
@@ -4144,7 +4575,7 @@ class CampfireDialog(QDialog):
                 reward_cards.append(card)
                 reward_btns.append(btn)
                 cards_row.addWidget(card)
-                _attach_deal(card, card_idx, acc)
+                _attach_deal(card, card_idx, hover_col)
                 card_idx += 1
 
         wrap_row = QHBoxLayout()
@@ -4744,21 +5175,20 @@ class CampfireDialog(QDialog):
                 already_active = False
                 target_missing = False
                 replace_warn = ""
+                effect_belt_full = False
                 if cont is not None:
                     if stype == "tonic":
                         eid = str(item.get("effect_id", ""))
                         already_active = eid in cont.active_tonics
                         if not already_active and len(cont.active_tonics) >= MAX_ACTIVE_TONICS:
-                            old_t = WAR_TONICS.get(cont.active_tonics[0])
-                            old_nm = old_t.name if old_t else cont.active_tonics[0]
-                            replace_warn = f"⚠ Replaces oldest tonic: {old_nm}"
+                            effect_belt_full = True
+                            replace_warn = f"Belt Full ({MAX_ACTIVE_TONICS}/{MAX_ACTIVE_TONICS}) — choose slot to swap"
                     elif stype == "blessing":
                         eid = str(item.get("effect_id", ""))
                         already_active = eid in cont.active_region_blessings
                         if not already_active and len(cont.active_region_blessings) >= MAX_ACTIVE_REGION_BLESSINGS:
-                            old_b = REGION_BLESSINGS.get(cont.active_region_blessings[0])
-                            old_nm = old_b.name if old_b else cont.active_region_blessings[0]
-                            replace_warn = f"⚠ Replaces oldest blessing: {old_nm}"
+                            effect_belt_full = True
+                            replace_warn = f"Blessings Full ({MAX_ACTIVE_REGION_BLESSINGS}/{MAX_ACTIVE_REGION_BLESSINGS}) — choose slot to swap"
                     elif stype == "forgemaster":
                         eq_set = set(cont.expedition_relics)
                         if item.get("target_all"):
@@ -4777,9 +5207,23 @@ class CampfireDialog(QDialog):
                     can_buy = False
                 elif target_missing:
                     btn_lbl, can_buy = "Target Unowned", False
+                elif effect_belt_full:
+                    btn_lbl, can_buy = f"Swap — {price}G", st.resources.gold + 1e-6 >= price
                 else:
                     btn_lbl, can_buy = f"Buy — {price}G", st.resources.gold + 1e-6 >= price
-                on_buy = lambda i=idx: self._on_node_action(f"buy_slot:{i}")
+
+                if stype in ("tonic", "blessing"):
+                    eid_val = str(item.get("effect_id", ""))
+                    on_buy = lambda i=idx, st_=stype, e=eid_val, p=price: self._acquire_effect_choice(
+                        f"buy_slot:{i}",
+                        st_,
+                        e,
+                        source_label=f"Outpost Purchase ({p}G)",
+                        allow_convert=False,
+                        allow_cancel=True,
+                    )
+                else:
+                    on_buy = lambda i=idx: self._on_node_action(f"buy_slot:{i}")
 
             is_mythic_card = (rarity == "mythic") and (not bought)
             card: QFrame
@@ -4881,7 +5325,14 @@ class CampfireDialog(QDialog):
             if not bought and not at_purchase_cap and not already_active and not target_missing:
                 btn.setObjectName("shopBuyBtn")
             btn.setEnabled(can_buy)
-            needs_swap_modal = (stype == "relic") and pack_full
+            needs_swap_modal = ((stype == "relic") and pack_full) or (
+                stype in ("tonic", "blessing")
+                and cont is not None
+                and (
+                    (stype == "tonic" and len(cont.active_tonics) >= MAX_ACTIVE_TONICS)
+                    or (stype == "blessing" and len(cont.active_region_blessings) >= MAX_ACTIVE_REGION_BLESSINGS)
+                )
+            )
 
             def _trigger_buy(
                 _c: bool = False,
@@ -5051,7 +5502,7 @@ class CampfireDialog(QDialog):
         bar.setSpacing(10)
 
         rest_cost = int(offer.get("rest_cost", 35))
-        rest_pct = int(offer.get("rest_heal_pct", 45))
+        rest_pct = int(offer.get("rest_heal_pct", 38))
         rested = bool(offer.get("rested", False))
         needs_heal = cont is not None and cont.party_hp < cont.party_max_hp
         rest_btn = QPushButton(
@@ -5315,16 +5766,16 @@ class CampfireDialog(QDialog):
         choice_art_map = {
             "blood_oath": ("items", "blood_oath_chalice", "#8B9CF6", "◈ MYSTERY RARE+ RELIC BOX", "rare_box"),
             "buy_crate": ("items", "sealed_relic_crate", "#8B9CF6", "◈ MYSTERY RARE+ RELIC BOX", "rare_box"),
-            "harvest_dust": ("caravan", "salvage_crate", "#6BBF7A", "✦ SAFE HARVEST  •  INSTANT RESOURCES", "blessing"),
-            "escort_free": ("items", "field_bandage", "#6BBF7A", "♥ SAFE AID  •  GOLD & HEAL", "heal"),
-            "light_beacon": ("caravan", "salvage_wagon", "#6BBF7A", "✦ SIGNAL DROP  •  SALVAGE & GOLD", "blessing"),
-            "study_charts": ("blessings", "bounty_charter", "#56D4E0", "⚔ TACTICAL INTEL  •  WEAKEN BOSS WARDS", "boss_ward"),
-            "pay_temper": ("polishes", "masterwork_burnish", "#56D4E0", "⚔ FORGE TEMPER  •  WEAKEN BOSS WARDS", "boss_ward"),
-            "rest_hearth": ("blessings", "marching_rations", "#6BBF7A", "♥ HEARTH REST  •  HEAL & INSIGHT", "heal"),
-            "amber_pedestal": ("tonics", "purifying_phial", "#6BBF7A", "♥ AMBER CHALICE  •  HEAL & INSIGHT", "heal"),
-            "iron_pedestal": ("blessings", "sharpened_banner", "#56D4E0", "⚔ SIEGE STANDARD  •  WEAKEN BOSS WARDS", "boss_ward"),
-            "decode_scrolls": ("caravan", "insight_wagon", "#56D4E0", "✦ ARCANE RESEARCH  •  INSIGHT", "blessing"),
-            "salvage_brass": ("caravan", "salvage_crate", "#6BBF7A", "✦ RELIC SALVAGE  •  MATERIALS", "blessing"),
+            "harvest_dust": ("caravan", "salvage_crate", "#D4A853", "✦ SAFE HARVEST  •  INSTANT RESOURCES", "blessing"),
+            "escort_free": ("items", "field_bandage", "#D4A853", "♥ SAFE AID  •  GOLD & HEAL", "heal"),
+            "light_beacon": ("caravan", "salvage_wagon", "#D4A853", "✦ SIGNAL DROP  •  SALVAGE & GOLD", "blessing"),
+            "study_charts": ("blessings", "bounty_charter", "#D4A853", "⚔ TACTICAL INTEL  •  WEAKEN BOSS WARDS", "boss_ward"),
+            "pay_temper": ("polishes", "masterwork_burnish", "#D4A853", "⚔ FORGE TEMPER  •  WEAKEN BOSS WARDS", "boss_ward"),
+            "rest_hearth": ("blessings", "marching_rations", "#D4A853", "♥ HEARTH REST  •  HEAL & INSIGHT", "heal"),
+            "amber_pedestal": ("tonics", "purifying_phial", "#D4A853", "♥ AMBER CHALICE  •  HEAL & INSIGHT", "heal"),
+            "iron_pedestal": ("blessings", "sharpened_banner", "#D4A853", "⚔ SIEGE STANDARD  •  WEAKEN BOSS WARDS", "boss_ward"),
+            "decode_scrolls": ("caravan", "insight_wagon", "#D4A853", "✦ ARCANE RESEARCH  •  INSIGHT", "blessing"),
+            "salvage_brass": ("caravan", "salvage_crate", "#D4A853", "✦ RELIC SALVAGE  •  MATERIALS", "blessing"),
         }
 
         shrine_cards: list[QFrame] = []
@@ -5347,7 +5798,7 @@ class CampfireDialog(QDialog):
                     pass
             deal_covers.clear()
 
-        def _choose_shrine_path(choice_id: str, chosen_card: QFrame, eff_kind: str, acc_hex: str) -> None:
+        def _commit_shrine_resolve(final_action: str, chosen_card: QFrame, eff_kind: str, acc_hex: str) -> None:
             if resolving[0]:
                 return
             resolving[0] = True
@@ -5360,12 +5811,43 @@ class CampfireDialog(QDialog):
                 unchosen_widgets=unchosen,
                 effect_kind=eff_kind,
                 accent_hex=acc_hex,
-                on_finished=lambda c=choice_id: self._on_node_action(c),
+                on_finished=lambda act=final_action: self._on_node_action(act),
             )
 
+        def _choose_shrine_path(
+            choice_id: str,
+            chosen_card: QFrame,
+            eff_kind: str,
+            acc_hex: str,
+            slot_kind: str = "fixed",
+            effect_id: str = "",
+        ) -> None:
+            if resolving[0]:
+                return
+            if slot_kind in ("tonic", "blessing") and effect_id:
+                self._acquire_effect_choice(
+                    choice_id,
+                    slot_kind,
+                    effect_id,
+                    source_label=str(offer.get("title", "Ancient Shrine")),
+                    allow_convert=True,
+                    allow_cancel=True,
+                    on_commit_action=lambda act: _commit_shrine_resolve(act, chosen_card, eff_kind, acc_hex),
+                )
+                return
+            _commit_shrine_resolve(choice_id, chosen_card, eff_kind, acc_hex)
+
+        cont = st.continent
         choices_list = list(offer.get("choices", []))
         for idx, ch in enumerate(choices_list):
             cid = str(ch.get("choice_id", ""))
+            slot_kind = str(ch.get("slot_kind", ""))
+            if not slot_kind:
+                slot_kind = "rare_box" if (bool(ch.get("grant_relic_rarity")) or cid in ("blood_oath", "buy_crate")) else "fixed"
+            rarity = str(ch.get("rarity", "rare" if slot_kind == "rare_box" else "fixed"))
+            effect_id = str(ch.get("effect_id", ""))
+            is_exclusive = bool(ch.get("is_exclusive", False))
+            is_rich = bool(ch.get("is_rich_haul", False))
             tags = [str(t) for t in ch.get("stat_tags", [])]
             desc = str(ch.get("description", ""))
             cost = ch.get("cost", {}) or {}
@@ -5375,30 +5857,61 @@ class CampfireDialog(QDialog):
                 and st.resources.insight + 1e-6 >= cost.get("insight", 0)
                 and st.resources.salvage + 1e-6 >= cost.get("salvage", 0)
             )
-            has_risk = any(t.startswith("-") for t in tags) or int(ch.get("hp_delta", 0)) < 0
-            is_rare_box = bool(ch.get("grant_relic_rarity")) or cid in ("blood_oath", "buy_crate")
-            default_eff = "rare_box" if is_rare_box else ("heal" if int(ch.get("hp_delta", 0)) > 0 else "blessing")
-            art_cat, art_key, accent_hex, cat_badge, eff_kind = choice_art_map.get(
-                cid,
-                ("emblems", "node_shrine", "#8B9CF6" if is_rare_box else ("#56D4E0" if has_risk else "#6BBF7A"), "✦ SHRINE CHOICE", default_eff),
-            )
+            is_rare_box = slot_kind == "rare_box"
+            is_effect_slot = slot_kind in ("tonic", "blessing") and bool(effect_id)
+            is_mythic_effect = is_effect_slot and rarity == "mythic"
+
+            if is_effect_slot:
+                art_cat = "tonics" if slot_kind == "tonic" else "blessings"
+                art_key = effect_id
+                rcol = RARITY_COLORS.get(rarity, "#CBD5E1")
+                accent_hex = rcol
+                border_hex = rcol
+                title_col = rcol
+                hover_hex = rcol
+                dur_badge = str(ch.get("duration_badge") or ("NEXT BATTLE ONLY" if slot_kind == "tonic" else "THIS REGION ONLY"))
+                cat_badge = f"{'⚗ WAR TONIC' if slot_kind == 'tonic' else '✦ REGION BLESSING'}  •  {dur_badge}"
+                eff_kind = "blessing"
+            elif is_rare_box:
+                art_cat, art_key, _, cat_badge, eff_kind = choice_art_map.get(
+                    cid, ("items", "sealed_relic_crate", "#8B9CF6", "◈ MYSTERY RARE+ RELIC BOX", "rare_box")
+                )
+                accent_hex = "#8B9CF6"
+                border_hex = "#56D4E0"
+                title_col = "#9CEBFF"
+                hover_hex = "#C084FC"
+            else:
+                default_eff = "heal" if int(ch.get("hp_delta", 0)) > 0 else "blessing"
+                art_cat, art_key, _, cat_badge, eff_kind = choice_art_map.get(
+                    cid, ("emblems", "node_shrine", "#D4A853", "✦ SHRINE OFFERING", default_eff)
+                )
+                # Calm Neutral Forged-Slate / Warm-Brass chrome for Non-Rarity Common Shrine choices
+                accent_hex = "#D4A853"
+                border_hex = "#B08D42" if is_rich else "#4A5B7A"
+                title_col = "#E7C87B" if is_rich else "#E2E8F0"
+                hover_hex = "#D4A853"
 
             card: QFrame
             if is_rare_box:
                 card = RarePrismaticCard(active=can_pay, radius=12)
                 card.setStyleSheet("QFrame { background: transparent; border: none; }")
+            elif is_mythic_effect:
+                card = _ParticleAuraFrame("mythic", active=True, radius=12)
+                card.setStyleSheet(
+                    "QFrame { background-color: rgba(28, 19, 44, 214); border: 1.8px solid #C084FC; border-radius: 12px; }"
+                )
             else:
                 card = QFrame()
                 card.setStyleSheet(
-                    f"QFrame {{ background-color: rgba(18, 24, 38, 198); border: 1.5px solid {accent_hex if can_pay else '#2A3346'}; "
+                    f"QFrame {{ background-color: rgba(18, 24, 38, 198); border: 1.5px solid {border_hex if can_pay else '#2A3346'}; "
                     "border-radius: 12px; }}"
                 )
             card.setFixedWidth(325)
-            card.setMaximumHeight(350)
+            card.setMaximumHeight(355)
             card.setToolTip(
                 build_rich_tooltip_html(
                     str(ch.get("label", "Shrine Choice")),
-                    subtitle=cat_badge,
+                    subtitle=f"{cat_badge}{' • ✦ Rich Haul' if is_rich else ''}",
                     bullets=(
                         [
                             ("74% Rare Relic", "(Sky Cyan tier)"),
@@ -5418,12 +5931,12 @@ class CampfireDialog(QDialog):
             side_dir = -1 if idx == 0 else 1
             install_hover_tracker(
                 card,
-                on_enter=lambda s=side_dir, hx=("#C084FC" if is_rare_box else accent_hex), ok=can_pay: outer.set_hover_focus(s, hx if ok else None),
+                on_enter=lambda s=side_dir, hx=hover_hex, ok=can_pay: outer.set_hover_focus(s, hx if ok else None),
                 on_leave=lambda: outer.set_hover_focus(0, None),
             )
             cl = QVBoxLayout(card)
             cl.setContentsMargins(16, 12, 16, 12)
-            cl.setSpacing(8)
+            cl.setSpacing(7)
 
             cat_lbl = QLabel(cat_badge)
             if is_rare_box and can_pay:
@@ -5440,15 +5953,30 @@ class CampfireDialog(QDialog):
 
             pic = QLabel()
             pic.setStyleSheet("border: none; background: transparent;")
-            pic.setPixmap(load_pixmap(art_cat, art_key, 82, 82, border_radius=12, border_hex=("#56D4E0" if is_rare_box else accent_hex) if can_pay else "#475569"))
+            pic.setPixmap(load_pixmap(art_cat, art_key, 80, 80, border_radius=12, border_hex=border_hex if can_pay else "#475569"))
             cl.addWidget(pic, alignment=Qt.AlignmentFlag.AlignCenter)
 
             title = QLabel(str(ch.get("label", "Choose")))
             title.setAlignment(Qt.AlignmentFlag.AlignCenter)
             title.setWordWrap(True)
-            title_col = "#9CEBFF" if (is_rare_box and can_pay) else (accent_hex if can_pay else "#64748B")
-            title.setStyleSheet(f"font-size: 15px; font-weight: 800; color: {title_col}; border: none; background: transparent;")
+            title.setStyleSheet(
+                f"font-size: 15px; font-weight: 800; color: {title_col if can_pay else '#64748B'}; border: none; background: transparent;"
+            )
             cl.addWidget(title)
+
+            # Rarity / Rich Haul / Exclusive Badge Row
+            if is_effect_slot or is_rich:
+                meta_row = QHBoxLayout()
+                meta_row.setSpacing(5)
+                meta_row.addStretch(1)
+                if is_effect_slot:
+                    meta_row.addWidget(_make_pill(rarity.upper(), accent_hex))
+                    if is_exclusive:
+                        meta_row.addWidget(_make_pill("SHRINE EXCLUSIVE", "#E7C87B", "#292214"))
+                elif is_rich:
+                    meta_row.addWidget(_make_pill("✦ Rich Haul", "#E7C87B", "#292214"))
+                meta_row.addStretch(1)
+                cl.addLayout(meta_row)
 
             prow = QHBoxLayout()
             prow.setSpacing(6)
@@ -5474,22 +6002,32 @@ class CampfireDialog(QDialog):
             dlbl = QLabel(desc)
             dlbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             dlbl.setWordWrap(True)
-            dlbl.setStyleSheet("font-size: 11.5px; color: #CBD5E1; border: none; background: transparent;")
+            dlbl.setStyleSheet("font-size: 11px; color: #CBD5E1; border: none; background: transparent;")
             cl.addWidget(dlbl)
             cl.addStretch(1)
 
             raw_label = str(ch.get("label", "Select")).replace("&", "and")
-            btn_text = (
-                f"Choose — {raw_label}"
-                if can_pay
-                else f"Insufficient Gold (Need {int(cost.get('gold', 0))}G)"
-            )
+            eff_full = False
+            if is_effect_slot and cont is not None:
+                eff_full = (
+                    len(cont.active_tonics) >= MAX_ACTIVE_TONICS
+                    if slot_kind == "tonic"
+                    else len(cont.active_region_blessings) >= MAX_ACTIVE_REGION_BLESSINGS
+                )
+            if not can_pay:
+                btn_text = f"Insufficient Gold (Need {int(cost.get('gold', 0))}G)"
+            elif eff_full:
+                btn_text = f"Swap / Claim — {raw_label}"
+            else:
+                btn_text = f"Choose — {raw_label}"
             btn = QPushButton(btn_text)
-            btn.setObjectName("shopBuyBtn")
-            btn.setMinimumHeight(40)
+            btn.setObjectName("primaryBtn" if is_mythic_effect else "shopBuyBtn")
+            btn.setMinimumHeight(38)
             btn.setEnabled(can_pay)
             btn.clicked.connect(
-                lambda _c=False, c=cid, cw=card, ek=eff_kind, hx=accent_hex: _choose_shrine_path(c, cw, ek, hx)
+                lambda _c=False, c=cid, cw=card, ek=eff_kind, hx=accent_hex, sk=slot_kind, eid_=effect_id: _choose_shrine_path(
+                    c, cw, ek, hx, sk, eid_
+                )
             )
             cl.addWidget(btn)
 
@@ -5580,9 +6118,9 @@ class CampfireDialog(QDialog):
         crates_row.setSpacing(14 if len(crates_list) >= 4 else 18)
         crates_row.addStretch(1)
         crate_meta = {
-            "gold_salvage": ("items", "war_chest", "#F6C85F", "📦 TREASURY & FORGE SUPPLY", "treasury"),
-            "insight_pack": ("caravan", "insight_wagon", "#56D4E0", "📦 ARCANE STUDY SUPPLY", "insight"),
-            "provisions_siege": ("items", "siege_provisions", "#6BBF7A", "♥ FIELD RATIONS & SIEGE", "provisions"),
+            "gold_salvage": ("items", "war_chest", "#D4A853", "📦 TREASURY & FORGE SUPPLY", "treasury"),
+            "insight_pack": ("caravan", "insight_wagon", "#D4A853", "📦 ARCANE STUDY SUPPLY", "insight"),
+            "provisions_siege": ("items", "siege_provisions", "#D4A853", "♥ FIELD RATIONS & SIEGE", "provisions"),
             "imperial_contraband": ("items", "imperial_contraband", "#C084FC", "✦ RARE CONTRABAND • FREE SPIN", "contraband"),
         }
 
@@ -5608,7 +6146,7 @@ class CampfireDialog(QDialog):
             remaining_drops[0] = 0
             _mark_convoy_seen()
 
-        def _claim_convoy_crate(crate_id: str, chosen_card: QFrame, eff_kind: str, acc_hex: str) -> None:
+        def _commit_convoy_resolve(final_action: str, chosen_card: QFrame, eff_kind: str, acc_hex: str) -> None:
             if resolving[0]:
                 return
             resolving[0] = True
@@ -5621,18 +6159,68 @@ class CampfireDialog(QDialog):
                 unchosen_widgets=unchosen,
                 effect_kind=eff_kind,
                 accent_hex=acc_hex,
-                on_finished=lambda c=crate_id: self._on_node_action(c),
+                on_finished=lambda act=final_action: self._on_node_action(act),
             )
 
+        def _claim_convoy_crate(
+            crate_id: str,
+            chosen_card: QFrame,
+            eff_kind: str,
+            acc_hex: str,
+            slot_kind: str = "fixed",
+            effect_id: str = "",
+        ) -> None:
+            if resolving[0]:
+                return
+            if slot_kind in ("tonic", "blessing") and effect_id:
+                self._acquire_effect_choice(
+                    crate_id,
+                    slot_kind,
+                    effect_id,
+                    source_label=str(offer.get("title", "Supply Convoy")),
+                    allow_convert=True,
+                    allow_cancel=True,
+                    on_commit_action=lambda act: _commit_convoy_resolve(act, chosen_card, eff_kind, acc_hex),
+                )
+                return
+            _commit_convoy_resolve(crate_id, chosen_card, eff_kind, acc_hex)
+
+        cont = st.continent
         n_crates = max(1, len(crates_list))
         for idx, crate in enumerate(crates_list):
             cid = str(crate.get("crate_id", ""))
             is_contra = bool(crate.get("is_contraband", False))
+            slot_kind = str(crate.get("slot_kind", "contraband" if is_contra else "fixed"))
+            rarity = str(crate.get("rarity", "fixed"))
+            effect_id = str(crate.get("effect_id", ""))
+            is_exclusive = bool(crate.get("is_exclusive", False))
+            is_rich = bool(crate.get("is_rich_haul", False))
+            is_effect_crate = (not is_contra) and slot_kind in ("tonic", "blessing") and bool(effect_id)
+            is_mythic_crate = is_effect_crate and rarity == "mythic"
             tags = [str(t) for t in crate.get("stat_tags", [])]
             desc = str(crate.get("description", ""))
-            art_cat, em_key, accent_hex, cat_txt, eff_kind = crate_meta.get(
-                cid, ("emblems", "node_convoy", "#56D4E0", "📦 SUPPLY CRATE", "treasury")
-            )
+
+            if is_contra:
+                art_cat, em_key, accent_hex, cat_txt, eff_kind = crate_meta["imperial_contraband"]
+                border_hex = "#C084FC"
+                title_col = "#C084FC"
+            elif is_effect_crate:
+                art_cat = "tonics" if slot_kind == "tonic" else "blessings"
+                em_key = effect_id
+                rcol = RARITY_COLORS.get(rarity, "#CBD5E1")
+                accent_hex = rcol
+                border_hex = rcol
+                title_col = rcol
+                cat_txt = "⚗ WAR TONIC • NEXT BATTLE" if slot_kind == "tonic" else "✦ BLESSING • THIS REGION"
+                eff_kind = "treasury"
+            else:
+                art_cat, em_key, _, cat_txt, eff_kind = crate_meta.get(
+                    cid, ("emblems", "node_convoy", "#D4A853", "📦 SUPPLY CRATE", "treasury")
+                )
+                # Calm Neutral Forged-Slate / Warm-Brass chrome for Non-Rarity Common Convoy crates
+                accent_hex = "#D4A853"
+                border_hex = "#B08D42" if is_rich else "#4A5B7A"
+                title_col = "#E7C87B" if is_rich else "#E2E8F0"
 
             card: QFrame
             if is_contra:
@@ -5653,21 +6241,34 @@ class CampfireDialog(QDialog):
                     accent_hex="#C084FC",
                     width_px=295,
                 )
+            elif is_mythic_crate:
+                card = _ParticleAuraFrame("mythic", active=True, radius=12)
+                card.setStyleSheet(
+                    "QFrame { background-color: rgba(28, 19, 44, 214); border: 1.8px solid #C084FC; border-radius: 12px; }"
+                )
+                tip_html = build_rich_tooltip_html(
+                    str(crate.get("label", "Mythic Tonic")),
+                    subtitle=f"{rarity.title()} • {cat_txt}",
+                    bullets=[(t, "") for t in tags],
+                    description=desc,
+                    footer="Ultra-rare 0.1% Convoy-exclusive vintage — claim or convert if belt is full!",
+                    accent_hex="#C084FC",
+                )
             else:
                 card = QFrame()
                 card.setStyleSheet(
-                    f"QFrame {{ background-color: rgba(18, 24, 38, 198); border: 1.5px solid {accent_hex}; border-radius: 12px; }}"
+                    f"QFrame {{ background-color: rgba(18, 24, 38, 198); border: 1.5px solid {border_hex}; border-radius: 12px; }}"
                 )
                 tip_html = build_rich_tooltip_html(
                     str(crate.get("label", "Supply Crate")),
-                    subtitle=cat_txt,
+                    subtitle=f"{cat_txt}{' • ✦ Rich Haul' if is_rich else ''}",
                     bullets=[(t, "") for t in tags],
                     description=desc,
                     footer="Free Citadel supply drop — choose 1 crate to continue your climb.",
                     accent_hex=accent_hex,
                 )
             card.setFixedWidth(238 if n_crates >= 4 else 264)
-            card.setMaximumHeight(320)
+            card.setMaximumHeight(335)
             card.setToolTip(tip_html)
 
             norm_x = 0.0 if n_crates == 1 else ((idx / float(n_crates - 1)) * 2.0 - 1.0)
@@ -5678,8 +6279,8 @@ class CampfireDialog(QDialog):
             )
 
             cl = QVBoxLayout(card)
-            cl.setContentsMargins(12 if n_crates >= 4 else 14, 11, 12 if n_crates >= 4 else 14, 11)
-            cl.setSpacing(7)
+            cl.setContentsMargins(12 if n_crates >= 4 else 14, 10, 12 if n_crates >= 4 else 14, 10)
+            cl.setSpacing(6)
 
             cat_lbl = QLabel(cat_txt)
             cat_lbl.setStyleSheet(
@@ -5691,8 +6292,8 @@ class CampfireDialog(QDialog):
 
             pic = QLabel()
             pic.setStyleSheet("border: none; background: transparent;")
-            pic_sz = 64 if n_crates >= 4 else 70
-            pic.setPixmap(load_pixmap(art_cat, em_key, pic_sz, pic_sz, border_radius=12, border_hex=accent_hex))
+            pic_sz = 62 if n_crates >= 4 else 68
+            pic.setPixmap(load_pixmap(art_cat, em_key, pic_sz, pic_sz, border_radius=12, border_hex=border_hex))
             cl.addWidget(pic, alignment=Qt.AlignmentFlag.AlignCenter)
 
             title = QLabel(str(crate.get("label", "Supply Crate")))
@@ -5700,9 +6301,22 @@ class CampfireDialog(QDialog):
             title.setWordWrap(True)
             title.setStyleSheet(
                 f"font-size: {'13.5px' if n_crates >= 4 else '14.5px'}; font-weight: 800; "
-                f"color: {accent_hex}; border: none; background: transparent;"
+                f"color: {title_col}; border: none; background: transparent;"
             )
             cl.addWidget(title)
+
+            if is_effect_crate or is_rich:
+                meta_row = QHBoxLayout()
+                meta_row.setSpacing(4)
+                meta_row.addStretch(1)
+                if is_effect_crate:
+                    meta_row.addWidget(_make_pill(rarity.upper(), accent_hex))
+                    if is_exclusive:
+                        meta_row.addWidget(_make_pill("CONVOY EXCLUSIVE", "#E7C87B", "#292214"))
+                elif is_rich:
+                    meta_row.addWidget(_make_pill("✦ Rich Haul", "#E7C87B", "#292214"))
+                meta_row.addStretch(1)
+                cl.addLayout(meta_row)
 
             prow = QHBoxLayout()
             prow.setSpacing(4)
@@ -5732,15 +6346,30 @@ class CampfireDialog(QDialog):
             dlbl = QLabel(desc)
             dlbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             dlbl.setWordWrap(True)
-            dlbl.setStyleSheet("font-size: 10.5px; color: #CBD5E1; border: none; background: transparent;")
+            dlbl.setStyleSheet("font-size: 10px; color: #CBD5E1; border: none; background: transparent;")
             cl.addWidget(dlbl)
             cl.addStretch(1)
 
-            btn = QPushButton("Unseal Contraband Spin" if is_contra else "Claim Supply Crate")
-            btn.setObjectName("primaryBtn" if is_contra else "shopBuyBtn")
-            btn.setMinimumHeight(38)
+            eff_full = False
+            if is_effect_crate and cont is not None:
+                eff_full = (
+                    len(cont.active_tonics) >= MAX_ACTIVE_TONICS
+                    if slot_kind == "tonic"
+                    else len(cont.active_region_blessings) >= MAX_ACTIVE_REGION_BLESSINGS
+                )
+            if is_contra:
+                btn_lbl_c = "Unseal Contraband Spin"
+            elif eff_full:
+                btn_lbl_c = "Swap / Claim Crate"
+            else:
+                btn_lbl_c = "Claim Supply Crate"
+            btn = QPushButton(btn_lbl_c)
+            btn.setObjectName("primaryBtn" if (is_contra or is_mythic_crate) else "shopBuyBtn")
+            btn.setMinimumHeight(36)
             btn.clicked.connect(
-                lambda _c=False, c=cid, cw=card, ek=eff_kind, hx=accent_hex: _claim_convoy_crate(c, cw, ek, hx)
+                lambda _c=False, c=cid, cw=card, ek=eff_kind, hx=accent_hex, sk=slot_kind, eid_=effect_id: _claim_convoy_crate(
+                    c, cw, ek, hx, sk, eid_
+                )
             )
             cl.addWidget(btn)
 
@@ -5914,7 +6543,7 @@ class CampfireDialog(QDialog):
                 if isinstance(pair, (list, tuple)) and len(pair) == 2:
                     p_ins, p_sal = int(pair[0]), int(pair[1])
                 else:
-                    p_ins, p_sal = relic_dismantle_payout(rid)
+                    p_ins, p_sal = relic_dismantle_payout(rid, ascension=(cont.ascension if cont else 0))
 
                 row = QFrame()
                 row.setStyleSheet("QFrame { background: #16131E; border: 1px dashed #475569; border-radius: 8px; }")
@@ -6116,12 +6745,18 @@ class CampfireDialog(QDialog):
                 lrow.addWidget(_make_pill(f"+{int(boss_loot['insight']):,} Insight", "#56D4E0"))
             if boss_loot.get("salvage"):
                 lrow.addWidget(_make_pill(f"+{int(boss_loot['salvage']):,} Salvage", "#C084FC"))
+            if offer.get("base_loot_rich_haul"):
+                lrow.addWidget(_make_pill("✦ Rich Loot", "#E7C87B", "#292214"))
             lrow.addStretch(1)
             lay.addLayout(lrow)
 
         if offer.get("heirloom_found"):
             lay.addWidget(self._render_heirloom_banner(offer["heirloom_found"]))
             self._maybe_celebrate_heirloom(offer)
+
+        cont_bonus_bar = self._build_bonus_tonic_banner(offer)
+        if cont_bonus_bar is not None:
+            lay.addWidget(cont_bonus_bar)
 
         # 3. 4 Clean Visual KPI Tiles (Zero Paragraphs!)
         kpi_grid = QGridLayout()

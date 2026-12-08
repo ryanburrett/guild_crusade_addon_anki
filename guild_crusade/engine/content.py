@@ -525,10 +525,10 @@ SHRINE_EVENTS: tuple[ShrineEventDef, ...] = (
             ),
             ShrineChoiceDef(
                 "rest_hearth", "Rest Beside the Forge",
-                ("+40% Squad HP", "+45 Insight"),
+                ("+22% Squad HP", "+45 Insight"),
                 "Mend every hero's wounds and trade field notes by the fire.",
                 reward={"insight": 45},
-                hp_delta=40,
+                hp_delta=22,
             ),
         ),
     ),
@@ -566,10 +566,10 @@ SHRINE_EVENTS: tuple[ShrineEventDef, ...] = (
             ),
             ShrineChoiceDef(
                 "escort_free", "Repair & Share Rations",
-                ("+85 Gold", "+35% Squad HP", "+35 Salvage"),
+                ("+85 Gold", "+18% Squad HP", "+35 Salvage"),
                 "Assist the merchants and share warm provisions.",
                 reward={"gold": 85, "salvage": 35},
-                hp_delta=35,
+                hp_delta=18,
             ),
         ),
     ),
@@ -600,10 +600,10 @@ SHRINE_EVENTS: tuple[ShrineEventDef, ...] = (
         (
             ShrineChoiceDef(
                 "amber_pedestal", "Claim Amber Chalice",
-                ("+100 Insight", "+30% Squad HP"),
+                ("+100 Insight", "+16% Squad HP"),
                 "Drink deeply of distilled lantern elixir.",
                 reward={"insight": 100},
-                hp_delta=30,
+                hp_delta=16,
             ),
             ShrineChoiceDef(
                 "iron_pedestal", "Claim Siege Standard",
@@ -837,6 +837,8 @@ class ShopEffectDef:
     stat_tags: tuple[str, ...]
     description: str
     effects: dict[str, float]
+    effect_family: str = "general"
+    exclusive_source: str = ""  # "" (shop + loot) | "shrine" | "convoy" | "battle"
 
 
 WAR_TONICS: dict[str, ShopEffectDef] = {
@@ -846,6 +848,7 @@ WAR_TONICS: dict[str, ShopEffectDef] = {
         ("+15 Start Shield", "1 Fight"),
         "All 3 Heroes open your next Skirmish or Boss battle with +15 Shield. Consumed after that fight.",
         {"start_shield": 15.0},
+        effect_family="shield",
     ),
     "whetstone_oil": ShopEffectDef(
         "whetstone_oil", "tonic", "Whetstone Oil", "common", 45,
@@ -853,6 +856,23 @@ WAR_TONICS: dict[str, ShopEffectDef] = {
         ("+3 Hero ATK", "1 Fight"),
         "All 3 Heroes gain +3 Attack for your next Skirmish or Boss battle. Consumed after that fight.",
         {"party_atk": 3.0},
+        effect_family="atk_crit",
+    ),
+    "quickstep_oil": ShopEffectDef(
+        "quickstep_oil", "tonic", "Quickstep Oil", "common", 45,
+        "NEXT BATTLE ONLY",
+        ("+6% Crit Chance", "1 Fight"),
+        "All 3 Heroes gain +6% Critical Strike Chance for your next Skirmish or Boss battle. Consumed after that fight.",
+        {"crit_bonus": 0.06},
+        effect_family="atk_crit",
+    ),
+    "sappers_vial": ShopEffectDef(
+        "sappers_vial", "tonic", "Sapper's Vial", "common", 45,
+        "NEXT BATTLE ONLY",
+        ("+12% Skill Power", "1 Fight"),
+        "All 3 Heroes gain +12% Signature Skill Power for your next Skirmish or Boss battle. Consumed after that fight.",
+        {"skill_mult": 0.12},
+        effect_family="skill_burst",
     ),
     "purifying_phial": ShopEffectDef(
         "purifying_phial", "tonic", "Purifying Phial", "uncommon", 75,
@@ -860,6 +880,7 @@ WAR_TONICS: dict[str, ShopEffectDef] = {
         ("Venom & Hex Immune", "+12% Heal Power"),
         "Squad is immune to enemy Venom & Bog Hex anti-heal and heals +12% stronger in your next battle.",
         {"debuff_immune": 1.0, "heal_mult": 0.12},
+        effect_family="heal",
     ),
     "sparkpowder_flask": ShopEffectDef(
         "sparkpowder_flask", "tonic", "Sparkpowder Flask", "uncommon", 80,
@@ -867,6 +888,7 @@ WAR_TONICS: dict[str, ShopEffectDef] = {
         ("Skills Ready Round 1", "1 Fight"),
         "All 3 Heroes start your next battle with their Signature Skill cooldown ready on Round 1.",
         {"round1_skills_ready": 1.0},
+        effect_family="skill_burst",
     ),
     "boss_bane_elixir": ShopEffectDef(
         "boss_bane_elixir", "tonic", "Boss-Bane Elixir", "rare", 115,
@@ -874,6 +896,7 @@ WAR_TONICS: dict[str, ShopEffectDef] = {
         ("+12% DMG vs Bosses", "+6% Crit"),
         "Heroes gain +6% Crit Chance and deal +12% bonus damage to Boss enemies in your next battle.",
         {"boss_dmg_mult": 0.12, "crit_bonus": 0.06},
+        effect_family="boss_ward",
     ),
     "phantom_smoke": ShopEffectDef(
         "phantom_smoke", "tonic", "Phantom Smoke", "rare", 110,
@@ -881,6 +904,7 @@ WAR_TONICS: dict[str, ShopEffectDef] = {
         ("+10% Dodge", "+12% Attack Cleave"),
         "All 3 Heroes gain +10% Dodge Chance and +12% Basic Attack Cleave splash in your next battle.",
         {"dodge_bonus": 0.10, "cleave_ratio": 0.12},
+        effect_family="shield",
     ),
     "phoenix_ember_tonic": ShopEffectDef(
         "phoenix_ember_tonic", "tonic", "Phoenix Ember Tonic", "mythic", 165,
@@ -888,6 +912,7 @@ WAR_TONICS: dict[str, ShopEffectDef] = {
         ("1st KO Survives 25% HP", "+4 Hero ATK"),
         "All Heroes gain +4 ATK, and the first Hero who would fall in your next battle revives at 25% HP once.",
         {"phoenix_save": 1.0, "party_atk": 4.0},
+        effect_family="heal",
     ),
     "aether_overdrive": ShopEffectDef(
         "aether_overdrive", "tonic", "Aether Overdrive", "mythic", 170,
@@ -895,6 +920,35 @@ WAR_TONICS: dict[str, ShopEffectDef] = {
         ("+20% Skill Power", "Skills Ready R1", "+12 Shield"),
         "Signature Skills are ready on Round 1 with +20% Skill Power and +12 Start Shield in your next battle.",
         {"skill_mult": 0.20, "round1_skills_ready": 1.0, "start_shield": 12.0},
+        effect_family="skill_burst",
+    ),
+    # --- 0.1% Ultra-Rare Location-Exclusive Mythic Tonics (Never Sold in Standard Outposts!) ---
+    "sanctuary_ambrosia": ShopEffectDef(
+        "sanctuary_ambrosia", "tonic", "Sanctuary Ambrosia", "mythic", 210,
+        "SHRINE EXCLUSIVE • 1 FIGHT",
+        ("1st KO Revives 40% HP", "+20% Heal", "Debuff Immune"),
+        "Ultra-rare 0.1% Ancient Shrine elixir! Grants Venom/Hex immunity, +20% Heal Power, and revives the first fallen Hero at 40% HP.",
+        {"phoenix_save": 1.0, "phoenix_save_hp_pct": 0.40, "heal_mult": 0.20, "debuff_immune": 1.0},
+        effect_family="heal",
+        exclusive_source="shrine",
+    ),
+    "imperial_reserve_flask": ShopEffectDef(
+        "imperial_reserve_flask", "tonic", "Imperial Reserve Flask", "mythic", 210,
+        "CONVOY EXCLUSIVE • 1 FIGHT",
+        ("+25% Boss DMG", "+12% Crit", "+20 Shield"),
+        "Ultra-rare 0.1% Supply Convoy vintage! Grants +25% Boss Damage, +12% Crit Chance, and +20 Start Shield for your next clash.",
+        {"boss_dmg_mult": 0.25, "crit_bonus": 0.12, "start_shield": 20.0},
+        effect_family="boss_ward",
+        exclusive_source="convoy",
+    ),
+    "warlords_blood_distillate": ShopEffectDef(
+        "warlords_blood_distillate", "tonic", "Warlord's Blood-Distillate", "mythic", 210,
+        "BATTLE EXCLUSIVE • 1 FIGHT",
+        ("Skills Ready R1", "+25% Skill Power", "+15% Cleave"),
+        "Ultra-rare 0.1% Battlefield trophy tonic! Starts Signature Skills ready on Round 1 with +25% Skill Power and +15% Attack Cleave.",
+        {"round1_skills_ready": 1.0, "skill_mult": 0.25, "cleave_ratio": 0.15},
+        effect_family="skill_burst",
+        exclusive_source="battle",
     ),
 }
 
@@ -906,6 +960,7 @@ REGION_BLESSINGS: dict[str, ShopEffectDef] = {
         ("+8% Post-Skirmish Heal", "Until Boss Falls"),
         "Squad recovers +8% extra Max HP after every Skirmish until this Region Boss is defeated or reset.",
         {"post_skirmish_heal_pct": 0.08},
+        effect_family="heal",
     ),
     "sharpened_banner": ShopEffectDef(
         "sharpened_banner", "blessing", "Sharpened Banner", "common", 75,
@@ -913,6 +968,7 @@ REGION_BLESSINGS: dict[str, ShopEffectDef] = {
         ("+2 Hero ATK", "Until Boss Falls"),
         "All 3 Heroes gain +2 Attack for the remainder of this Region. Clears when this Region ends.",
         {"party_atk": 2.0},
+        effect_family="atk_crit",
     ),
     "wayfarers_ward": ShopEffectDef(
         "wayfarers_ward", "blessing", "Wayfarer's Ward", "uncommon", 115,
@@ -920,6 +976,7 @@ REGION_BLESSINGS: dict[str, ShopEffectDef] = {
         ("+10 Start Shield", "+1 Hero DEF"),
         "All 3 Heroes gain +10 Opening Shield and +1 DEF in every fight until this Region ends.",
         {"start_shield": 10.0, "armor_bonus": 1.0},
+        effect_family="shield",
     ),
     "scholars_candle": ShopEffectDef(
         "scholars_candle", "blessing", "Scholar's Candle", "uncommon", 115,
@@ -927,6 +984,7 @@ REGION_BLESSINGS: dict[str, ShopEffectDef] = {
         ("+10% All Yields", "Until Boss Falls"),
         "Earn +10% Gold, Grit, Insight & Salvage from card reviews until this Region ends.",
         {"gold_mult": 0.10, "grit_mult": 0.10, "insight_mult": 0.10, "salvage_mult": 0.10},
+        effect_family="economy",
     ),
     "bounty_charter": ShopEffectDef(
         "bounty_charter", "blessing", "Bounty Charter", "rare", 165,
@@ -934,6 +992,7 @@ REGION_BLESSINGS: dict[str, ShopEffectDef] = {
         ("+15% Gold", "+15% Salvage"),
         "Earn +15% Gold and +15% Salvage from card reviews until this Region ends.",
         {"gold_mult": 0.15, "salvage_mult": 0.15},
+        effect_family="economy",
     ),
     "vanguard_oath": ShopEffectDef(
         "vanguard_oath", "blessing", "Vanguard Oath", "rare", 165,
@@ -941,6 +1000,7 @@ REGION_BLESSINGS: dict[str, ShopEffectDef] = {
         ("+3 Hero ATK", "+8 Hero HP"),
         "All 3 Heroes gain +3 Attack and +8 Max HP until this Region ends.",
         {"party_atk": 3.0, "max_hp_bonus": 8.0},
+        effect_family="atk_crit",
     ),
     "sovereign_warhorn": ShopEffectDef(
         "sovereign_warhorn", "blessing", "Sovereign Warhorn", "mythic", 225,
@@ -948,6 +1008,7 @@ REGION_BLESSINGS: dict[str, ShopEffectDef] = {
         ("+4 Hero ATK", "+5% Crit", "+10% Skills"),
         "All 3 Heroes gain +4 ATK, +5% Crit Chance, and +10% Skill Power until this Region ends.",
         {"party_atk": 4.0, "crit_bonus": 0.05, "skill_mult": 0.10},
+        effect_family="skill_burst",
     ),
     "atlas_benediction": ShopEffectDef(
         "atlas_benediction", "blessing", "Atlas Benediction", "mythic", 225,
@@ -962,6 +1023,7 @@ REGION_BLESSINGS: dict[str, ShopEffectDef] = {
             "post_skirmish_heal_pct": 0.12,
             "armor_bonus": 2.0,
         },
+        effect_family="heal",
     ),
 }
 
@@ -1518,23 +1580,47 @@ RARITY_COLORS: dict[str, str] = {
 # Backwards-compatible alias used across tooltip helpers
 RELIC_RARITY_COLORS: dict[str, str] = RARITY_COLORS
 
-# Rarity-scaled dismantle payouts: (Insight, Salvage) — consistent across Defeat & 6/6 Pack Swap
+# Rarity-scaled dismantle payouts: (Insight, Salvage) — scales gently by Continent (+10%/Ascension)
+# and stays strictly below Outpost Relic gold-to-resource arbitrage at every Continent.
 RELIC_DISMANTLE_PAYOUTS_BY_RARITY: dict[str, tuple[int, int]] = {
     "common": (25, 20),
-    "uncommon": (35, 30),
-    "rare": (55, 45),
-    "mythic": (85, 75),
+    "uncommon": (45, 35),
+    "rare": (75, 60),
+    "mythic": (125, 100),
+}
+
+# Payout (Gold, Salvage) when converting a declined War Tonic or Region Blessing while 2/2 full
+EFFECT_CONVERT_PAYOUTS_BY_RARITY: dict[str, tuple[int, int]] = {
+    "common": (20, 10),
+    "uncommon": (30, 20),
+    "rare": (45, 30),
+    "mythic": (75, 50),
 }
 
 
-def relic_dismantle_payout(relic_id: str) -> tuple[int, int]:
-    """Return rarity-scaled (insight, salvage) payout for dismantling a Relic."""
+def relic_dismantle_payout(
+    relic_id: str,
+    ascension: int = 0,
+    temp_polish: int = 0,
+) -> tuple[int, int]:
+    """Return rarity- and ascension-scaled (insight, salvage) payout for dismantling a Relic."""
     rdef = RELICS.get(relic_id)
-    if rdef is None:
-        return RELIC_DISMANTLE_INSIGHT, RELIC_DISMANTLE_SALVAGE
-    return RELIC_DISMANTLE_PAYOUTS_BY_RARITY.get(
-        rdef.rarity, (RELIC_DISMANTLE_INSIGHT, RELIC_DISMANTLE_SALVAGE)
+    base_ins, base_sal = (
+        RELIC_DISMANTLE_PAYOUTS_BY_RARITY.get(rdef.rarity, (RELIC_DISMANTLE_INSIGHT, RELIC_DISMANTLE_SALVAGE))
+        if rdef is not None
+        else (RELIC_DISMANTLE_INSIGHT, RELIC_DISMANTLE_SALVAGE)
     )
+    asc = max(0, int(ascension))
+    pol = max(0, int(temp_polish))
+    scale = 1.0 + 0.10 * asc
+    ins = int(round((base_ins * scale) / 5.0) * 5) + 15 * pol
+    sal = int(round((base_sal * scale) / 5.0) * 5) + 15 * pol
+    return max(10, ins), max(10, sal)
+
+
+def effect_convert_payout(rarity: str) -> tuple[int, int]:
+    """Return (gold, salvage) payout when converting a declined Tonic or Region Blessing."""
+    return EFFECT_CONVERT_PAYOUTS_BY_RARITY.get(rarity, (20, 10))
 
 
 def build_rich_tooltip_html(
