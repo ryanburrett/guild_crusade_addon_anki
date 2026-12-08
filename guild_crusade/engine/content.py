@@ -1333,12 +1333,13 @@ def compute_party_combat_rating(state: Any, include_expedition_relics: bool = Tr
 
 
 def summarize_expedition_relic_buffs(state: Any) -> list[tuple[str, str]]:
-    """Return compact human-readable (text, accent_hex) totals from active Expedition Relics & Region Blessings."""
+    """Return compact human-readable (text, accent_hex) totals from active Relics, Region Blessings & War Tonics."""
     if state.continent is None:
         return []
     relics = state.continent.expedition_relics
     blessings = getattr(state.continent, "active_region_blessings", []) or []
-    if not relics and not blessings:
+    tonics = getattr(state.continent, "active_tonics", []) or []
+    if not relics and not blessings and not tonics:
         return []
     totals: dict[str, float] = {}
     forged = state.citadel.forged_relic_levels
@@ -1356,6 +1357,11 @@ def summarize_expedition_relic_buffs(state: Any) -> list[tuple[str, str]]:
         if bdef is not None:
             for k, v in bdef.effects.items():
                 totals[k] = totals.get(k, 0.0) + v
+    for tid in tonics:
+        tdef = WAR_TONICS.get(tid)
+        if tdef is not None:
+            for k, v in tdef.effects.items():
+                totals[k] = totals.get(k, 0.0) + v
 
     chips: list[tuple[str, str]] = []
     if totals.get("party_atk", 0.0) >= 0.5:
@@ -1372,12 +1378,22 @@ def summarize_expedition_relic_buffs(state: Any) -> list[tuple[str, str]]:
         chips.append((f"💨 +{round(totals['dodge_bonus'] * 100)}% Dodge", "#A5B4FC"))
     if totals.get("skill_mult", 0.0) >= 0.005:
         chips.append((f"★ +{round(totals['skill_mult'] * 100)}% Skills", "#C084FC"))
+    if totals.get("boss_dmg_mult", 0.0) >= 0.005:
+        chips.append((f"☠ +{round(totals['boss_dmg_mult'] * 100)}% Boss DMG", "#FF8A4C"))
     if totals.get("cleave_ratio", 0.0) >= 0.005:
         chips.append((f"⚔ +{round(totals['cleave_ratio'] * 100)}% Cleave", "#FF8A4C"))
     if totals.get("thorns_damage", 0.0) >= 0.5:
         chips.append((f"✿ +{round(totals['thorns_damage'])} Thorns", "#6BBF7A"))
     if totals.get("on_kill_shield", 0.0) >= 0.5:
         chips.append((f"◈ +{round(totals['on_kill_shield'])} KO Shield", "#56D4E0"))
+    if totals.get("heal_mult", 0.0) >= 0.005:
+        chips.append((f"♥ +{round(totals['heal_mult'] * 100)}% Heal", "#6BBF7A"))
+    if totals.get("round1_skills_ready", 0.0) >= 0.5:
+        chips.append(("⚡ R1 Skills Ready", "#C084FC"))
+    if totals.get("debuff_immune", 0.0) >= 0.5:
+        chips.append(("🛡 Hex/Venom Immune", "#56D4E0"))
+    if totals.get("phoenix_save", 0.0) >= 0.5:
+        chips.append(("🔥 1st KO Revive", "#F6C85F"))
     if totals.get("gold_mult", 0.0) >= 0.005:
         chips.append((f"+{round(totals['gold_mult'] * 100)}% Gold", "#F6C85F"))
     if totals.get("grit_mult", 0.0) >= 0.005:

@@ -155,6 +155,14 @@ class TestCombatAndProgression(unittest.TestCase):
         self.assertTrue(any("+2 DEF" in t for t in texts))
         self.assertTrue(any("+16% Gold" in t for t in texts))
 
+        # Active War Tonics fold cleanly into combined expedition modifier chips
+        state.continent.active_tonics = ["phoenix_ember_tonic", "boss_bane_elixir"]
+        chips_with_tonics = summarize_expedition_relic_buffs(state)
+        tonic_texts = [t for t, _ in chips_with_tonics]
+        self.assertTrue(any("+6 ATK" in t for t in tonic_texts))
+        self.assertTrue(any("+12% Boss DMG" in t for t in tonic_texts))
+        self.assertTrue(any("1st KO Revive" in t for t in tonic_texts))
+
     def test_guided_escalation_between_continents(self) -> None:
         cfg = AddonConfig()
         state = CampaignState()

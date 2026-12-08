@@ -483,6 +483,8 @@ class TestWorldAndPersistence(unittest.TestCase):
         self.assertIn("self._committed", src)
         self.assertIn("battle_watched", src)
         self.assertIn("_force_rewatch_token", src)
+        self.assertIn("_jump_to_citadel_hero", src)
+        self.assertNotIn("_select_expedition_relic", src)
 
 
 if __name__ == "__main__":
