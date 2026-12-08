@@ -663,6 +663,7 @@ class CampfireDialog(QDialog):
         self._selected_expedition_relic_id: Optional[str] = None
         self._selected_carry_relic_id: Optional[str] = None
         self._carry_offer_token: Optional[str] = None
+        self._ceremony_spotlight: Optional[_SpotlightContainer] = None
 
         # Citadel navigation & dynamic selection state
         self._citadel_subview: str = "party"  # "party" | "districts" | "relics" | "wonders"
@@ -1253,6 +1254,9 @@ class CampfireDialog(QDialog):
         self._render_decision_panel()
 
     def _render_decision_panel(self) -> None:
+        if self._ceremony_spotlight is not None:
+            self._ceremony_spotlight.overlay.stop()
+            self._ceremony_spotlight = None
         _clear_layout(self._decision_layout)
         _clear_layout(self._battle_stage_layout)
         self._active_arena = None
@@ -1968,7 +1972,13 @@ class CampfireDialog(QDialog):
             kpi_grid.addWidget(tile, 0, idx)
         lay.addLayout(kpi_grid)
 
-        # 4. Interactive Carry-Forward Relic Icon Picker
+        # 4. Interactive Carry-Forward Relic Icon Picker (with pulsing golden spotlight until chosen!)
+        needs_pick = bool(carry_ids) and (self._selected_carry_relic_id is None)
+        picker_wrap = _SpotlightContainer()
+        pw_lay = QVBoxLayout(picker_wrap)
+        pw_lay.setContentsMargins(0, 0, 0, 0)
+        pw_lay.setSpacing(0)
+
         picker = QFrame()
         picker.setProperty("class", "gameCard")
         play = QVBoxLayout(picker)
@@ -1976,7 +1986,12 @@ class CampfireDialog(QDialog):
         play.setSpacing(10)
 
         phdr = QHBoxLayout()
-        pt = QLabel(f"CARRY 1 RELIC INTO CONTINENT {next_num}")
+        pt_txt = (
+            f"✦ STEP 1: CHOOSE 1 RELIC TO CARRY INTO CONTINENT {next_num}"
+            if needs_pick
+            else f"CARRY 1 RELIC INTO CONTINENT {next_num}"
+        )
+        pt = QLabel(pt_txt)
         pt.setStyleSheet("font-size: 12px; font-weight: 800; color: #F6C85F; letter-spacing: 0.5px;")
         pnote = QLabel("Unselected Relics reset • Forge Tiers kept")
         pnote.setStyleSheet("font-size: 10.5px; font-weight: 600; color: #94A3B8;")
@@ -2035,35 +2050,54 @@ class CampfireDialog(QDialog):
                 sbar.addStretch(1)
                 play.addLayout(sbar)
             else:
-                hint = QLabel(f"Click 1 Relic above to carry into Continent {next_num} (required to depart).")
+                hint = QLabel(f"✦ Click 1 Relic above to unlock Visit Citadel / Set Sail for Continent {next_num}")
                 hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                hint.setStyleSheet("font-size: 11px; font-weight: 700; color: #FDE68A;")
+                hint.setStyleSheet("font-size: 11px; font-weight: 800; color: #FFF0B3;")
                 play.addWidget(hint)
         else:
             empty_p = QLabel(f"No Relics carried — starting Continent {next_num} with a fresh pack.")
             empty_p.setStyleSheet("font-size: 11px; color: #94A3B8;")
             play.addWidget(empty_p)
 
-        lay.addWidget(picker)
+        pw_lay.addWidget(picker)
+        self._ceremony_spotlight = picker_wrap
+        picker_wrap.overlay.set_active(needs_pick)
+        lay.addWidget(picker_wrap)
 
-        # 5. Bottom Action Row
-        ready = (not carry_ids) or (self._selected_carry_relic_id is not None)
+        # 5. Bottom Action Row (explicitly shows locked reason + nudges Relic picker if clicked early!)
+        ready = not needs_pick
         action_id = f"carry:{self._selected_carry_relic_id}" if self._selected_carry_relic_id else "continue"
+
+        def _nudge_picker() -> None:
+            if self._ceremony_spotlight is not None:
+                self._ceremony_spotlight.overlay.trigger_nudge_burst()
 
         cta_row = QHBoxLayout()
         cta_row.setSpacing(10)
 
-        cit_btn = QPushButton("🏰 Visit Citadel First")
+        cit_btn = QPushButton("🏰 Visit Citadel First" if ready else "🔒 Visit Citadel (Pick 1 Relic Above)")
         cit_btn.setMinimumHeight(38)
-        cit_btn.setEnabled(ready)
-        cit_btn.clicked.connect(lambda _c=False, a=action_id: self._on_node_action(a, goto_citadel=True))
+        if ready:
+            cit_btn.clicked.connect(lambda _c=False, a=action_id: self._on_node_action(a, goto_citadel=True))
+        else:
+            cit_btn.setStyleSheet("color: #94A3B8; background: #141923; border: 1px dashed #475569;")
+            cit_btn.setToolTip(_wrap_tooltip_html("Click 1 Relic in the glowing picker above first to unlock this button.", 240))
+            cit_btn.clicked.connect(lambda _c=False: _nudge_picker())
         cta_row.addWidget(cit_btn, 1)
 
-        sail_btn = QPushButton(f"⛵ Set Sail for Continent {next_num}: {next_name} →")
-        sail_btn.setObjectName("primaryBtn")
+        sail_btn = QPushButton(
+            f"⛵ Set Sail for Continent {next_num}: {next_name} →"
+            if ready
+            else f"🔒 Pick 1 Relic Above to Set Sail for Continent {next_num}"
+        )
         sail_btn.setMinimumHeight(38)
-        sail_btn.setEnabled(ready)
-        sail_btn.clicked.connect(lambda _c=False, a=action_id: self._on_node_action(a, goto_citadel=False))
+        if ready:
+            sail_btn.setObjectName("primaryBtn")
+            sail_btn.clicked.connect(lambda _c=False, a=action_id: self._on_node_action(a, goto_citadel=False))
+        else:
+            sail_btn.setStyleSheet("color: #94A3B8; background: #141923; border: 1px dashed #475569;")
+            sail_btn.setToolTip(_wrap_tooltip_html("Click 1 Relic in the glowing picker above first to unlock departure.", 240))
+            sail_btn.clicked.connect(lambda _c=False: _nudge_picker())
         cta_row.addWidget(sail_btn, 2)
 
         lay.addLayout(cta_row)
@@ -2090,6 +2124,9 @@ class CampfireDialog(QDialog):
 
     def closeEvent(self, event: Any) -> None:
         self._decision_spotlight.overlay.stop()
+        if self._ceremony_spotlight is not None:
+            self._ceremony_spotlight.overlay.stop()
+            self._ceremony_spotlight = None
         self._active_arena = None
         _clear_layout(self._battle_stage_layout)
         super().closeEvent(event)
