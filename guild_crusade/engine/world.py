@@ -1260,7 +1260,12 @@ def _trigger_region_checkpoint_reset(
     lessons_insight = max(45, sum_ins)
     lessons_salvage = max(40, sum_sal)
     cleared_blessings = list(cont.active_region_blessings)
-    cleared_tonics = list(cont.active_tonics)
+    replay_tonics = [
+        str(t.get("id", ""))
+        for t in (battle_replay.get("active_tonics_info") or [])
+        if isinstance(t, dict) and str(t.get("id", "")) in WAR_TONICS
+    ]
+    cleared_tonics = list(dict.fromkeys(list(cont.active_tonics) + replay_tonics))
     kept_banishes = int(getattr(cont, "wheel_banishes", 0))
     cont.expedition_relics = kept_relics
     cont.active_region_blessings.clear()

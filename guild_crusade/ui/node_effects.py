@@ -2709,14 +2709,14 @@ class RelicShatterTile(QWidget):
 
         if self._done:
             painter.save()
-            painter.setOpacity(0.46)
+            painter.setOpacity(0.42)
             painter.drawPixmap(int(icon_x), int(icon_y), self._pix_dead)
             painter.restore()
 
-            painter.setPen(QPen(QColor(224, 72, 92, 165), 1.6))
-            painter.drawLine(QPointF(icon_x + 10.0, icon_y + 10.0), QPointF(icon_x + 30.0, icon_y + 28.0))
-            painter.drawLine(QPointF(icon_x + 30.0, icon_y + 28.0), QPointF(icon_x + 44.0, icon_y + 44.0))
-            painter.drawLine(QPointF(icon_x + 30.0, icon_y + 28.0), QPointF(icon_x + 18.0, icon_y + 42.0))
+            dash_pen = QPen(QColor(178, 62, 82, 160), 1.3, Qt.PenStyle.DashLine)
+            painter.setPen(dash_pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(icon_x + 0.5, icon_y + 0.5, 53.0, 53.0), 9.0, 9.0)
 
             self._draw_payout_pill(painter, 1.0)
             painter.end()
@@ -2730,19 +2730,18 @@ class RelicShatterTile(QWidget):
         t = self._elapsed_ms - self._delay_ms
         if t < self._crack_ms:
             p = _clamp01(t / float(self._crack_ms))
-            jx = math.sin(t * 0.16) * 3.8 * (1.0 - p * 0.3)
-            jy = math.cos(t * 0.21) * 2.5
+            jx = math.sin(t * 0.16) * 3.5 * (1.0 - p * 0.25)
+            jy = math.cos(t * 0.21) * 2.2
             painter.drawPixmap(int(icon_x + jx), int(icon_y + jy), self._pix_alive)
 
-            painter.setPen(QPen(QColor(255, 92, 112, int(235 * p)), 2.2))
+            # Soft radial crimson-ember heat glow pulsing before dissolving into dust (zero geometric line overlay!)
             cx, cy = icon_x + 27.0 + jx, icon_y + 27.0 + jy
-            painter.drawLine(QPointF(cx - 16.0 * p, cy - 16.0 * p), QPointF(cx, cy))
-            painter.drawLine(QPointF(cx, cy), QPointF(cx + 16.0 * p, cy + 16.0 * p))
-            painter.drawLine(QPointF(cx, cy), QPointF(cx - 12.0 * p, cy + 14.0 * p))
-            painter.drawLine(QPointF(cx, cy), QPointF(cx + 14.0 * p, cy - 11.0 * p))
-
+            glow = QRadialGradient(QPointF(cx, cy), 34.0)
+            glow.setColorAt(0.0, QColor(255, 160, 172, int(135 * p)))
+            glow.setColorAt(0.65, QColor(220, 44, 68, int(110 * p)))
+            glow.setColorAt(1.0, QColor(180, 24, 48, 0))
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(255, 110, 128, int(130 * p)))
+            painter.setBrush(glow)
             painter.drawRoundedRect(QRectF(icon_x + jx, icon_y + jy, 54.0, 54.0), 9.0, 9.0)
             painter.end()
             return
@@ -2751,19 +2750,19 @@ class RelicShatterTile(QWidget):
         eased = 1.0 - (1.0 - bp) ** 2.0
 
         painter.save()
-        painter.setOpacity(max(0.46, 1.0 - 0.54 * eased))
-        painter.drawPixmap(int(icon_x), int(icon_y), self._pix_dead if bp > 0.3 else self._pix_alive)
+        painter.setOpacity(max(0.42, 1.0 - 0.58 * eased))
+        painter.drawPixmap(int(icon_x), int(icon_y), self._pix_dead if bp > 0.35 else self._pix_alive)
         painter.restore()
 
-        painter.setPen(QPen(QColor(224, 72, 92, int(165 * eased)), 1.6))
-        painter.drawLine(QPointF(icon_x + 10.0, icon_y + 10.0), QPointF(icon_x + 30.0, icon_y + 28.0))
-        painter.drawLine(QPointF(icon_x + 30.0, icon_y + 28.0), QPointF(icon_x + 44.0, icon_y + 44.0))
-        painter.drawLine(QPointF(icon_x + 30.0, icon_y + 28.0), QPointF(icon_x + 18.0, icon_y + 42.0))
+        dash_pen = QPen(QColor(178, 62, 82, int(160 * eased)), 1.3, Qt.PenStyle.DashLine)
+        painter.setPen(dash_pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(QRectF(icon_x + 0.5, icon_y + 0.5, 53.0, 53.0), 9.0, 9.0)
 
         cx, cy = icon_x + 27.0, icon_y + 27.0
         painter.setPen(Qt.PenStyle.NoPen)
         for sp in self._sparks:
-            sa = int(235 * (1.0 - bp))
+            sa = int(240 * (1.0 - bp))
             if sa <= 4:
                 continue
             sx = cx + sp["ox"] + sp["vx"] * eased
@@ -2771,8 +2770,10 @@ class RelicShatterTile(QWidget):
             sc = QColor(235, 68, 86, sa) if sp["red"] > 0.5 else QColor(
                 self._rarity_col.red(), self._rarity_col.green(), self._rarity_col.blue(), sa
             )
+            painter.setBrush(QColor(sc.red(), sc.green(), sc.blue(), sa // 3))
+            painter.drawEllipse(QPointF(sx, sy), sp["sz"] * 1.55, sp["sz"] * 1.55)
             painter.setBrush(sc)
-            _draw_diamond(painter, sx, sy, sp["sz"] * (1.0 - 0.35 * bp))
+            _draw_diamond(painter, sx, sy, sp["sz"] * (1.0 - 0.30 * bp))
 
         self._draw_payout_pill(painter, eased)
         painter.end()

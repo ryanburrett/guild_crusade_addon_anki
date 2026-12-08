@@ -6767,44 +6767,101 @@ class CampfireDialog(QDialog):
 
         cl.addLayout(shelf_row)
 
-        # 4. Compact Micro-Strip for Expired Blessings / Tonics (Icons Only, Hover for Details)
+        # 4. Always-Visible Compact Tonics & Blessings Fate Strip (Clear Rule + Active Cleared Items)
+        exp_frame = QFrame()
+        exp_frame.setStyleSheet(
+            "QFrame { background-color: rgba(18, 13, 22, 185); border: 1px solid #4A2838; border-radius: 8px; }"
+        )
+        exp_frame.setToolTip(
+            build_rich_tooltip_html(
+                "Tonics & Region Blessings",
+                subtitle="CLEARED ON DEFEAT",
+                bullets=[
+                    ("War Tonics", "Consumed after 1 fight (even on defeat)"),
+                    ("Region Blessings", "Expire whenever the current Region resets"),
+                ],
+                accent_hex="#FDA4AF",
+            )
+        )
+        exp_row = QHBoxLayout(exp_frame)
+        exp_row.setContentsMargins(10, 5, 10, 5)
+        exp_row.setSpacing(6)
         if cleared_blessings or cleared_tonics:
-            exp_row = QHBoxLayout()
-            exp_row.setSpacing(6)
-            exp_row.addStretch(1)
-            elbl = QLabel("Expired:")
-            elbl.setStyleSheet("font-size: 9.5px; font-weight: 700; color: #94A3B8; border: none; background: transparent;")
+            elbl = QLabel("⚗ Lost Buffs:")
+            elbl.setStyleSheet(
+                "font-size: 9.5px; font-weight: 800; color: #FDA4AF; border: none; background: transparent;"
+            )
             exp_row.addWidget(elbl)
             for bid in cleared_blessings:
                 bdef = REGION_BLESSINGS[bid]
-                bic = QLabel()
-                bic.setStyleSheet("border: none; background: transparent;")
-                bic.setPixmap(load_pixmap("blessings", bid, 26, 26, border_radius=5, border_hex="#5A3340"))
-                bic.setToolTip(
+                bcol = RARITY_COLORS.get(bdef.rarity, "#6BBF7A")
+                chip = QFrame()
+                chip.setStyleSheet(
+                    "QFrame { background: #1E131B; border: 1px solid #5A3340; border-radius: 6px; }"
+                )
+                chip.setToolTip(
                     build_rich_tooltip_html(
                         bdef.name,
-                        subtitle="EXPIRED REGION BLESSING",
+                        subtitle="REGION BLESSING • LOST ON REGION RESET",
+                        bullets=[(t, "") for t in bdef.stat_tags],
                         description=bdef.description,
-                        accent_hex=RARITY_COLORS.get(bdef.rarity, "#6BBF7A"),
+                        accent_hex=bcol,
                     )
                 )
-                exp_row.addWidget(bic)
+                chl = QHBoxLayout(chip)
+                chl.setContentsMargins(4, 2, 6, 2)
+                chl.setSpacing(4)
+                bic = QLabel()
+                bic.setStyleSheet("border: none; background: transparent;")
+                bic.setPixmap(load_pixmap("blessings", bid, 20, 20, border_radius=4, border_hex="#5A3340"))
+                chl.addWidget(bic)
+                bnm = QLabel(bdef.name)
+                bnm.setStyleSheet(
+                    "font-size: 9.5px; font-weight: 700; color: #CBD5E1; text-decoration: line-through; "
+                    "border: none; background: transparent;"
+                )
+                chl.addWidget(bnm)
+                exp_row.addWidget(chip)
             for tid in cleared_tonics:
                 tdef = WAR_TONICS[tid]
-                tic = QLabel()
-                tic.setStyleSheet("border: none; background: transparent;")
-                tic.setPixmap(load_pixmap("tonics", tid, 26, 26, border_radius=5, border_hex="#5A3340"))
-                tic.setToolTip(
+                tcol = RARITY_COLORS.get(tdef.rarity, "#56D4E0")
+                chip = QFrame()
+                chip.setStyleSheet(
+                    "QFrame { background: #1E131B; border: 1px solid #5A3340; border-radius: 6px; }"
+                )
+                chip.setToolTip(
                     build_rich_tooltip_html(
                         tdef.name,
-                        subtitle="CONSUMED WAR TONIC",
+                        subtitle="WAR TONIC • CONSUMED IN BATTLE",
+                        bullets=[(t, "") for t in tdef.stat_tags],
                         description=tdef.description,
-                        accent_hex=RARITY_COLORS.get(tdef.rarity, "#56D4E0"),
+                        accent_hex=tcol,
                     )
                 )
-                exp_row.addWidget(tic)
+                chl = QHBoxLayout(chip)
+                chl.setContentsMargins(4, 2, 6, 2)
+                chl.setSpacing(4)
+                tic = QLabel()
+                tic.setStyleSheet("border: none; background: transparent;")
+                tic.setPixmap(load_pixmap("tonics", tid, 20, 20, border_radius=4, border_hex="#5A3340"))
+                chl.addWidget(tic)
+                tnm = QLabel(tdef.name)
+                tnm.setStyleSheet(
+                    "font-size: 9.5px; font-weight: 700; color: #CBD5E1; text-decoration: line-through; "
+                    "border: none; background: transparent;"
+                )
+                chl.addWidget(tnm)
+                exp_row.addWidget(chip)
             exp_row.addStretch(1)
-            cl.addLayout(exp_row)
+        else:
+            exp_row.addStretch(1)
+            elbl = QLabel("⚗ Tonics & Region Blessings — Cleared on defeat (none active)")
+            elbl.setStyleSheet(
+                "font-size: 9.5px; font-weight: 700; color: #94A3B8; border: none; background: transparent;"
+            )
+            exp_row.addWidget(elbl)
+            exp_row.addStretch(1)
+        cl.addWidget(exp_frame)
 
         # 5. Two Crisp Action Buttons
         cta_row = QHBoxLayout()
