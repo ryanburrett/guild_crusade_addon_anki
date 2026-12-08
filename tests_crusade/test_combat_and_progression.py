@@ -1150,6 +1150,10 @@ class TestCombatAndProgression(unittest.TestCase):
             seed=42,
         )
         self.assertEqual(replay["tonics_used"], ["Sparkpowder Flask", "Phoenix Ember Tonic"])
+        self.assertEqual([t["id"] for t in replay["active_tonics_info"]], ["sparkpowder_flask", "phoenix_ember_tonic"])
+        self.assertEqual([b["id"] for b in replay["active_blessings_info"]], ["bounty_charter", "vanguard_oath"])
+        self.assertEqual([r["relic_id"] for r in replay["equipped_relics_info"]], ["whetstone_charm", "aether_furnace"])
+        self.assertEqual(replay["equipped_relics_info"][1]["temp_polish"], 2)
         r1_hero_skills = [e for e in replay["events"] if e["round"] == 1 and e["kind"] in ("skill", "heal")]
         self.assertGreaterEqual(len(r1_hero_skills), 2)
         self.assertTrue(any("Phoenix Ember Tonic" in e["label"] for e in replay["events"]))

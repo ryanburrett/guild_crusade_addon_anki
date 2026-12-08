@@ -24,9 +24,12 @@ from typing import Any, Optional
 from .content import (
     ENEMY_ARCHETYPES,
     GUILD_CLASSES,
+    REGION_BLESSINGS,
+    RELICS,
     WAR_TONICS,
     aggregate_party_and_citadel_mods,
     compute_hero_combat_stats,
+    format_relic_live_tags,
     get_biome_by_id,
 )
 from .models import CampaignState, TurnLedger
@@ -1674,6 +1677,47 @@ def run_auto_battle(
         for h in heroes
     ]
 
+    active_tonics_info: list[dict[str, Any]] = []
+    active_blessings_info: list[dict[str, Any]] = []
+    equipped_relics_info: list[dict[str, Any]] = []
+    if state.continent is not None:
+        for tid in getattr(state.continent, "active_tonics", []) or []:
+            tdef = WAR_TONICS.get(tid)
+            if tdef is not None:
+                active_tonics_info.append({
+                    "id": tid,
+                    "name": tdef.name,
+                    "rarity": tdef.rarity,
+                    "tags": list(tdef.stat_tags),
+                    "description": tdef.description,
+                })
+        for bid in getattr(state.continent, "active_region_blessings", []) or []:
+            bdef = REGION_BLESSINGS.get(bid)
+            if bdef is not None:
+                active_blessings_info.append({
+                    "id": bid,
+                    "name": bdef.name,
+                    "rarity": bdef.rarity,
+                    "tags": list(bdef.stat_tags),
+                    "description": bdef.description,
+                })
+        temp_pol = getattr(state.continent, "temp_relic_polish", {}) or {}
+        for rid in state.continent.expedition_relics:
+            rdef = RELICS.get(rid)
+            if rdef is None:
+                continue
+            tier = int(state.citadel.forged_relic_levels.get(rid, 0))
+            pol = int(temp_pol.get(rid, 0))
+            equipped_relics_info.append({
+                "relic_id": rid,
+                "name": rdef.name,
+                "rarity": rdef.rarity,
+                "tier": tier,
+                "temp_polish": pol,
+                "tags": [t for t, _ in format_relic_live_tags(rid, tier, temp_polish=pol)],
+                "description": rdef.description,
+            })
+
     return {
         "victory": victory,
         "is_boss": is_boss,
@@ -1690,4 +1734,7 @@ def run_auto_battle(
         "enemy_hp_remaining": sum(e.hp for e in enemies),
         "rounds": rounds_elapsed,
         "tonics_used": tonics_used,
+        "active_tonics_info": active_tonics_info,
+        "active_blessings_info": active_blessings_info,
+        "equipped_relics_info": equipped_relics_info,
     }

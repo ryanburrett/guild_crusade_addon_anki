@@ -946,6 +946,9 @@ class BattleArenaWidget(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
 
+        # Sleek 1-Row Active Battle Buffs Bar (Tonics + Region Blessings + Hoverable Equipped Relics)
+        lay.addWidget(self._build_active_buffs_bar(replay))
+
         init_enemies = _normalize_enemies(replay.get("initial_enemies"), replay.get("initial_enemy"))
         self._init_enemies = init_enemies
         enc_lbl = replay.get("encounter_label") or replay.get("trait_name", "")
@@ -1050,6 +1053,95 @@ class BattleArenaWidget(QWidget):
         else:
             QTimer.singleShot(300, self._complete)
 
+    def _build_active_buffs_bar(self, replay: dict[str, Any]) -> QFrame:
+        """Build a sleek 1-row bar above the Battle Canvas showing Active Tonics, Blessings & Relics."""
+        rarity_cols = {
+            "common": "#CBD5E1",
+            "uncommon": "#6BBF7A",
+            "rare": "#56D4E0",
+            "mythic": "#C084FC",
+        }
+
+        def _pill(text: str, fg: str, bg: str) -> QLabel:
+            lbl = QLabel(text)
+            lbl.setStyleSheet(
+                f"color: {fg}; background: {bg}; border: 1px solid {fg}; "
+                "border-radius: 5px; padding: 2px 6px; font-size: 10px; font-weight: 700;"
+            )
+            return lbl
+
+        def _tip(title: str, sub: str, body: str) -> str:
+            return (
+                "<div style='width:265px; color:#E2E8F0; font-size:11px; line-height:1.35;'>"
+                f"<div style='font-weight:800; color:#F6C85F;'>{html.escape(title)}</div>"
+                f"<div style='color:#94A3B8; font-size:10px; margin-bottom:4px;'>{html.escape(sub)}</div>"
+                f"<div>{html.escape(body)}</div>"
+                "</div>"
+            )
+
+        bar = QFrame()
+        bar.setStyleSheet(
+            "QFrame { background-color: #141A26; border: 1px solid #2A354D; border-radius: 7px; }"
+        )
+        bl = QHBoxLayout(bar)
+        bl.setContentsMargins(9, 4, 9, 4)
+        bl.setSpacing(6)
+
+        tonics = list(replay.get("active_tonics_info") or [])
+        blessings = list(replay.get("active_blessings_info") or [])
+        relics = list(replay.get("equipped_relics_info") or [])
+
+        if tonics:
+            for t in tonics:
+                t_name = str(t.get("name", "Tonic"))
+                t_tags = [str(x) for x in t.get("tags", []) if str(x) != "1 Fight"]
+                t_eff = " • ".join(t_tags[:2])
+                t_col = rarity_cols.get(str(t.get("rarity", "common")), "#56D4E0")
+                p = _pill(f"⚗ {t_name}: {t_eff}" if t_eff else f"⚗ {t_name}", t_col, "#102833")
+                p.setToolTip(_tip(t_name, "WAR TONIC • CONSUMED THIS BATTLE", str(t.get("description", ""))))
+                bl.addWidget(p)
+
+        if blessings:
+            for b in blessings:
+                b_name = str(b.get("name", "Blessing"))
+                b_tags = [str(x) for x in b.get("tags", []) if str(x) != "Until Boss Falls"]
+                b_eff = " • ".join(b_tags[:2])
+                b_col = rarity_cols.get(str(b.get("rarity", "common")), "#6BBF7A")
+                p = _pill(f"✦ {b_name}: {b_eff}" if b_eff else f"✦ {b_name}", b_col, "#10291D")
+                p.setToolTip(_tip(b_name, "REGION BLESSING • ACTIVE THIS REGION", str(b.get("description", ""))))
+                bl.addWidget(p)
+
+        if not tonics and not blessings:
+            none_lbl = QLabel("⚗ No Active Tonics or Region Blessings")
+            none_lbl.setStyleSheet("color: #64748B; font-size: 10.5px; font-weight: 600; border: none;")
+            bl.addWidget(none_lbl)
+
+        bl.addStretch(1)
+
+        if relics:
+            rlbl = QLabel(f"Relics ({len(relics)}):")
+            rlbl.setStyleSheet("color: #94A3B8; font-size: 10px; font-weight: 800; border: none;")
+            bl.addWidget(rlbl)
+            for r in relics:
+                rid = str(r.get("relic_id", ""))
+                r_col = "#C084FC" if int(r.get("temp_polish", 0)) > 0 else rarity_cols.get(str(r.get("rarity", "common")), "#CBD5E1")
+                ic = QLabel()
+                ic.setStyleSheet("border: none;")
+                ic.setPixmap(load_pixmap("relics", rid, 24, 24, border_radius=5, border_hex=r_col))
+                tier = int(r.get("tier", 0))
+                pol = int(r.get("temp_polish", 0))
+                sub_parts = [f"{str(r.get('rarity', 'common')).title()} Relic"]
+                if tier > 0:
+                    sub_parts.append(f"Forge Lv {tier}")
+                if pol > 0:
+                    sub_parts.append(f"+{pol} Temp Polish")
+                tags_txt = " • ".join(str(x) for x in r.get("tags", []))
+                body_txt = f"{tags_txt}\n{r.get('description', '')}" if tags_txt else str(r.get("description", ""))
+                ic.setToolTip(_tip(str(r.get("name", rid)), " • ".join(sub_parts), body_txt))
+                bl.addWidget(ic)
+
+        return bar
+
     def _log_opening_header(self) -> None:
         self._log_box.clear()
         self._last_logged_round = 0
@@ -1058,6 +1150,26 @@ class BattleArenaWidget(QWidget):
             f"<span style='color:#F6C85F; font-weight:700;'>⚔ Battle Start:</span> "
             f"<span style='color:#E2E8F0;'>{html.escape(foes_str)}</span>"
         )
+        tonics = list(self._replay.get("active_tonics_info") or [])
+        blessings = list(self._replay.get("active_blessings_info") or [])
+        if tonics:
+            t_str = ", ".join(
+                f"{t['name']} ({' / '.join(x for x in t.get('tags', []) if x != '1 Fight')})"
+                for t in tonics
+            )
+            self._append_log_html(
+                f"<span style='color:#56D4E0; font-weight:700;'>⚗ Active Tonics:</span> "
+                f"<span style='color:#CBD5E1;'>{html.escape(t_str)}</span>"
+            )
+        if blessings:
+            b_str = ", ".join(
+                f"{b['name']} ({' / '.join(x for x in b.get('tags', []) if x != 'Until Boss Falls')})"
+                for b in blessings
+            )
+            self._append_log_html(
+                f"<span style='color:#6BBF7A; font-weight:700;'>✦ Region Blessings:</span> "
+                f"<span style='color:#CBD5E1;'>{html.escape(b_str)}</span>"
+            )
 
     def _append_log_html(self, fragment: str) -> None:
         self._log_box.append(fragment)

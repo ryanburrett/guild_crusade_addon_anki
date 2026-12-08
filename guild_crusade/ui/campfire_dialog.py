@@ -869,7 +869,7 @@ class RelicSwapDialog(QDialog):
         self.setObjectName("GuildCrusadeCampfire")
         self.setWindowTitle(f"Relic Pack Full ({MAX_EXPEDITION_RELICS}/{MAX_EXPEDITION_RELICS}) — Swap or Dismantle")
         self.setModal(True)
-        self.resize(650, 520)
+        self.resize(690, 585)
         self.setStyleSheet(DIALOG_QSS)
 
         self._state = state
@@ -986,32 +986,47 @@ class RelicSwapDialog(QDialog):
             )
 
             sl = QVBoxLayout(slot)
-            sl.setContentsMargins(10, 9, 10, 8)
-            sl.setSpacing(4)
+            sl.setContentsMargins(10, 8, 10, 8)
+            sl.setSpacing(3)
+
+            if is_sel:
+                sel_tag = QLabel("REPLACE THIS SLOT")
+                sel_tag.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                sel_tag.setStyleSheet(
+                    "font-size: 9.5px; font-weight: 800; color: #FFE4E6; "
+                    "background: #7F1D1D; border-radius: 4px; padding: 1px 6px;"
+                )
+                sl.addWidget(sel_tag, alignment=Qt.AlignmentFlag.AlignCenter)
 
             ric = QLabel()
-            ric.setPixmap(load_pixmap("relics", rid, 46, 46, border_radius=8, border_hex="#E06C75" if is_sel else rcol))
+            ric.setPixmap(load_pixmap("relics", rid, 42, 42, border_radius=8, border_hex="#E06C75" if is_sel else rcol))
             sl.addWidget(ric, alignment=Qt.AlignmentFlag.AlignCenter)
 
             rnm = QLabel(rdef.name)
             rnm.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            rnm.setWordWrap(True)
             rnm.setStyleSheet(f"font-size: 11px; font-weight: 800; color: {'#FF8A93' if is_sel else rcol};")
             sl.addWidget(rnm)
 
-            if is_sel:
-                st_lbl = QLabel("REPLACE THIS SLOT")
-                st_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                st_lbl.setStyleSheet("font-size: 10px; font-weight: 800; color: #FF8A93;")
-                sl.addWidget(st_lbl)
-            else:
-                tags = format_relic_live_tags(rid, rtier, temp_polish=rpol)
-                short_stat = tags[0][0] if tags else rdef.rarity.title()
-                if rtier > 0:
-                    short_stat = f"{short_stat}  •  Forge Lv {rtier}"
-                st_lbl = QLabel(short_stat)
-                st_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                st_lbl.setStyleSheet("font-size: 10px; font-weight: 600; color: #CBD5E1;")
-                sl.addWidget(st_lbl)
+            meta_bits: list[str] = []
+            if rtier > 0:
+                meta_bits.append(f"Forge Lv {rtier}")
+            if rpol > 0:
+                meta_bits.append(f"+{rpol} Polish")
+            if meta_bits:
+                mlbl = QLabel("  •  ".join(meta_bits))
+                mlbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                mlbl.setStyleSheet("font-size: 9.5px; font-weight: 700; color: #6BBF7A;")
+                sl.addWidget(mlbl)
+
+            # Display ALL live effects right on the tile (1 for Common/Uncommon, 2 for Rare, 3 for Mythic)
+            tags = format_relic_live_tags(rid, rtier, temp_polish=rpol)
+            for t_txt, t_col in tags:
+                eff_lbl = QLabel(t_txt)
+                eff_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                eff_lbl.setStyleSheet(f"font-size: 10px; font-weight: 700; color: {t_col if not is_sel else '#F8FAFC'};")
+                sl.addWidget(eff_lbl)
+            sl.addStretch(1)
 
             grid.addWidget(slot, idx // 3, idx % 3)
         self._root.addLayout(grid)
@@ -1606,6 +1621,16 @@ class CampfireDialog(QDialog):
         self._map_scroll.setWidget(self._map_canvas)
         mf_lay.addWidget(self._map_scroll, 1)
 
+        # Compact Always-Visible Active Tonics, Region Blessings & Wheel Banishes Bar beneath Map
+        self._map_buffs_frame = QFrame()
+        self._map_buffs_frame.setStyleSheet(
+            "QFrame { background-color: #141A26; border: 1px solid #2A354D; border-radius: 7px; }"
+        )
+        self._map_buffs_layout = QVBoxLayout(self._map_buffs_frame)
+        self._map_buffs_layout.setContentsMargins(8, 5, 8, 5)
+        self._map_buffs_layout.setSpacing(4)
+        mf_lay.addWidget(self._map_buffs_frame)
+
         legend_row = QHBoxLayout()
         legend_row.setSpacing(10)
         for key, label in (
@@ -1979,12 +2004,82 @@ class CampfireDialog(QDialog):
         )
 
         self._status_lbl.setText(self._status_message)
+        self._render_map_buffs_bar()
         self._render_decision_panel()
         self._render_citadel_tab()
         self._render_atlas_tab()
         self._render_chronicle_tab()
         if self._debug_layout is not None:
             self._render_debug_tab()
+
+    def _render_map_buffs_bar(self) -> None:
+        """Render the always-visible compact War Tonics, Region Blessings & Banish Seals bar beneath the Map."""
+        _clear_layout(self._map_buffs_layout)
+        cont = self._state.continent
+        active_tonics = list(cont.active_tonics) if cont else []
+        active_blessings = list(cont.active_region_blessings) if cont else []
+        wheel_banishes = int(getattr(cont, "wheel_banishes", 0)) if cont else 0
+
+        # Row 1: Next-Battle War Tonics + Wheel Banish Seals
+        r1 = QHBoxLayout()
+        r1.setSpacing(5)
+        tlbl = QLabel(f"⚗ Tonics ({len(active_tonics)}/{MAX_ACTIVE_TONICS}):")
+        tlbl.setStyleSheet("font-size: 10px; font-weight: 800; color: #56D4E0; border: none;")
+        r1.addWidget(tlbl)
+        if active_tonics:
+            for tid in active_tonics:
+                tdef = WAR_TONICS.get(tid)
+                if tdef is None:
+                    continue
+                tcol = RARITY_COLORS.get(tdef.rarity, "#56D4E0")
+                t_eff = " • ".join(x for x in tdef.stat_tags if x != "1 Fight")
+                pill = _make_pill(f"{tdef.name}: {t_eff}" if t_eff else tdef.name, tcol, "#102833")
+                pill.setToolTip(_wrap_tooltip_html(f"{tdef.name} — NEXT BATTLE ONLY\n{tdef.description}", 265))
+                r1.addWidget(pill)
+        else:
+            tnone = QLabel("None")
+            tnone.setStyleSheet("font-size: 10px; color: #64748B; border: none;")
+            r1.addWidget(tnone)
+        r1.addStretch(1)
+
+        bpill = _make_pill(
+            f"🚫 Banishes: {wheel_banishes}/{MAX_WHEEL_BANISHES}",
+            "#E06C75" if wheel_banishes > 0 else "#94A3B8",
+            "#2B1722" if wheel_banishes > 0 else "#141821",
+        )
+        bpill.setToolTip(
+            _wrap_tooltip_html(
+                f"Wheel Banish Seals ({wheel_banishes}/{MAX_WHEEL_BANISHES}) — Cross out unwanted Relics "
+                "from the End-of-Continent Carry Wheel before spinning! Unused seals refund "
+                f"+{WHEEL_BANISH_REFUND_INSIGHT} Insight & +{WHEEL_BANISH_REFUND_SALVAGE} Salvage.",
+                265,
+            )
+        )
+        r1.addWidget(bpill)
+        self._map_buffs_layout.addLayout(r1)
+
+        # Row 2: This-Region Blessings
+        r2 = QHBoxLayout()
+        r2.setSpacing(5)
+        blbl = QLabel(f"✦ Blessings ({len(active_blessings)}/{MAX_ACTIVE_REGION_BLESSINGS}):")
+        blbl.setStyleSheet("font-size: 10px; font-weight: 800; color: #6BBF7A; border: none;")
+        r2.addWidget(blbl)
+        if active_blessings:
+            for bid in active_blessings:
+                bdef = REGION_BLESSINGS.get(bid)
+                if bdef is None:
+                    continue
+                bcol = RARITY_COLORS.get(bdef.rarity, "#6BBF7A")
+                b_eff = " • ".join(x for x in bdef.stat_tags if x != "Until Boss Falls")
+                pill = _make_pill(f"{bdef.name}: {b_eff}" if b_eff else bdef.name, bcol, "#10291D")
+                pill.setToolTip(_wrap_tooltip_html(f"{bdef.name} — THIS REGION ONLY\n{bdef.description}", 265))
+                r2.addWidget(pill)
+        else:
+            bnone = QLabel("None")
+            bnone.setStyleSheet("font-size: 10px; color: #64748B; border: none;")
+            r2.addWidget(bnone)
+        r2.addStretch(1)
+        self._map_buffs_layout.addLayout(r2)
 
     def _build_relic_card(
         self,
@@ -2396,62 +2491,6 @@ class CampfireDialog(QDialog):
                 for idx, (btxt, bcol) in enumerate(buff_chips):
                     bg_grid.addWidget(_make_pill(btxt, bcol), idx // 4, idx % 4)
                 self._decision_layout.addWidget(buff_box)
-
-            # Active War Tonics (Next Battle Only), Region Blessings (This Region Only) & Wheel Banish Seals Strip
-            active_tonics = list(cont.active_tonics) if cont else []
-            active_blessings = list(cont.active_region_blessings) if cont else []
-            wheel_banishes = int(getattr(cont, "wheel_banishes", 0)) if cont else 0
-            if active_tonics or active_blessings or wheel_banishes > 0:
-                tb_card = QFrame()
-                tb_card.setProperty("class", "gameCard")
-                tbl = QVBoxLayout(tb_card)
-                tbl.setContentsMargins(8, 5, 8, 5)
-                tbl.setSpacing(4)
-                if active_tonics:
-                    trow = QHBoxLayout()
-                    trow.setSpacing(5)
-                    tlbl = QLabel(f"⚗ NEXT BATTLE ({len(active_tonics)}/{MAX_ACTIVE_TONICS}):")
-                    tlbl.setStyleSheet("font-size: 10px; font-weight: 800; color: #56D4E0;")
-                    trow.addWidget(tlbl)
-                    for tid in active_tonics:
-                        tdef = WAR_TONICS.get(tid)
-                        if tdef is None:
-                            continue
-                        tcol = RARITY_COLORS.get(tdef.rarity, "#56D4E0")
-                        pill = _make_pill(f"{tdef.name} ({tdef.stat_tags[0]})", tcol, "#102833")
-                        pill.setToolTip(_wrap_tooltip_html(f"{tdef.name} — NEXT BATTLE ONLY\n{tdef.description}", 260))
-                        trow.addWidget(pill)
-                    trow.addStretch(1)
-                    tbl.addLayout(trow)
-                if active_blessings or wheel_banishes > 0:
-                    brow = QHBoxLayout()
-                    brow.setSpacing(5)
-                    if active_blessings:
-                        blbl = QLabel(f"✦ THIS REGION ({len(active_blessings)}/{MAX_ACTIVE_REGION_BLESSINGS}):")
-                        blbl.setStyleSheet("font-size: 10px; font-weight: 800; color: #6BBF7A;")
-                        brow.addWidget(blbl)
-                        for bid in active_blessings:
-                            bdef = REGION_BLESSINGS.get(bid)
-                            if bdef is None:
-                                continue
-                            bcol = RARITY_COLORS.get(bdef.rarity, "#6BBF7A")
-                            pill = _make_pill(f"{bdef.name} ({bdef.stat_tags[0]})", bcol, "#10291D")
-                            pill.setToolTip(_wrap_tooltip_html(f"{bdef.name} — THIS REGION ONLY\n{bdef.description}", 260))
-                            brow.addWidget(pill)
-                    if wheel_banishes > 0:
-                        bpill = _make_pill(f"🚫 Wheel Banishes: {wheel_banishes}/{MAX_WHEEL_BANISHES}", "#E06C75", "#2B1722")
-                        bpill.setToolTip(
-                            _wrap_tooltip_html(
-                                f"Wheel Banish Seals ({wheel_banishes}/{MAX_WHEEL_BANISHES}) — Cross out unwanted Relics "
-                                "on the End-of-Continent Carry Wheel before spinning! Unused seals refund "
-                                f"+{WHEEL_BANISH_REFUND_INSIGHT} Insight & +{WHEEL_BANISH_REFUND_SALVAGE} Salvage.",
-                                265,
-                            )
-                        )
-                        brow.addWidget(bpill)
-                    brow.addStretch(1)
-                    tbl.addLayout(brow)
-                self._decision_layout.addWidget(tb_card)
 
             if relics:
                 if self._selected_expedition_relic_id not in relics:
