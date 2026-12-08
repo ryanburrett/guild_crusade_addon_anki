@@ -900,6 +900,7 @@ class TestWorldAndPersistence(unittest.TestCase):
                 "DefeatStageBackdrop",
                 "BloodFillSummaryCard",
                 "RelicShatterTile",
+                "ContinentCeremonyBackdrop",
             }.issubset(fx_classes.keys())
         )
         # Regression checks: centered resize sync + crash-safe deferred callbacks after deleteLater()
@@ -976,11 +977,17 @@ class TestWorldAndPersistence(unittest.TestCase):
         self.assertIn("rarity_weights", camp_src)
         self.assertIn("winner_heirloom", camp_src)
 
-        # Verify painted scenic backdrops exist for Supply Convoy, Ancient Shrine, and Outpost Bazaar
+        # Verify painted scenic backdrops & dedicated Arcane Exchange icon exist
         scenes_dir = Path(__file__).resolve().parents[1] / "guild_crusade" / "assets" / "scenes"
         self.assertTrue((scenes_dir / "convoy_caravan.jpg").is_file())
         self.assertTrue((scenes_dir / "ancient_shrine.jpg").is_file())
         self.assertTrue((scenes_dir / "outpost_bazaar.jpg").is_file())
+        self.assertTrue((scenes_dir / "continent_monument.jpg").is_file())
+        self.assertTrue(
+            (Path(__file__).resolve().parents[1] / "guild_crusade" / "assets" / "districts" / "arcane_exchange.jpg").is_file()
+        )
+        self.assertIn("ContinentCeremonyBackdrop", camp_src)
+        self.assertIn("def _make_stat_chip", camp_src)
 
     def test_complete_painted_item_and_enemy_art_coverage(self) -> None:
         from guild_crusade.engine.content import (

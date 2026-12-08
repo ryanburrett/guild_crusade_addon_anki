@@ -2791,3 +2791,126 @@ class RelicShatterTile(QWidget):
         painter.setPen(QColor(236, 224, 232, int(245 * alpha_frac)))
         painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, self._payout_text)
 
+
+# ============================================================================
+# CONTINENT RECLAIMED CEREMONY BACKDROP
+# ============================================================================
+
+
+class ContinentCeremonyBackdrop(QWidget):
+    """Painted sunlit Triumphal Monument backdrop with slow golden sunrays & rising celebration motes."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._phase = 0.0
+        self._bg_cache_size: tuple[int, int] = (0, 0)
+        self._bg_pixmap: Optional[QPixmap] = None
+
+        rng = random.Random(0xC04714)
+        self._motes: list[dict[str, float]] = [
+            {
+                "x": rng.uniform(0.03, 0.97),
+                "y": rng.uniform(0.03, 0.97),
+                "vy": rng.uniform(-0.0026, -0.0009),
+                "sway": rng.uniform(0.004, 0.014),
+                "ph": rng.uniform(0.0, math.tau),
+                "sz": rng.uniform(1.8, 4.0),
+                "diamond": 1.0 if idx % 3 == 0 else 0.0,
+            }
+            for idx in range(44)
+        ]
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(33)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+
+    def _get_scene_pixmap(self, w: int, h: int) -> Optional[QPixmap]:
+        if w < 32 or h < 32:
+            return None
+        if self._bg_pixmap is None or self._bg_cache_size != (w, h):
+            pm = load_pixmap("scenes", "continent_monument", w, h)
+            self._bg_pixmap = pm if not pm.isNull() else None
+            self._bg_cache_size = (w, h)
+        return self._bg_pixmap
+
+    def stop(self) -> None:
+        if self._timer.isActive():
+            self._timer.stop()
+
+    def hideEvent(self, event: Any) -> None:
+        self.stop()
+        super().hideEvent(event)
+
+    def closeEvent(self, event: Any) -> None:
+        self.stop()
+        super().closeEvent(event)
+
+    def _tick(self) -> None:
+        self._phase = (self._phase + 0.022) % (math.tau * 200.0)
+        for m in self._motes:
+            m["y"] += m["vy"]
+            m["ph"] += 0.045
+            if m["y"] < -0.04:
+                m["y"] = 1.04
+        self.update()
+
+    def paintEvent(self, _event: Any) -> None:
+        w = float(self.width())
+        h = float(self.height())
+        if w < 20 or h < 20:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        sky = QLinearGradient(0.0, 0.0, 0.0, h)
+        sky.setColorAt(0.0, QColor("#141822"))
+        sky.setColorAt(1.0, QColor("#181512"))
+        painter.fillRect(QRectF(0.0, 0.0, w, h), sky)
+
+        scene_pm = self._get_scene_pixmap(int(w), int(h))
+        if scene_pm is not None:
+            painter.drawPixmap(0, 0, scene_pm)
+            veil = QLinearGradient(0.0, 0.0, 0.0, h)
+            veil.setColorAt(0.0, QColor(12, 16, 24, 118))
+            veil.setColorAt(0.45, QColor(14, 16, 24, 138))
+            veil.setColorAt(1.0, QColor(12, 14, 20, 178))
+            painter.fillRect(QRectF(0.0, 0.0, w, h), veil)
+
+        # Gentle golden-hour sunrays streaming from the painted sun & triumphal arch
+        pulse = 0.5 + 0.5 * math.sin(self._phase * 1.1)
+        rcx, rcy = w * 0.65, h * 0.26
+        ray_len = max(w, h) * 0.72
+        painter.setPen(Qt.PenStyle.NoPen)
+        for k in range(8):
+            ang = self._phase * 0.12 + k * (math.tau / 8.0)
+            span = 0.10
+            poly = QPainterPath()
+            poly.moveTo(rcx, rcy)
+            poly.lineTo(rcx + math.cos(ang - span) * ray_len, rcy + math.sin(ang - span) * ray_len)
+            poly.lineTo(rcx + math.cos(ang + span) * ray_len, rcy + math.sin(ang + span) * ray_len)
+            poly.closeSubpath()
+            rg = QRadialGradient(QPointF(rcx, rcy), ray_len)
+            rg.setColorAt(0.0, QColor(246, 200, 95, int(28 + 14 * pulse)))
+            rg.setColorAt(0.55, QColor(246, 185, 86, 8))
+            rg.setColorAt(1.0, QColor(246, 185, 86, 0))
+            painter.setBrush(rg)
+            painter.drawPath(poly)
+
+        # Warm golden celebration motes drifting upward across the monument vista
+        for m in self._motes:
+            mx = (m["x"] + math.sin(m["ph"]) * m["sway"]) * w
+            my = m["y"] * h
+            tw = 0.40 + 0.60 * math.sin(m["ph"] * 1.5)
+            ma = int(68 + 135 * tw)
+            painter.setBrush(QColor(246, 200, 95, ma // 3))
+            painter.drawEllipse(QPointF(mx, my), m["sz"] * 2.0, m["sz"] * 2.0)
+            painter.setBrush(QColor(255, 226, 148, ma))
+            if m["diamond"] > 0.5:
+                _draw_diamond(painter, mx, my, m["sz"] * 1.1)
+            else:
+                painter.drawEllipse(QPointF(mx, my), m["sz"] * 0.85, m["sz"] * 0.85)
+
+        painter.end()
+

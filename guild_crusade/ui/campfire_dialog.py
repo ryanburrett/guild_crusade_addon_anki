@@ -128,6 +128,7 @@ from .node_effects import (
     SHRINE_MOOD_COLORS,
     BattleRewardBackdrop,
     BloodFillSummaryCard,
+    ContinentCeremonyBackdrop,
     ConvoyCrateDropCover,
     ConvoyStageBackdrop,
     DefeatStageBackdrop,
@@ -140,14 +141,14 @@ from .node_effects import (
 
 DIALOG_QSS = """
 QDialog#GuildCrusadeCampfire {
-    background-color: #10141D;
+    background-color: #0E121B;
     color: #E2E8F0;
     font-family: "Segoe UI", sans-serif;
 }
 QToolTip {
-    background-color: #121826;
+    background-color: #111724;
     color: #E2E8F0;
-    border: 1px solid #33425E;
+    border: 1px solid #4A5B7A;
     border-radius: 7px;
     padding: 7px 9px;
     font-family: "Segoe UI", sans-serif;
@@ -156,87 +157,95 @@ QLabel {
     color: #E2E8F0;
 }
 QTabWidget::pane {
-    border: 1px solid #2A3346;
-    background-color: #151A26;
-    border-radius: 8px;
+    border: 1px solid #2A354D;
+    background-color: #131926;
+    border-radius: 9px;
 }
 QTabBar::tab {
-    background-color: #1A202E;
+    background-color: #161D2C;
     color: #94A3B8;
     padding: 8px 18px;
     border-top-left-radius: 7px;
     border-top-right-radius: 7px;
+    border: 1px solid transparent;
     margin-right: 4px;
     font-weight: 700;
 }
+QTabBar::tab:hover {
+    background-color: #1E273A;
+    color: #E2E8F0;
+}
 QTabBar::tab:selected {
-    background-color: #252E42;
-    color: #F6C85F;
-    border-bottom: 2px solid #F6C85F;
+    background-color: #1F283B;
+    color: #E7C87B;
+    border-top: 1px solid #4A5B7A;
+    border-left: 1px solid #4A5B7A;
+    border-right: 1px solid #4A5B7A;
+    border-bottom: 2px solid #D4A853;
 }
 QFrame.cardBox {
-    background-color: #1A2130;
-    border: 1px solid #2E384E;
-    border-radius: 9px;
+    background-color: #161D2B;
+    border: 1px solid #2C3850;
+    border-radius: 10px;
 }
 QFrame.gameCard {
-    background-color: #1E2638;
-    border: 1px solid #3A4661;
+    background-color: #192132;
+    border: 1px solid #33425E;
     border-radius: 9px;
 }
 QFrame.gameCardSelected {
-    background-color: #262C3D;
-    border: 2px solid #56D4E0;
+    background-color: #23201A;
+    border: 1.8px solid #D4A853;
     border-radius: 9px;
 }
 QFrame.gameCardGold {
-    background-color: #262015;
-    border: 2px solid #E5B94C;
+    background-color: #211D15;
+    border: 1.5px solid #B89342;
     border-radius: 9px;
 }
 QFrame.gameCardMythic {
-    background-color: #221732;
-    border: 2px solid #C084FC;
+    background-color: #211630;
+    border: 1.8px solid #C084FC;
     border-radius: 9px;
 }
 QFrame.gameCardUltraMythic {
-    background-color: #2A1414;
-    border: 2px solid #FF5A36;
+    background-color: #291414;
+    border: 1.8px solid #FF5A36;
     border-radius: 10px;
 }
 QFrame.gameCardDanger {
-    background-color: #28181D;
-    border: 1px solid #B54752;
+    background-color: #26161B;
+    border: 1.5px solid #B54752;
     border-radius: 9px;
 }
 QPushButton {
-    background-color: #232D42;
+    background-color: #1F283B;
     color: #E2E8F0;
-    border: 1px solid #3A4966;
+    border: 1px solid #3A4B6B;
     border-radius: 6px;
     padding: 6px 11px;
     font-weight: 700;
 }
 QPushButton:hover {
-    background-color: #2E3C57;
-    border-color: #64748B;
+    background-color: #2A3650;
+    border-color: #6B7FA3;
 }
 QPushButton:disabled {
-    background-color: #161B26;
+    background-color: #141924;
     color: #5C6B82;
-    border-color: #222A3A;
+    border-color: #222B3C;
 }
 QPushButton#shopBuyBtn {
-    background-color: #1E293D;
+    background-color: #1D273B;
     color: #F8FAFC;
-    border: 1px solid #44587A;
+    border: 1px solid #4A5B7A;
     border-radius: 7px;
     padding: 6px 12px;
     font-weight: 800;
 }
 QPushButton#shopBuyBtn:hover {
-    background-color: #283854;
-    border-color: #94A3B8;
+    background-color: #273652;
+    border-color: #D4A853;
 }
 QPushButton#shopBuyBtn:disabled {
     background-color: #141923;
@@ -244,29 +253,31 @@ QPushButton#shopBuyBtn:disabled {
     border-color: #222A3A;
 }
 QPushButton#primaryBtn {
-    background-color: #3D3018;
-    color: #FFE8A3;
-    border: 1px solid #E5B94C;
+    background-color: #362A14;
+    color: #F7E1A0;
+    border: 1.4px solid #D4A853;
+    border-radius: 7px;
 }
 QPushButton#primaryBtn:hover {
-    background-color: #52401E;
+    background-color: #4A391B;
+    border-color: #F6C85F;
 }
 QPushButton#subTabActive {
-    background-color: #3C3018;
-    color: #FFE8A3;
-    border: 1px solid #F6C85F;
+    background-color: #342915;
+    color: #F7E1A0;
+    border: 1.4px solid #D4A853;
     padding: 7px 14px;
 }
 QSpinBox {
-    background-color: #141925;
+    background-color: #121723;
     color: #F8FAFC;
-    border: 1px solid #3B4966;
+    border: 1px solid #3A4B6B;
     border-radius: 5px;
     padding: 2px 6px;
 }
 QProgressBar {
-    background-color: #10141D;
-    border: 1px solid #2E384E;
+    background-color: #0E131D;
+    border: 1px solid #2A354D;
     border-radius: 4px;
     text-align: center;
     color: #F8FAFC;
@@ -275,7 +286,7 @@ QProgressBar {
     height: 14px;
 }
 QProgressBar::chunk {
-    background-color: #E5B94C;
+    background-color: #D4A853;
     border-radius: 3px;
 }
 QProgressBar#hpBar::chunk {
@@ -332,6 +343,24 @@ def _make_pill(text: str, color_hex: str, bg_hex: str = "#141821") -> QLabel:
     lbl.setStyleSheet(
         f"color: {color_hex}; background: {bg_hex}; border: 1px solid {color_hex}; "
         f"border-radius: 5px; padding: 2px 6px; font-size: 10px; font-weight: 700;"
+    )
+    return lbl
+
+
+def _make_stat_chip(text: str, accent: str = "neutral") -> QLabel:
+    """Calm Forged-Slate / Warm-Brass chip for non-rarity stats, levels, and modifiers."""
+    if accent == "brass":
+        fg, bg, bdr = "#E7C87B", "#262014", "#8A6D35"
+    elif accent == "danger":
+        fg, bg, bdr = "#FCA5A5", "#2B161C", "#8C3A45"
+    elif accent == "emerald":
+        fg, bg, bdr = "#A7F3D0", "#11261C", "#2E6A4E"
+    else:
+        fg, bg, bdr = "#E2E8F0", "#111622", "#2F3C54"
+    lbl = QLabel(text)
+    lbl.setStyleSheet(
+        f"color: {fg}; background: {bg}; border: 1px solid {bdr}; "
+        "border-radius: 5px; padding: 2px 7px; font-size: 10px; font-weight: 700;"
     )
     return lbl
 
@@ -3328,7 +3357,7 @@ class CampfireDialog(QDialog):
         sub_nav.addWidget(self._sub_btn_wonders)
         sub_nav.addStretch(1)
         self._party_rating_lbl = QLabel("")
-        self._party_rating_lbl.setStyleSheet("color: #56D4E0; font-size: 12px; font-weight: 700;")
+        self._party_rating_lbl.setStyleSheet("color: #E7C87B; font-size: 12px; font-weight: 800;")
         sub_nav.addWidget(self._party_rating_lbl)
         cit_root.addLayout(sub_nav)
 
@@ -4884,17 +4913,17 @@ class CampfireDialog(QDialog):
             bm.addWidget(eyebrow)
             bm.addWidget(bt)
             b_fmt_type = getattr(cont.region, "boss_encounter_type", "solo")
-            b_fmt_label, b_fmt_col = {
-                "solo": ("Format: Solo Titan", "#F6C85F"),
-                "escorts": ("Format: Boss + 2 Escorts", "#FF8A4C"),
-                "twins": ("Format: Twin Bosses", "#C084FC"),
-            }.get(b_fmt_type, ("Format: Solo Titan", "#F6C85F"))
+            b_fmt_label = {
+                "solo": "Solo Titan",
+                "escorts": "Boss + 2 Escorts",
+                "twins": "Twin Bosses",
+            }.get(b_fmt_type, "Solo Titan")
             tag_row = QHBoxLayout()
             tag_row.setSpacing(5)
-            tag_row.addWidget(_make_pill(b_fmt_label, b_fmt_col))
-            tag_row.addWidget(_make_pill(f"Trait: {biome.boss_trait_name}", "#E06C75"))
+            tag_row.addWidget(_make_stat_chip(b_fmt_label, "brass"))
+            tag_row.addWidget(_make_stat_chip(f"Trait: {biome.boss_trait_name}", "danger"))
             if boss_wards_weakened:
-                tag_row.addWidget(_make_pill("✦ Wards Weakened", "#56D4E0", "#102833"))
+                tag_row.addWidget(_make_stat_chip("✦ Wards Weakened", "brass"))
             tag_row.addStretch(1)
             bm.addLayout(tag_row)
             bdesc = QLabel(biome.boss_trait_desc)
@@ -4969,7 +4998,7 @@ class CampfireDialog(QDialog):
             hcard = _ClickableCard(on_click=lambda c=cid: self._jump_to_citadel_hero(c))
             hcard.setStyleSheet(
                 "QFrame { background-color: #141A26; border: 1px solid #2A354D; border-radius: 8px; } "
-                "QFrame:hover { background-color: #1B2435; border-color: #56D4E0; }"
+                "QFrame:hover { background-color: #1B2435; border-color: #D4A853; }"
             )
             badge_bits: list[str] = [f"Rank {hstats['rank']} • {hstats['role']}"]
             if hstats["awakened"]:
@@ -5063,13 +5092,12 @@ class CampfireDialog(QDialog):
                 "Expedition Modifiers",
                 subtitle="COMBINED LIVE BONUSES",
                 description="Aggregated totals from your equipped Relics (under the Map), active Region Blessings, and next-battle War Tonics.",
-                accent_hex="#56D4E0",
+                accent_hex="#D4A853",
             )
         )
         mh_row.addWidget(mh)
         mh_row.addStretch(1)
-        rr_col = "#56D4E0" if st.free_shop_rerolls > 0 else "#64748B"
-        mh_row.addWidget(_make_pill(f"🎲 Free Rerolls: {st.free_shop_rerolls}", rr_col))
+        mh_row.addWidget(_make_stat_chip(f"🎲 Free Rerolls: {st.free_shop_rerolls}", "brass" if st.free_shop_rerolls > 0 else "neutral"))
         self._decision_layout.addLayout(mh_row)
 
         if buff_chips:
@@ -5078,8 +5106,8 @@ class CampfireDialog(QDialog):
             bg_grid = QGridLayout(buff_box)
             bg_grid.setContentsMargins(7, 5, 7, 5)
             bg_grid.setSpacing(4)
-            for idx, (btxt, bcol) in enumerate(buff_chips):
-                bg_grid.addWidget(_make_pill(btxt, bcol), idx // 4, idx % 4)
+            for idx, (btxt, _bcol) in enumerate(buff_chips):
+                bg_grid.addWidget(_make_stat_chip(btxt, "neutral"), idx // 4, idx % 4)
             self._decision_layout.addWidget(buff_box)
         else:
             empty_m = QLabel("No active modifiers yet — visit Outposts, Shrines & Bosses to power up this run.")
@@ -6908,7 +6936,8 @@ class CampfireDialog(QDialog):
         if self._selected_carry_relic_id not in carry_ids:
             self._selected_carry_relic_id = None
 
-        outer = QWidget()
+        outer = ContinentCeremonyBackdrop()
+        self._active_node_stage = outer
         outer_lay = QHBoxLayout(outer)
         outer_lay.setContentsMargins(20, 12, 20, 12)
         outer_lay.addStretch(1)
@@ -6920,35 +6949,38 @@ class CampfireDialog(QDialog):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
 
-        # 1. Monument Hero Banner
+        # 1. Translucent Gilded Monument Hero Banner over the sunlit painted Triumphal Arch
         hero = QFrame()
-        hero.setProperty("class", "gameCardGold")
+        hero.setStyleSheet(
+            "QFrame { background-color: rgba(24, 20, 14, 208); border: 1.6px solid #D4A853; border-radius: 11px; }"
+        )
         hl = QHBoxLayout(hero)
         hl.setContentsMargins(16, 11, 16, 11)
         hl.setSpacing(14)
 
         art = QLabel()
-        art.setPixmap(load_pixmap("emblems", "atlas_monument", 70, 70, border_radius=10, border_hex="#F6C85F"))
+        art.setStyleSheet("border: none; background: transparent;")
+        art.setPixmap(load_pixmap("emblems", "atlas_monument", 70, 70, border_radius=10, border_hex="#D4A853"))
         hl.addWidget(art)
 
         hcol = QVBoxLayout()
         hcol.setSpacing(3)
         eye = QLabel(f"★ CONTINENT {prev_num} RECLAIMED")
-        eye.setStyleSheet("font-size: 10.5px; font-weight: 800; color: #E5A54B; letter-spacing: 1.2px;")
+        eye.setStyleSheet("font-size: 10.5px; font-weight: 800; color: #D4A853; letter-spacing: 1.2px; border: none; background: transparent;")
         title = QLabel(prev_name)
-        title.setStyleSheet("font-size: 20px; font-weight: 800; color: #F6C85F;")
+        title.setStyleSheet("font-size: 20px; font-weight: 800; color: #F7E1A0; border: none; background: transparent;")
         mon = QLabel(f"Monument Erected: {mon_name}")
-        mon.setStyleSheet("font-size: 12px; font-weight: 700; color: #F8FAFC;")
+        mon.setStyleSheet("font-size: 12px; font-weight: 700; color: #E2E8F0; border: none; background: transparent;")
         hcol.addWidget(eye)
         hcol.addWidget(title)
         hcol.addWidget(mon)
 
         bon = QHBoxLayout()
         bon.setSpacing(6)
-        bon.addWidget(_make_pill("+4% All Yields", "#56D4E0"))
-        bon.addWidget(_make_pill("+2 Hero ATK", "#F6C85F"))
-        bon.addWidget(_make_pill("+8 Hero HP", "#6BBF7A"))
-        bon.addWidget(_make_pill("♥ Squad Healed 100%", "#6BBF7A"))
+        bon.addWidget(_make_stat_chip("+4% All Yields", "brass"))
+        bon.addWidget(_make_stat_chip("+2 Hero ATK", "neutral"))
+        bon.addWidget(_make_stat_chip("+8 Hero HP", "neutral"))
+        bon.addWidget(_make_stat_chip("♥ Squad Healed 100%", "emerald"))
         bon.addStretch(1)
         hcol.addLayout(bon)
         hl.addLayout(hcol, 1)
@@ -6963,19 +6995,24 @@ class CampfireDialog(QDialog):
         # 2. Compact Boss Loot & Heirloom Row (if present)
         boss_loot = offer.get("boss_loot")
         if isinstance(boss_loot, dict) and any(boss_loot.values()):
-            lrow = QHBoxLayout()
+            loot_bar = QFrame()
+            loot_bar.setStyleSheet(
+                "QFrame { background-color: rgba(16, 20, 30, 198); border: 1px solid #3A4966; border-radius: 8px; }"
+            )
+            lrow = QHBoxLayout(loot_bar)
+            lrow.setContentsMargins(12, 6, 12, 6)
             lrow.setSpacing(6)
             llbl = QLabel("Boss Spoils:")
-            llbl.setStyleSheet("font-size: 11px; font-weight: 800; color: #94A3B8;")
+            llbl.setStyleSheet("font-size: 11px; font-weight: 800; color: #94A3B8; border: none; background: transparent;")
             lrow.addWidget(llbl)
             if boss_loot.get("gold"):
-                lrow.addWidget(_make_pill(f"+{int(boss_loot['gold']):,} Gold", "#F6C85F"))
+                lrow.addWidget(_make_pill(f"🪙 +{int(boss_loot['gold']):,} Gold", "#F6C85F"))
             if boss_loot.get("grit"):
-                lrow.addWidget(_make_pill(f"+{int(boss_loot['grit']):,} Grit", "#FF8A4C"))
+                lrow.addWidget(_make_pill(f"🔥 +{int(boss_loot['grit']):,} Grit", "#E06C75"))
             if boss_loot.get("insight"):
-                lrow.addWidget(_make_pill(f"+{int(boss_loot['insight']):,} Insight", "#56D4E0"))
+                lrow.addWidget(_make_pill(f"✦ +{int(boss_loot['insight']):,} Insight", "#56D4E0"))
             if boss_loot.get("salvage"):
-                lrow.addWidget(_make_pill(f"+{int(boss_loot['salvage']):,} Salvage", "#C084FC"))
+                lrow.addWidget(_make_pill(f"◈ +{int(boss_loot['salvage']):,} Salvage", "#C084FC"))
             if offer.get("base_loot_rich_haul"):
                 cont_rl_pill = _make_pill("✦ Rich Loot", "#E7C87B", "#292214")
                 cont_rl_pill.setToolTip(
@@ -6987,7 +7024,7 @@ class CampfireDialog(QDialog):
                 )
                 lrow.addWidget(cont_rl_pill)
             lrow.addStretch(1)
-            lay.addLayout(lrow)
+            lay.addWidget(loot_bar)
 
         if offer.get("heirloom_found"):
             lay.addWidget(self._render_heirloom_banner(offer["heirloom_found"]))
@@ -6997,37 +7034,39 @@ class CampfireDialog(QDialog):
         if cont_bonus_bar is not None:
             lay.addWidget(cont_bonus_bar)
 
-        # 3. 4 Clean Visual KPI Tiles (Zero Paragraphs!)
+        # 3. 4 Clean Visual Glass KPI Tiles (Strict Slate/Warm-Brass Hierarchy)
         kpi_grid = QGridLayout()
         kpi_grid.setSpacing(10)
         prev_sc = float(offer.get("prev_scale", 1.0))
         next_sc = float(offer.get("next_scale", cont.difficulty_scale if cont else 1.15))
         scale_tag = str(offer.get("scale_tag", "Balanced"))
         kpis = [
-            ("CARDS REVIEWED", f"{int(offer.get('cards_reviewed', 0)):,}", "This Continent", "#E2E8F0"),
-            ("TURNS TAKEN", f"{int(offer.get('turns_taken', 0))}", "Expedition Steps", "#56D4E0"),
-            ("REGION RESETS", f"{int(offer.get('resets_in_continent', 0))}", "Defeats Recovered", "#FF8A4C"),
-            (f"CONTINENT {next_num} SCALE", f"{prev_sc:.2f}× → {next_sc:.2f}×", scale_tag, "#F6C85F"),
+            ("CARDS REVIEWED", f"{int(offer.get('cards_reviewed', 0)):,}", "This Continent", "#F8FAFC"),
+            ("TURNS TAKEN", f"{int(offer.get('turns_taken', 0))}", "Expedition Steps", "#E2E8F0"),
+            ("REGION RESETS", f"{int(offer.get('resets_in_continent', 0))}", "Defeats Recovered", "#FCA5A5" if int(offer.get("resets_in_continent", 0)) > 0 else "#A7F3D0"),
+            (f"CONTINENT {next_num} SCALE", f"{prev_sc:.2f}× → {next_sc:.2f}×", scale_tag, "#E7C87B"),
         ]
         for idx, (k_lbl, k_val, k_sub, k_col) in enumerate(kpis):
             tile = QFrame()
-            tile.setProperty("class", "gameCard")
+            tile.setStyleSheet(
+                "QFrame { background-color: rgba(16, 20, 30, 202); border: 1px solid #3A4966; border-radius: 9px; }"
+            )
             tl = QVBoxLayout(tile)
             tl.setContentsMargins(12, 8, 12, 8)
             tl.setSpacing(2)
             lbl = QLabel(k_lbl)
-            lbl.setStyleSheet("font-size: 9.5px; font-weight: 800; color: #94A3B8; letter-spacing: 0.6px;")
+            lbl.setStyleSheet("font-size: 9.5px; font-weight: 800; color: #94A3B8; letter-spacing: 0.6px; border: none; background: transparent;")
             val = QLabel(k_val)
-            val.setStyleSheet(f"font-size: 17px; font-weight: 800; color: {k_col};")
+            val.setStyleSheet(f"font-size: 17px; font-weight: 800; color: {k_col}; border: none; background: transparent;")
             sub = QLabel(k_sub)
-            sub.setStyleSheet("font-size: 10px; color: #64748B; font-weight: 600;")
+            sub.setStyleSheet("font-size: 10px; color: #64748B; font-weight: 600; border: none; background: transparent;")
             tl.addWidget(lbl)
             tl.addWidget(val)
             tl.addWidget(sub)
             kpi_grid.addWidget(tile, 0, idx)
         lay.addLayout(kpi_grid)
 
-        # 4. End-of-Continent Relic Carry Wheel + Banish Seals (Side-by-Side, Zero Scroll!)
+        # 4. End-of-Continent Relic Carry Wheel + Banish Seals (Translucent Glass Panel!)
         banish_seals = min(MAX_WHEEL_BANISHES, max(0, int(offer.get("banish_seals", 0))))
         banished_ids = [r for r in offer.get("banished_relics", []) if r in carry_ids]
         remaining_ids = [r for r in carry_ids if r not in banished_ids]
@@ -7043,7 +7082,9 @@ class CampfireDialog(QDialog):
         pw_lay.setSpacing(0)
 
         picker = QFrame()
-        picker.setProperty("class", "gameCard")
+        picker.setStyleSheet(
+            "QFrame { background-color: rgba(16, 20, 30, 210); border: 1.3px solid #4A5B7A; border-radius: 11px; }"
+        )
         play = QVBoxLayout(picker)
         play.setContentsMargins(14, 10, 14, 10)
         play.setSpacing(8)
@@ -7470,9 +7511,9 @@ class CampfireDialog(QDialog):
 
             srow = QHBoxLayout()
             srow.setSpacing(4)
-            srow.addWidget(_make_pill(f"ATK {stats['atk']}", "#F6C85F"))
-            srow.addWidget(_make_pill(f"DEF {stats['defense']}", "#56D4E0"))
-            srow.addWidget(_make_pill(f"CRIT {int(round(stats['crit'] * 100))}%", "#E06C75"))
+            srow.addWidget(_make_stat_chip(f"ATK {stats['atk']}"))
+            srow.addWidget(_make_stat_chip(f"DEF {stats['defense']}"))
+            srow.addWidget(_make_stat_chip(f"CRIT {int(round(stats['crit'] * 100))}%"))
             srow.addStretch(1)
             cl.addLayout(srow)
             active_row.addWidget(card)
@@ -7675,91 +7716,105 @@ class CampfireDialog(QDialog):
         st = self._state
         cit = st.citadel
 
-        hdr = QLabel("CITADEL DISTRICTS — Click any District to view exact Level-Up Gains")
-        hdr.setStyleSheet("font-size: 12px; font-weight: 800; color: #F6C85F; letter-spacing: 0.6px;")
+        hdr = QLabel("CITADEL DISTRICTS — Permanent Upgrades & Arcane Exchange")
+        hdr.setStyleSheet("font-size: 11.5px; font-weight: 800; color: #E7C87B; letter-spacing: 0.7px;")
         self._citadel_left_layout.addWidget(hdr)
 
-        res_colors = {
-            "gold": "#F6C85F",
-            "grit": "#E06C75",
-            "insight": "#56D4E0",
-            "salvage": "#C084FC",
+        res_meta = {
+            "gold": ("🪙 Gold", "#F6C85F"),
+            "grit": ("🔥 Grit", "#E06C75"),
+            "insight": ("✦ Insight", "#56D4E0"),
+            "salvage": ("◈ Salvage", "#C084FC"),
         }
 
         for did, ddef in CITADEL_DISTRICTS.items():
             lvl = cit.districts.get(did, 1)
             selected = did == self._selected_district_id
+            at_max = lvl >= ddef.max_level
 
             card = _ClickableCard(lambda k=did: self._select_district(k))
-            card.setProperty("class", "gameCardSelected" if selected else "gameCard")
+            card.setProperty("class", "gameCardSelected" if selected else ("gameCardGold" if at_max else "gameCard"))
+            card.setToolTip(
+                build_rich_tooltip_html(
+                    ddef.name,
+                    subtitle=f"LEVEL {lvl} / {ddef.max_level}",
+                    bullets=[(ddef.stat_tag, "")],
+                    description=ddef.subtitle,
+                    accent_hex="#D4A853",
+                )
+            )
             cl = QHBoxLayout(card)
-            cl.setContentsMargins(12, 10, 12, 10)
-            cl.setSpacing(12)
+            cl.setContentsMargins(11, 8, 11, 8)
+            cl.setSpacing(11)
 
             art = QLabel()
-            art.setPixmap(load_pixmap("districts", did, 68, 68, border_radius=8, border_hex="#F6C85F" if selected else "#475569"))
+            art.setStyleSheet("border: none; background: transparent;")
+            art.setPixmap(load_pixmap("districts", did, 58, 58, border_radius=8, border_hex="#D4A853" if (selected or at_max) else "#4A5B7A"))
             cl.addWidget(art)
 
             mc = QVBoxLayout()
-            mc.setSpacing(4)
+            mc.setSpacing(5)
 
             top_row = QHBoxLayout()
-            top_row.setSpacing(8)
+            top_row.setSpacing(6)
             t = QLabel(ddef.name)
-            t.setStyleSheet("font-weight: 800; font-size: 13px; color: #F8FAFC;")
+            t.setStyleSheet("font-weight: 800; font-size: 13px; color: #F8FAFC; border: none; background: transparent;")
             top_row.addWidget(t)
-            top_row.addWidget(_make_pill(f"Lv {lvl} / {ddef.max_level}", "#F6C85F" if lvl >= ddef.max_level else "#56D4E0"))
+            top_row.addWidget(_make_stat_chip(f"Lv {lvl}/{ddef.max_level}", "brass" if at_max else "neutral"))
             top_row.addStretch(1)
+            r_lbl, r_col = res_meta.get(ddef.primary_resource, (ddef.primary_resource.title(), "#CBD5E1"))
+            top_row.addWidget(_make_pill(r_lbl, r_col))
             mc.addLayout(top_row)
 
-            sub = QLabel(ddef.subtitle)
-            sub.setWordWrap(True)
-            sub.setStyleSheet("font-size: 11px; color: #94A3B8;")
-            mc.addWidget(sub)
-
-            pill_row = QHBoxLayout()
-            pill_row.setSpacing(6)
-            pill_row.addWidget(_make_pill(ddef.stat_tag, "#6BBF7A"))
-            p_col = res_colors.get(ddef.primary_resource, "#CBD5E1")
-            pill_row.addWidget(_make_pill(f"Primary: {ddef.primary_resource.title()}", p_col))
-            pill_row.addStretch(1)
-            mc.addLayout(pill_row)
+            bot_row = QHBoxLayout()
+            bot_row.setSpacing(8)
+            bot_row.addWidget(_make_stat_chip(ddef.stat_tag, "neutral"))
+            bar = QProgressBar()
+            bar.setFixedHeight(6)
+            bar.setTextVisible(False)
+            bar.setMaximum(max(1, ddef.max_level))
+            bar.setValue(min(ddef.max_level, lvl))
+            bot_row.addWidget(bar, 1)
+            mc.addLayout(bot_row)
 
             cl.addLayout(mc, 1)
             self._citadel_left_layout.addWidget(card)
 
-        # Citadel Arcane Exchange (2.2:1 surplus Gold / Insight sink)
+        # Citadel Arcane Exchange (2.2:1 surplus Gold / Insight sink — dedicated painted art!)
         ex_selected = self._selected_district_id == "arcane_exchange"
         ex_card = _ClickableCard(lambda: self._select_district("arcane_exchange"))
         ex_card.setProperty("class", "gameCardSelected" if ex_selected else "gameCard")
+        ex_card.setToolTip(
+            build_rich_tooltip_html(
+                "Arcane Exchange",
+                subtitle=f"{CITADEL_EXCHANGE_RATE:.1f} : 1 SURPLUS CONVERSION",
+                description="Convert surplus Gold or Insight into scarce Salvage, Grit, Gold, or Insight.",
+                accent_hex="#D4A853",
+            )
+        )
         el = QHBoxLayout(ex_card)
-        el.setContentsMargins(12, 10, 12, 10)
-        el.setSpacing(12)
+        el.setContentsMargins(11, 8, 11, 8)
+        el.setSpacing(11)
 
         ex_art = QLabel()
-        ex_art.setPixmap(load_pixmap("districts", "wayfarer_market", 68, 68, border_radius=8, border_hex="#F6C85F" if ex_selected else "#56D4E0"))
+        ex_art.setStyleSheet("border: none; background: transparent;")
+        ex_art.setPixmap(load_pixmap("districts", "arcane_exchange", 58, 58, border_radius=8, border_hex="#D4A853" if ex_selected else "#4A5B7A"))
         el.addWidget(ex_art)
 
         ex_mc = QVBoxLayout()
-        ex_mc.setSpacing(4)
+        ex_mc.setSpacing(5)
         ex_top = QHBoxLayout()
-        ex_top.setSpacing(8)
+        ex_top.setSpacing(6)
         ex_t = QLabel("✦ Arcane Exchange")
-        ex_t.setStyleSheet("font-weight: 800; font-size: 13px; color: #F6C85F;")
+        ex_t.setStyleSheet("font-weight: 800; font-size: 13px; color: #E7C87B; border: none; background: transparent;")
         ex_top.addWidget(ex_t)
-        ex_top.addWidget(_make_pill(f"{CITADEL_EXCHANGE_RATE:.1f} : 1 Rate", "#56D4E0"))
+        ex_top.addWidget(_make_stat_chip(f"{CITADEL_EXCHANGE_RATE:.1f} : 1 Rate", "brass"))
         ex_top.addStretch(1)
         ex_mc.addLayout(ex_top)
 
-        ex_sub = QLabel("Convert surplus Gold or Insight into scarce Salvage, Grit, Gold, or Insight.")
-        ex_sub.setWordWrap(True)
-        ex_sub.setStyleSheet("font-size: 11px; color: #94A3B8;")
-        ex_mc.addWidget(ex_sub)
-
         ex_pills = QHBoxLayout()
         ex_pills.setSpacing(6)
-        ex_pills.addWidget(_make_pill("Surplus Relief", "#6BBF7A"))
-        ex_pills.addWidget(_make_pill("220 → +100 / 1,100 → +500", "#CBD5E1"))
+        ex_pills.addWidget(_make_stat_chip("Surplus Gold / Insight → Any Resource", "neutral"))
         ex_pills.addStretch(1)
         ex_mc.addLayout(ex_pills)
 
@@ -7773,14 +7828,14 @@ class CampfireDialog(QDialog):
         if self._selected_district_id == "arcane_exchange":
             top = QHBoxLayout()
             art = QLabel()
-            art.setPixmap(load_pixmap("districts", "wayfarer_market", 84, 84, border_radius=10, border_hex="#56D4E0"))
+            art.setPixmap(load_pixmap("districts", "arcane_exchange", 84, 84, border_radius=10, border_hex="#D4A853"))
             top.addWidget(art)
             mc = QVBoxLayout()
             mc.setSpacing(3)
             t = QLabel("Citadel Arcane Exchange")
-            t.setStyleSheet("font-size: 16px; font-weight: 800; color: #F6C85F;")
+            t.setStyleSheet("font-size: 16px; font-weight: 800; color: #E7C87B;")
             sub = QLabel(f"Fixed Rate: {CITADEL_EXCHANGE_RATE:.1f} Surplus → 1.0 Target")
-            sub.setStyleSheet("font-size: 11px; color: #56D4E0; font-weight: 700;")
+            sub.setStyleSheet("font-size: 11px; color: #CBD5E1; font-weight: 700;")
             d = QLabel(
                 "Channel late-campaign Gold or Insight surpluses into scarce resources. "
                 "Outpost Caravan Trades always give better rates, while the Exchange prevents dead stockpiles."
@@ -7908,15 +7963,15 @@ class CampfireDialog(QDialog):
                 discovered.append(rid)
 
         hdr = QLabel(
-            f"RELIC TEMPERING FORGE ({len(discovered)} / {len(RELICS)} Discovered)  —  Permanently boost Relics with Salvage + Grit"
+            f"RELIC TEMPERING FORGE ({len(discovered)} / {len(RELICS)} Discovered)"
         )
-        hdr.setStyleSheet("font-size: 12px; font-weight: 800; color: #F6C85F; letter-spacing: 0.6px;")
+        hdr.setStyleSheet("font-size: 11.5px; font-weight: 800; color: #E7C87B; letter-spacing: 0.7px;")
         self._citadel_left_layout.addWidget(hdr)
 
         if not discovered:
-            empty = QLabel("Claim Expedition Relics from Outposts, Shrines, or Region Bosses to unlock permanent Relic Tempering here.")
+            empty = QLabel("Discover Expedition Relics from Outposts, Shrines, or Bosses to unlock permanent Tempering.")
             empty.setWordWrap(True)
-            empty.setStyleSheet("font-size: 12px; color: #94A3B8; padding: 10px 4px;")
+            empty.setStyleSheet("font-size: 11.5px; color: #94A3B8; padding: 10px 4px;")
             self._citadel_left_layout.addWidget(empty)
             self._citadel_left_layout.addStretch(1)
             return
@@ -7926,7 +7981,9 @@ class CampfireDialog(QDialog):
         if self._selected_forge_relic_id not in discovered:
             self._selected_forge_relic_id = discovered[0]
 
-        for rid in discovered:
+        grid = QGridLayout()
+        grid.setSpacing(8)
+        for idx, rid in enumerate(discovered):
             rdef = RELICS[rid]
             tier = int(cit.forged_relic_levels.get(rid, 0))
             rcol = RARITY_COLORS.get(rdef.rarity, "#CBD5E1")
@@ -7934,43 +7991,56 @@ class CampfireDialog(QDialog):
             is_eq = rid in equipped
 
             card = _ClickableCard(lambda k=rid: self._select_forge_relic(k))
-            card.setProperty("class", "gameCardSelected" if selected else ("gameCardGold" if is_eq else "gameCard"))
+            if selected:
+                card.setStyleSheet(
+                    f"QFrame {{ background-color: #23201A; border: 1.8px solid #D4A853; border-radius: 9px; }}"
+                )
+            elif rdef.rarity == "mythic":
+                card.setStyleSheet(
+                    "QFrame { background-color: #1F162E; border: 1.3px solid #C084FC; border-radius: 9px; }"
+                )
+            else:
+                card.setStyleSheet(
+                    f"QFrame {{ background-color: #171E2D; border: 1.2px solid {rcol}; border-radius: 9px; }}"
+                )
             card.setToolTip(_build_relic_tooltip_html(rid, tier, is_equipped=is_eq, compact_footer=True))
             cl = QHBoxLayout(card)
-            cl.setContentsMargins(10, 8, 10, 8)
-            cl.setSpacing(10)
+            cl.setContentsMargins(9, 7, 9, 7)
+            cl.setSpacing(9)
 
             ic = QLabel()
-            ic.setPixmap(load_pixmap("relics", rid, 54, 54, border_radius=8, border_hex=rcol))
+            ic.setStyleSheet("border: none; background: transparent;")
+            ic.setPixmap(load_pixmap("relics", rid, 48, 48, border_radius=8, border_hex=rcol))
             cl.addWidget(ic)
 
             mc = QVBoxLayout()
-            mc.setSpacing(3)
+            mc.setSpacing(4)
             top_r = QHBoxLayout()
-            top_r.setSpacing(6)
+            top_r.setSpacing(5)
             nm = QLabel(rdef.name)
-            nm.setStyleSheet(f"font-weight: 800; font-size: 13px; color: {rcol};")
+            nm.setStyleSheet(f"font-weight: 800; font-size: 12px; color: {rcol}; border: none; background: transparent;")
             top_r.addWidget(nm)
-            top_r.addWidget(_make_pill(f"Tier {tier}/{MAX_RELIC_FORGE_TIER}" + (f" (+{tier * 15}%)" if tier > 0 else ""), "#6BBF7A" if tier > 0 else "#94A3B8"))
-            if is_eq:
-                top_r.addWidget(_make_pill("EQUIPPED", "#F6C85F"))
             top_r.addStretch(1)
             mc.addLayout(top_r)
 
+            meta_row = QHBoxLayout()
+            meta_row.setSpacing(4)
+            meta_row.addWidget(_make_stat_chip(f"T{tier}/{MAX_RELIC_FORGE_TIER}", "brass" if tier > 0 else "neutral"))
+            if is_eq:
+                meta_row.addWidget(_make_stat_chip("EQUIPPED", "brass"))
+            meta_row.addStretch(1)
+            mc.addLayout(meta_row)
+
             stat_row = QHBoxLayout()
             stat_row.setSpacing(4)
-            for t_txt, t_col in format_relic_live_tags(rid, tier)[:3]:
-                stat_row.addWidget(_make_pill(t_txt, t_col))
+            for t_txt, _t_col in format_relic_live_tags(rid, tier)[:2]:
+                stat_row.addWidget(_make_stat_chip(t_txt, "neutral"))
             stat_row.addStretch(1)
             mc.addLayout(stat_row)
-
-            desc = QLabel(rdef.description)
-            desc.setWordWrap(True)
-            desc.setStyleSheet("font-size: 10.5px; color: #94A3B8;")
-            mc.addWidget(desc)
             cl.addLayout(mc, 1)
-            self._citadel_left_layout.addWidget(card)
 
+            grid.addWidget(card, idx // 2, idx % 2)
+        self._citadel_left_layout.addLayout(grid)
         self._citadel_left_layout.addStretch(1)
 
     def _render_relic_forge_inspector(self) -> None:
@@ -8153,7 +8223,7 @@ class CampfireDialog(QDialog):
         cit = st.citadel
 
         hdr = QLabel("GREAT WONDERS — Multi-Month Salvage Mega-Projects")
-        hdr.setStyleSheet("font-size: 12px; font-weight: 800; color: #F6C85F; letter-spacing: 0.6px;")
+        hdr.setStyleSheet("font-size: 11.5px; font-weight: 800; color: #E7C87B; letter-spacing: 0.7px;")
         self._citadel_left_layout.addWidget(hdr)
 
         for wdef in GREAT_WONDERS:
@@ -8164,21 +8234,23 @@ class CampfireDialog(QDialog):
             card = _ClickableCard(lambda wid=wdef.wonder_id: self._select_wonder(wid))
             card.setProperty("class", "gameCardSelected" if selected else ("gameCardGold" if done else "gameCard"))
             wl = QHBoxLayout(card)
-            wl.setContentsMargins(12, 10, 12, 10)
-            wl.setSpacing(12)
+            wl.setContentsMargins(11, 9, 11, 9)
+            wl.setSpacing(11)
 
             art = QLabel()
-            art.setPixmap(load_pixmap("wonders", wdef.wonder_id, 72, 72, border_radius=8, border_hex="#F6C85F" if done else "#C084FC"))
+            art.setStyleSheet("border: none; background: transparent;")
+            art.setPixmap(load_pixmap("wonders", wdef.wonder_id, 64, 64, border_radius=8, border_hex="#D4A853" if (done or selected) else "#4A5B7A"))
             wl.addWidget(art)
 
             col = QVBoxLayout()
-            col.setSpacing(4)
+            col.setSpacing(5)
             wt = QLabel(f"{'★ ' if done else ''}{wdef.name}")
-            wt.setStyleSheet(f"font-weight: 800; font-size: 13px; color: {'#F6C85F' if done else '#F8FAFC'};")
+            wt.setStyleSheet(f"font-weight: 800; font-size: 13px; color: {'#E7C87B' if done else '#F8FAFC'}; border: none; background: transparent;")
             col.addWidget(wt)
             prow = QHBoxLayout()
+            prow.setSpacing(5)
             for tag in wdef.stat_tags:
-                prow.addWidget(_make_pill(tag, "#6BBF7A"))
+                prow.addWidget(_make_stat_chip(tag, "brass" if done else "neutral"))
             prow.addStretch(1)
             col.addLayout(prow)
 
@@ -8201,41 +8273,43 @@ class CampfireDialog(QDialog):
             "gameCardSelected" if spire_selected else ("gameCardGold" if all_done else "gameCard"),
         )
         sl = QHBoxLayout(spire_card)
-        sl.setContentsMargins(12, 10, 12, 10)
-        sl.setSpacing(12)
+        sl.setContentsMargins(11, 9, 11, 9)
+        sl.setSpacing(11)
 
         s_art = QLabel()
+        s_art.setStyleSheet("border: none; background: transparent;")
         s_art.setPixmap(
             load_pixmap(
                 "wonders",
                 "bridge_of_continents",
-                72,
-                72,
+                64,
+                64,
                 border_radius=8,
-                border_hex="#F6C85F" if all_done else "#475569",
+                border_hex="#D4A853" if all_done else "#4A5B7A",
             )
         )
         sl.addWidget(s_art)
 
         scol = QVBoxLayout()
-        scol.setSpacing(4)
+        scol.setSpacing(5)
         stitle = QLabel(
             f"✦ Eternal Spire of Mastery — Tier {spire_tier}"
             if all_done
             else "🔒 Eternal Spire of Mastery (Endgame)"
         )
         stitle.setStyleSheet(
-            f"font-weight: 800; font-size: 13px; color: {'#F6C85F' if all_done else '#94A3B8'};"
+            f"font-weight: 800; font-size: 13px; color: {'#E7C87B' if all_done else '#94A3B8'}; border: none; background: transparent;"
         )
         scol.addWidget(stitle)
 
         srow = QHBoxLayout()
+        srow.setSpacing(5)
         if all_done:
-            srow.addWidget(_make_pill(f"+{3 * spire_tier} ATK", "#F6C85F"))
-            srow.addWidget(_make_pill(f"+{14 * spire_tier} HP", "#6BBF7A"))
-            srow.addWidget(_make_pill(f"+{3 * spire_tier}% All Yields", "#56D4E0"))
+            srow.addWidget(_make_stat_chip(f"+{3 * spire_tier} ATK", "brass"))
+            srow.addWidget(_make_stat_chip(f"+{14 * spire_tier} HP", "neutral"))
+            srow.addWidget(_make_stat_chip(f"+{3 * spire_tier}% All Yields", "neutral"))
         else:
-            srow.addWidget(_make_pill(f"Requires {len(cit.completed_wonders)}/{len(GREAT_WONDERS)} Great Wonders", "#94A3B8"))
+            srow.addWidget(_make_stat_chip(f"Requires {len(cit.completed_wonders)}/{len(GREAT_WONDERS)} Great Wonders", "neutral"))
         srow.addStretch(1)
         scol.addLayout(srow)
 
@@ -8397,93 +8471,119 @@ class CampfireDialog(QDialog):
         ll.setSpacing(14)
 
         ic = QLabel()
-        ic.setPixmap(load_pixmap("emblems", "atlas_monument", 66, 66, border_radius=8, border_hex="#F6C85F"))
+        ic.setStyleSheet("border: none; background: transparent;")
+        ic.setPixmap(load_pixmap("emblems", "atlas_monument", 64, 64, border_radius=9, border_hex="#D4A853"))
         ll.addWidget(ic)
 
         lc = QVBoxLayout()
-        lc.setSpacing(4)
+        lc.setSpacing(5)
         lt = QLabel(f"Ancient Foundation — Tier {cit.legacy_foundation_tier}: {cit.legacy_foundation_title}")
-        lt.setStyleSheet("font-size: 15px; font-weight: 800; color: #F6C85F;")
+        lt.setStyleSheet("font-size: 15px; font-weight: 800; color: #F7E1A0; border: none; background: transparent;")
         lc.addWidget(lt)
 
         heirlooms_n = len(cit.unlocked_weapons) + len(cit.awakened_skills)
         pills = QHBoxLayout()
-        pills.addWidget(_make_pill(f"{cit.legacy_reviews:,} Imported Reviews", "#F6C85F"))
-        pills.addWidget(_make_pill(f"{st.total_cards_reviewed:,} Campaign Reviews", "#56D4E0"))
-        pills.addWidget(_make_pill(f"{st.total_bosses_slain} Bosses Slain", "#6BBF7A"))
+        pills.setSpacing(6)
+        pills.addWidget(_make_stat_chip(f"{cit.legacy_reviews:,} Imported", "brass"))
+        pills.addWidget(_make_stat_chip(f"{st.total_cards_reviewed:,} Campaign Reviews", "neutral"))
+        pills.addWidget(_make_stat_chip(f"{st.total_bosses_slain} Bosses Slain", "neutral"))
         pills.addWidget(_make_pill(f"🔥 {heirlooms_n}/16 Ultra-Mythic Heirlooms", RARITY_COLORS["ultra_mythic"], "#2A1414"))
         pills.addStretch(1)
         lc.addLayout(pills)
         ll.addLayout(lc, 1)
 
         if self._on_open_setup_wizard is not None:
-            wiz_btn = QPushButton("⚙ Campaign Setup / Recalibrate Decks")
+            wiz_btn = QPushButton("⚙ Recalibrate Decks")
             wiz_btn.setObjectName("primaryBtn")
             wiz_btn.clicked.connect(self._launch_setup_wizard)
             ll.addWidget(wiz_btn)
         self._atlas_layout.addWidget(legacy_card)
 
+        # Compact World Calibration Strip
         fsrs_card = QFrame()
         fsrs_card.setProperty("class", "gameCard")
         fl = QVBoxLayout(fsrs_card)
-        fl.setContentsMargins(14, 10, 14, 10)
-        fl.setSpacing(4)
-        ft = QLabel(f"World Calibration: {dp.world_archetype_title}")
-        ft.setStyleSheet("font-size: 13px; font-weight: 800; color: #56D4E0;")
-        fl.addWidget(ft)
+        fl.setContentsMargins(13, 9, 13, 9)
+        fl.setSpacing(5)
+        frow = QHBoxLayout()
+        frow.setSpacing(6)
+        ft = QLabel(f"WORLD CALIBRATION  •  {dp.world_archetype_title.upper()}")
+        ft.setStyleSheet("font-size: 10.5px; font-weight: 800; color: #E7C87B; letter-spacing: 0.6px; border: none; background: transparent;")
+        frow.addWidget(ft)
+        if cont is not None:
+            frow.addWidget(_make_stat_chip(f"Scale {cont.difficulty_scale:.2f}×", "brass"))
+        if dp.has_fsrs_data:
+            frow.addWidget(_make_stat_chip(f"Mean D {dp.mean_fsrs_difficulty:.1f}", "neutral"))
+        frow.addStretch(1)
+        fl.addLayout(frow)
         eval_text = dp.world_archetype_summary
         if cont is not None and cont.difficulty_eval_note:
-            eval_text += f"\nBetween-Continent Eval: {cont.difficulty_eval_note}"
+            eval_text += f"  •  {cont.difficulty_eval_note}"
         fs = QLabel(eval_text)
         fs.setWordWrap(True)
-        fs.setStyleSheet("color: #CBD5E1; font-size: 12px;")
+        fs.setStyleSheet("color: #94A3B8; font-size: 11px; border: none; background: transparent;")
         fl.addWidget(fs)
         self._atlas_layout.addWidget(fsrs_card)
 
-        # Lifetime Combat Records Card
+        # Lifetime Combat Records — Clean 3×2 Forged-Slate KPI Tiles
         rec = st.combat_records or {}
-        rec_card = QFrame()
-        rec_card.setProperty("class", "gameCard")
-        rl = QVBoxLayout(rec_card)
-        rl.setContentsMargins(14, 10, 14, 10)
-        rl.setSpacing(6)
-        rt = QLabel("⚔ Lifetime Combat Records")
-        rt.setStyleSheet("font-size: 13px; font-weight: 800; color: #F6C85F;")
-        rl.addWidget(rt)
+        rec_hdr = QLabel("LIFETIME COMBAT RECORDS")
+        rec_hdr.setStyleSheet("font-size: 11.5px; font-weight: 800; color: #E7C87B; letter-spacing: 0.7px;")
+        self._atlas_layout.addWidget(rec_hdr)
 
         hero_battles = rec.get("hero_battles") or {}
         fav_str = "—"
+        fav_sub = "Most deployed"
         if hero_battles:
             fav_cid, fav_n = max(hero_battles.items(), key=lambda kv: int(kv[1]))
-            fav_name = GUILD_CLASSES[fav_cid].name if fav_cid in GUILD_CLASSES else fav_cid
-            fav_str = f"{fav_name} ({fav_n} fights)"
+            fav_str = GUILD_CLASSES[fav_cid].name if fav_cid in GUILD_CLASSES else fav_cid
+            fav_sub = f"{fav_n} fights"
         hi_crit = int(rec.get("highest_crit", 0))
         hi_hero = str(rec.get("highest_crit_hero", ""))
-        crit_str = f"{hi_crit} ({hi_hero})" if hi_crit > 0 else "—"
+        crit_val = f"{hi_crit:,}" if hi_crit > 0 else "—"
+        crit_sub = hi_hero if hi_crit > 0 else "Peak single strike"
 
-        rec_grid = QGridLayout()
-        rec_grid.setSpacing(6)
-        rec_pills = [
-            (f"Highest Crit: {crit_str}", "#F6C85F"),
-            (f"Favorite Hero: {fav_str}", "#56D4E0"),
-            (f"Swarms ×5 Cleared: {int(rec.get('swarms_cleared', 0))}", "#FF8A4C"),
-            (f"Packs ×3 / Duos ×2: {int(rec.get('packs_cleared', 0))} / {int(rec.get('duos_cleared', 0))}", "#CBD5E1"),
-            (f"Boss Wins (Solo / Escorts / Twins): {int(rec.get('boss_wins_solo', 0))} / {int(rec.get('boss_wins_escorts', 0))} / {int(rec.get('boss_wins_twins', 0))}", "#6BBF7A"),
-            (f"Boss Defeats: {int(rec.get('boss_losses', 0))}", "#E06C75"),
+        solo_w = int(rec.get("boss_wins_solo", 0))
+        esc_w = int(rec.get("boss_wins_escorts", 0))
+        tw_w = int(rec.get("boss_wins_twins", 0))
+        boss_losses = int(rec.get("boss_losses", 0))
+
+        kpi_specs = [
+            ("HIGHEST CRIT", crit_val, crit_sub, "#E7C87B"),
+            ("FAVORITE HERO", fav_str, fav_sub, "#F8FAFC"),
+            ("BOSS VICTORIES", f"{solo_w + esc_w + tw_w}", f"Solo {solo_w} · Escorts {esc_w} · Twins {tw_w}", "#F8FAFC"),
+            ("SWARMS CLEARED", f"{int(rec.get('swarms_cleared', 0))}", "5-Enemy encounters", "#E2E8F0"),
+            ("PACKS & DUOS", f"{int(rec.get('packs_cleared', 0))} / {int(rec.get('duos_cleared', 0))}", "3-Foe packs · 2-Foe duos", "#E2E8F0"),
+            ("DEFEATS RECOVERED", f"{boss_losses}", "Region resets survived", "#FCA5A5" if boss_losses > 0 else "#A7F3D0"),
         ]
-        for idx, (txt, col) in enumerate(rec_pills):
-            rec_grid.addWidget(_make_pill(txt, col), idx // 2, idx % 2)
-        rl.addLayout(rec_grid)
-        self._atlas_layout.addWidget(rec_card)
+        rec_grid = QGridLayout()
+        rec_grid.setSpacing(8)
+        for idx, (k_lbl, k_val, k_sub, k_col) in enumerate(kpi_specs):
+            tile = QFrame()
+            tile.setProperty("class", "gameCard")
+            tl = QVBoxLayout(tile)
+            tl.setContentsMargins(12, 8, 12, 8)
+            tl.setSpacing(2)
+            l1 = QLabel(k_lbl)
+            l1.setStyleSheet("font-size: 9px; font-weight: 800; color: #94A3B8; letter-spacing: 0.6px; border: none; background: transparent;")
+            l2 = QLabel(k_val)
+            l2.setStyleSheet(f"font-size: 16px; font-weight: 800; color: {k_col}; border: none; background: transparent;")
+            l3 = QLabel(k_sub)
+            l3.setStyleSheet("font-size: 10px; font-weight: 600; color: #64748B; border: none; background: transparent;")
+            tl.addWidget(l1)
+            tl.addWidget(l2)
+            tl.addWidget(l3)
+            rec_grid.addWidget(tile, idx // 3, idx % 3)
+        self._atlas_layout.addLayout(rec_grid)
 
-        mh = QLabel(f"Reclaimed Continent Monuments ({len(st.monuments)})")
-        mh.setStyleSheet("font-size: 14px; font-weight: 800; color: #F6C85F;")
+        mh = QLabel(f"RECLAIMED CONTINENT MONUMENTS ({len(st.monuments)})")
+        mh.setStyleSheet("font-size: 11.5px; font-weight: 800; color: #E7C87B; letter-spacing: 0.7px; margin-top: 2px;")
         self._atlas_layout.addWidget(mh)
 
         if not st.monuments:
-            empty = QLabel("Vanquish all 5 Region Bosses on your Continent to erect your first Monument and launch Continent II!")
+            empty = QLabel("Vanquish all 5 Region Bosses on your Continent to erect your first Monument.")
             empty.setWordWrap(True)
-            empty.setStyleSheet("color: #94A3B8; font-size: 12px;")
+            empty.setStyleSheet("color: #94A3B8; font-size: 11.5px;")
             self._atlas_layout.addWidget(empty)
         else:
             for mon in reversed(st.monuments):
@@ -8491,14 +8591,17 @@ class CampfireDialog(QDialog):
                 mc.setProperty("class", "gameCardGold")
                 ml = QHBoxLayout(mc)
                 ml.setContentsMargins(12, 8, 12, 8)
+                ml.setSpacing(11)
                 mi = QLabel()
-                mi.setPixmap(load_pixmap("emblems", "atlas_monument", 44, 44, border_radius=6))
+                mi.setStyleSheet("border: none; background: transparent;")
+                mi.setPixmap(load_pixmap("emblems", "atlas_monument", 42, 42, border_radius=7, border_hex="#D4A853"))
                 ml.addWidget(mi)
                 mcol = QVBoxLayout()
-                mt = QLabel(f"{mon.monument_name}  (Continent {mon.continent_number}: {mon.continent_name})")
-                mt.setStyleSheet("font-weight: 800; color: #F6C85F;")
-                md = QLabel(f"{_format_ts(mon.completed_ts)} • {mon.cards_reviewed:,} cards • {mon.passive_summary}")
-                md.setStyleSheet("color: #CBD5E1; font-size: 11px;")
+                mcol.setSpacing(2)
+                mt = QLabel(f"{mon.monument_name}  —  Continent {mon.continent_number}: {mon.continent_name}")
+                mt.setStyleSheet("font-weight: 800; font-size: 12.5px; color: #F7E1A0; border: none; background: transparent;")
+                md = QLabel(f"{_format_ts(mon.completed_ts)}  •  {mon.cards_reviewed:,} cards  •  {mon.passive_summary}")
+                md.setStyleSheet("color: #CBD5E1; font-size: 10.5px; border: none; background: transparent;")
                 mcol.addWidget(mt)
                 mcol.addWidget(md)
                 ml.addLayout(mcol, 1)
@@ -8514,8 +8617,8 @@ class CampfireDialog(QDialog):
 
         top = QHBoxLayout()
         rate = (st.total_comets_triggered / st.total_cards_reviewed) * 100.0 if st.total_cards_reviewed > 0 else 0.0
-        ch_hdr = QLabel(f"≤ 1% Comet Bestiary  ({st.total_comets_triggered} sighted • {rate:.2f}% rate)")
-        ch_hdr.setStyleSheet("font-size: 14px; font-weight: 800; color: #F6C85F;")
+        ch_hdr = QLabel(f"≤ 1% COMET BESTIARY  ({st.total_comets_triggered} Sighted  •  {rate:.2f}%)")
+        ch_hdr.setStyleSheet("font-size: 12px; font-weight: 800; color: #E7C87B; letter-spacing: 0.7px;")
         top.addWidget(ch_hdr, 1)
 
         backup_btn = QPushButton("Export Save Backup (JSON)")
@@ -8525,9 +8628,9 @@ class CampfireDialog(QDialog):
 
         entries = self._storage.list_chronicle_entries(limit=80)
         if not entries:
-            empty = QLabel("No Comet Encounters logged yet. Only the rarest ≤1% of cards trigger a painted crest.")
+            empty = QLabel("No Comet Encounters logged yet. Only the rarest ≤1% of reviews trigger a painted crest.")
             empty.setWordWrap(True)
-            empty.setStyleSheet("color: #94A3B8; font-size: 12px;")
+            empty.setStyleSheet("color: #94A3B8; font-size: 11.5px;")
             self._chronicle_layout.addWidget(empty)
         else:
             for e in entries:
@@ -8536,31 +8639,69 @@ class CampfireDialog(QDialog):
                 el = QHBoxLayout(card)
                 el.setContentsMargins(10, 7, 10, 7)
                 el.setSpacing(10)
-                accent = {"dread_nemesis": "#E06C75", "timeworn_titan": "#E5A54B", "ancient_relic": "#F6C85F"}.get(e["archetype"], "#CBD5E1")
+                accent = {"dread_nemesis": "#E06C75", "timeworn_titan": "#D4A853", "ancient_relic": "#F6C85F"}.get(e["archetype"], "#CBD5E1")
                 crest = QLabel()
-                crest.setPixmap(load_pixmap("emblems", f"comet_{e['archetype']}", 42, 42, border_radius=7, border_hex=accent))
+                crest.setStyleSheet("border: none; background: transparent;")
+                crest.setPixmap(load_pixmap("emblems", f"comet_{e['archetype']}", 40, 40, border_radius=7, border_hex=accent))
                 el.addWidget(crest)
                 ec = QVBoxLayout()
-                t = QLabel(f"{e['title']}  •  Card #{e['card_id']}  •  Seen {e['encounter_count']}×")
-                t.setStyleSheet(f"font-weight: 800; color: {accent};")
-                details = QLabel(
-                    f"{e['deck_name'] or 'Unknown'}  •  Peak D {e['peak_difficulty']:.1f}  •  "
-                    f"Overdue {e['peak_overdue_days']}d  •  Interval {e['peak_ivl_days']}d"
-                )
-                details.setStyleSheet("color: #CBD5E1; font-size: 11px;")
+                ec.setSpacing(3)
+                t = QLabel(f"{e['title']}  •  Seen {e['encounter_count']}×")
+                t.setStyleSheet(f"font-weight: 800; font-size: 12px; color: {accent}; border: none; background: transparent;")
                 ec.addWidget(t)
-                ec.addWidget(details)
+                crow = QHBoxLayout()
+                crow.setSpacing(5)
+                crow.addWidget(_make_stat_chip(str(e["deck_name"] or "Deck"), "neutral"))
+                crow.addWidget(_make_stat_chip(f"D {e['peak_difficulty']:.1f}", "neutral"))
+                if int(e.get("peak_overdue_days", 0)) > 0:
+                    crow.addWidget(_make_stat_chip(f"Overdue {e['peak_overdue_days']}d", "brass"))
+                crow.addWidget(_make_stat_chip(f"Ivl {e['peak_ivl_days']}d", "neutral"))
+                crow.addStretch(1)
+                ec.addLayout(crow)
                 el.addLayout(ec, 1)
                 self._chronicle_layout.addWidget(card)
 
-        hist_hdr = QLabel("Recent Expedition Log")
-        hist_hdr.setStyleSheet("font-size: 13px; font-weight: 800; color: #56D4E0; margin-top: 8px;")
+        hist_hdr = QLabel("RECENT EXPEDITION TIMELINE")
+        hist_hdr.setStyleSheet("font-size: 11.5px; font-weight: 800; color: #E7C87B; letter-spacing: 0.7px; margin-top: 6px;")
         self._chronicle_layout.addWidget(hist_hdr)
-        for h in self._storage.list_turn_history(limit=25):
-            hl = QLabel(f"[{_format_ts(h['resolved_ts'])}] C{h['continent_num']} · {h['region_name']} — {h['summary']}")
-            hl.setWordWrap(True)
-            hl.setStyleSheet("color: #CBD5E1; font-size: 11px;")
-            self._chronicle_layout.addWidget(hl)
+
+        kind_emblems = {
+            "skirmish": "node_skirmish",
+            "boss_victory": "node_boss",
+            "continent_complete": "atlas_monument",
+            "shrine": "node_shrine",
+            "convoy": "node_convoy",
+            "outpost": "node_outpost",
+            "region_defeat": "defeat_banner",
+        }
+        history = self._storage.list_turn_history(limit=25)
+        if not history:
+            no_h = QLabel("No expedition turns recorded yet.")
+            no_h.setStyleSheet("color: #64748B; font-size: 11px;")
+            self._chronicle_layout.addWidget(no_h)
+        else:
+            for h in history:
+                row_f = QFrame()
+                row_f.setStyleSheet(
+                    "QFrame { background-color: #161D2B; border: 1px solid #283349; border-radius: 7px; }"
+                )
+                rl = QHBoxLayout(row_f)
+                rl.setContentsMargins(9, 5, 10, 5)
+                rl.setSpacing(8)
+                emb_key = kind_emblems.get(str(h.get("node_kind", "")), "node_start")
+                eic = QLabel()
+                eic.setStyleSheet("border: none; background: transparent;")
+                eic.setPixmap(load_pixmap("emblems", emb_key, 22, 22, border_radius=5))
+                rl.addWidget(eic)
+                rl.addWidget(_make_stat_chip(f"C{h['continent_num']}", "brass"))
+                sum_lbl = QLabel(str(h.get("summary", "")))
+                sum_lbl.setWordWrap(True)
+                sum_lbl.setStyleSheet("color: #E2E8F0; font-size: 11px; font-weight: 600; border: none; background: transparent;")
+                rl.addWidget(sum_lbl, 1)
+                ts_lbl = QLabel(_format_ts(h["resolved_ts"]))
+                ts_lbl.setStyleSheet("color: #64748B; font-size: 9.5px; font-weight: 600; border: none; background: transparent;")
+                rl.addWidget(ts_lbl)
+                self._chronicle_layout.addWidget(row_f)
 
         self._chronicle_layout.addStretch(1)
 

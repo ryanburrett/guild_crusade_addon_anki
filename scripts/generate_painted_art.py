@@ -577,7 +577,29 @@ JOBS: list[tuple[str, str, str, list[tuple[str, float, float, float, float, int,
             ("items/war_chest.jpg", 0.045, 0.045, 0.430, 0.430, 192, 192),
             ("items/field_bandage.jpg", 0.520, 0.045, 0.430, 0.430, 192, 192),
             ("items/blood_oath_chalice.jpg", 0.045, 0.520, 0.430, 0.430, 192, 192),
-            ("items/siege_provisions.jpg", 0.520, 0.520, 0.430, 0.430, 192, 192),
+            ("items/siege_provisions.jpg", 0.520, 0.520, 0.430, 0.520 if False else 0.430, 192, 192),
+        ],
+    ),
+    (
+        "scene_continent_monument",
+        "16:9",
+        "Dark painted painterly fantasy RPG triumph landscape in the style of Darkest Dungeon meets Guild Wars 2 and Slay the Spire. "
+        "Rich oil brushwork, atmospheric lighting, cohesive deep obsidian-slate shadows and warm antique-gold sunset highlights. "
+        "STRICTLY NO TEXT, NO LETTERS, NO SYMBOLS, NO BORDERS, NO UI.\n"
+        "Wide 16:9 scenic illustration of a colossal sunlit antique-marble and gilded-bronze Triumphal Monument Arch standing high atop a coastal ridge overlooking a vast reclaimed fantasy continent, misty golden valleys, distant lighthouse coast, and warm dawn sky breaking through twilight clouds. "
+        "The grand arch sits slightly above center with dramatic shafts of warm golden light streaming through it, while the lower half is calm, shadowed dark carved-stone courtyard paving so UI panels float cleanly above it.",
+        [
+            ("scenes/continent_monument.jpg", 0.0, 0.0, 1.0, 1.0, 1280, 720),
+        ],
+    ),
+    (
+        "district_arcane_exchange",
+        "1:1",
+        STYLE_ICON
+        + "\nGenerate ONE single centered dark painted fantasy RPG architectural/artifact icon filling the frame on a solid dark obsidian-slate (#141821) background (STRICTLY NO TEXT, NO LETTERS, NO FRAMES, NO WHITE BORDERS):\n"
+        "Ornate gilded brass Arcane Exchange balance scales resting inside a vaulted dark-stone treasury alcove, weighing gleaming gold crowns and luminous cyan insight crystals against glowing violet salvage shards and crimson ember ingots, lit by warm golden lantern light.",
+        [
+            ("districts/arcane_exchange.jpg", 0.015, 0.015, 0.465, 0.465, 192, 192),
         ],
     ),
 ]
