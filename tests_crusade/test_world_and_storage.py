@@ -305,18 +305,13 @@ class TestWorldAndPersistence(unittest.TestCase):
                 elif kind == "region_defeat":
                     resolve_node_choice(state, "continue", cfg, cal)
                 elif kind == "continent_complete":
-                    resolve_node_choice(state, "continue", cfg, cal)
-                elif kind == "boss_victory":
-                    if offer.get("is_continent_boss"):
-                        carry_pool = offer.get("carry_relics", [])
-                        if carry_pool:
-                            resolve_node_choice(state, f"carry:{carry_pool[0]}", cfg, cal)
-                        else:
-                            resolve_node_choice(state, "continue", cfg, cal)
+                    carry_pool = offer.get("carry_relics", [])
+                    if carry_pool:
+                        resolve_node_choice(state, f"carry:{carry_pool[0]}", cfg, cal)
                     else:
-                        resolve_node_choice(state, f"draft:{offer['draft_relics'][0]}", cfg, cal)
-                    if state.active_node_offer and state.active_node_offer.get("kind") == "continent_complete":
                         resolve_node_choice(state, "continue", cfg, cal)
+                elif kind == "boss_victory":
+                    resolve_node_choice(state, f"draft:{offer['draft_relics'][0]}", cfg, cal)
 
         self.assertGreaterEqual(len(state.monuments), 1)
         self.assertGreaterEqual(state.total_bosses_slain, 5)

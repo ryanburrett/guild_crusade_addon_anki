@@ -659,6 +659,8 @@ class CampfireDialog(QDialog):
         self._battle_revealed_id: Optional[str] = None  # Tracks which active_node_offer finished animation
         self._active_arena: Optional[BattleArenaWidget] = None
         self._selected_expedition_relic_id: Optional[str] = None
+        self._selected_carry_relic_id: Optional[str] = None
+        self._carry_offer_token: Optional[str] = None
 
         # Citadel navigation & dynamic selection state
         self._citadel_subview: str = "party"  # "party" | "districts" | "relics" | "wonders"
@@ -1281,6 +1283,17 @@ class CampfireDialog(QDialog):
                 self._battle_stage_layout.addWidget(arena, 1)
                 return
 
+            if kind == "continent_complete":
+                self._decision_spotlight.overlay.set_active(False)
+                self._header.setVisible(False)
+                self._tabs.setVisible(False)
+                self._battle_stage_container.setVisible(True)
+                if self._carry_offer_token != offer_token:
+                    self._carry_offer_token = offer_token
+                    self._selected_carry_relic_id = None
+                self._render_continent_ceremony_fullscreen(offer)
+                return
+
         # Normal Header + Tabs view visible
         self._battle_stage_container.setVisible(False)
         self._header.setVisible(True)
@@ -1597,39 +1610,14 @@ class CampfireDialog(QDialog):
             self._decision_layout.addLayout(act_row)
 
         elif kind in ("skirmish", "boss_victory"):
-            if kind == "boss_victory" and offer.get("is_continent_boss"):
-                carry_ids = [r for r in offer.get("carry_relics", []) if r in RELICS]
-                next_c = int(offer.get("next_continent_number", (cont.number + 1) if cont else 2))
-                if carry_ids:
-                    c_hdr = QLabel(
-                        f"CHOOSE 1 CARRIED RELIC TO BRING INTO CONTINENT {next_c} "
-                        f"(All other Continent Relics retire; Forge Temper Tiers stay 100% permanent):"
+            for rid in offer.get("draft_relics", []):
+                self._decision_layout.addWidget(
+                    self._build_relic_card(
+                        rid, "Claim Relic", enabled=True,
+                        on_click=lambda r=rid: self._on_node_action(f"draft:{r}"),
+                        primary=True,
                     )
-                    c_hdr.setWordWrap(True)
-                    c_hdr.setStyleSheet("font-size: 11px; font-weight: 800; color: #F6C85F; margin-top: 2px;")
-                    self._decision_layout.addWidget(c_hdr)
-                    for rid in carry_ids:
-                        self._decision_layout.addWidget(
-                            self._build_relic_card(
-                                rid, f"Carry → C{next_c}", enabled=True,
-                                on_click=lambda r=rid: self._on_node_action(f"carry:{r}"),
-                                primary=True,
-                            )
-                        )
-                else:
-                    adv_btn = QPushButton(f"⛵ Reclaim Continent && Advance to Continent {next_c} →")
-                    adv_btn.setObjectName("primaryBtn")
-                    adv_btn.clicked.connect(lambda _c=False: self._on_node_action("continue"))
-                    self._decision_layout.addWidget(adv_btn)
-            else:
-                for rid in offer.get("draft_relics", []):
-                    self._decision_layout.addWidget(
-                        self._build_relic_card(
-                            rid, "Claim Relic", enabled=True,
-                            on_click=lambda r=rid: self._on_node_action(f"draft:{r}"),
-                            primary=True,
-                        )
-                    )
+                )
             if kind == "skirmish":
                 spoils = offer.get("spoils_choices", [])
                 if spoils:
@@ -1852,177 +1840,237 @@ class CampfireDialog(QDialog):
             stay_btn.clicked.connect(lambda _c=False: self._on_node_action("continue", goto_citadel=False))
             self._decision_layout.addWidget(stay_btn)
 
-        elif kind == "continent_complete":
-            next_num = int(offer.get("next_continent_number", (cont.number if cont else 2)))
-            next_name = str(offer.get("next_continent_name", cont.name if cont else f"Continent {next_num}"))
-            prev_num = int(offer.get("prev_continent_number", max(1, next_num - 1)))
-            mon_name = str(offer.get("monument_name", "Continent Monument"))
-            mon_passive = str(offer.get("monument_passive", "Permanent +4% All Yields, +2 ATK & +8 HP."))
-            retired_ids = [r for r in offer.get("retired_relics", []) if r in RELICS]
-
-            top_pills = QHBoxLayout()
-            top_pills.addWidget(_make_pill(f"★ {mon_name}", "#F6C85F"))
-            top_pills.addWidget(_make_pill("+4% All Yields", "#56D4E0"))
-            top_pills.addWidget(_make_pill("+2 ATK / +8 HP", "#6BBF7A"))
-            top_pills.addWidget(_make_pill("♥ Squad Healed 100%", "#6BBF7A"))
-            top_pills.addStretch(1)
-            self._decision_layout.addLayout(top_pills)
-
-            # End-of-Continent Chronicle & Transition Report Card
-            chron = QFrame()
-            chron.setProperty("class", "gameCard")
-            clay = QVBoxLayout(chron)
-            clay.setContentsMargins(10, 9, 10, 9)
-            clay.setSpacing(6)
-
-            ch_hdr = QLabel(f"CONTINENT {prev_num} CHRONICLE — MONUMENT, RELIC RESET & NEXT VOYAGE")
-            ch_hdr.setStyleSheet("font-size: 11px; font-weight: 800; color: #F6C85F; letter-spacing: 0.4px;")
-            clay.addWidget(ch_hdr)
-
-            # 1. Continent Summary Stats
-            stats_row = QHBoxLayout()
-            stats_row.setSpacing(5)
-            stats_row.addWidget(_make_pill(f"Cards: {int(offer.get('cards_reviewed', 0)):,}", "#E2E8F0"))
-            stats_row.addWidget(_make_pill(f"Overdue: {int(offer.get('overdue_cleared', 0)):,}", "#C084FC"))
-            stats_row.addWidget(_make_pill(f"Turns: {int(offer.get('turns_taken', 0))}", "#56D4E0"))
-            stats_row.addWidget(_make_pill(f"Resets: {int(offer.get('resets_in_continent', 0))}", "#FF8A4C"))
-            stats_row.addStretch(1)
-            clay.addLayout(stats_row)
-
-            mon_lbl = QLabel(f"🏛 Monument Erected: {mon_name} — {mon_passive}")
-            mon_lbl.setWordWrap(True)
-            mon_lbl.setStyleSheet("font-size: 11px; font-weight: 700; color: #FDE68A;")
-            clay.addWidget(mon_lbl)
-
-            # 2. Carried Forward Relic + Retired Continent Relics Section
-            carried_id = offer.get("carried_relic")
-            if carried_id and carried_id in RELICS:
-                cdef = RELICS[carried_id]
-                ccol = RARITY_COLORS.get(cdef.rarity, "#F6C85F")
-                ctier = int(st.citadel.forged_relic_levels.get(carried_id, 0))
-                carry_hdr = QLabel(f"★ CARRIED FORWARD INTO CONTINENT {next_num} (Starting Relic):")
-                carry_hdr.setStyleSheet("font-size: 11px; font-weight: 800; color: #6BBF7A; margin-top: 2px;")
-                clay.addWidget(carry_hdr)
-
-                ccard = QFrame()
-                ccard.setStyleSheet(f"background: #14221C; border: 1.5px solid {ccol}; border-radius: 7px;")
-                ccard.setToolTip(_build_relic_tooltip_html(carried_id, ctier, is_equipped=True, compact_footer=True))
-                chl = QHBoxLayout(ccard)
-                chl.setContentsMargins(7, 5, 8, 5)
-                chl.setSpacing(8)
-                cic = QLabel()
-                cic.setPixmap(load_pixmap("relics", carried_id, 32, 32, border_radius=5))
-                chl.addWidget(cic)
-                cmid = QVBoxLayout()
-                cmid.setSpacing(2)
-                ct_sfx = f" (Tier {ctier}, +{ctier * 15}%)" if ctier > 0 else ""
-                cnm = QLabel(f"{cdef.name}{ct_sfx}")
-                cnm.setStyleSheet(f"font-size: 11.5px; font-weight: 800; color: {ccol};")
-                cmid.addWidget(cnm)
-                ctags = QHBoxLayout()
-                ctags.setSpacing(4)
-                for t_txt, t_col in format_relic_live_tags(carried_id, ctier)[:3]:
-                    ctags.addWidget(_make_pill(t_txt, t_col))
-                ctags.addStretch(1)
-                cmid.addLayout(ctags)
-                chl.addLayout(cmid, 1)
-                clay.addWidget(ccard)
-
-            ret_hdr = QLabel(
-                f"🎒 OTHER EXPEDITION RELICS RESET FOR CONTINENT {next_num} ({len(retired_ids)} Retired from Pack):"
-                if carried_id
-                else f"🎒 EXPEDITION RELICS RESET FOR CONTINENT {next_num} ({len(retired_ids)} Retired from Pack):"
-            )
-            ret_hdr.setWordWrap(True)
-            ret_hdr.setStyleSheet("font-size: 11px; font-weight: 800; color: #FF8A4C; margin-top: 2px;")
-            clay.addWidget(ret_hdr)
-
-            if retired_ids:
-                rgrid = QGridLayout()
-                rgrid.setSpacing(5)
-                for idx, rid in enumerate(retired_ids):
-                    rdef = RELICS[rid]
-                    rcol = RARITY_COLORS.get(rdef.rarity, "#CBD5E1")
-                    rtier = int(st.citadel.forged_relic_levels.get(rid, 0))
-                    chip = QFrame()
-                    chip.setStyleSheet("background: #231B14; border: 1px solid #8A6D2F; border-radius: 6px;")
-                    chip.setToolTip(_build_relic_tooltip_html(rid, rtier, is_equipped=False, compact_footer=True))
-                    chl = QHBoxLayout(chip)
-                    chl.setContentsMargins(5, 3, 6, 3)
-                    chl.setSpacing(5)
-                    cic = QLabel()
-                    cic.setPixmap(load_pixmap("relics", rid, 22, 22, border_radius=4))
-                    chl.addWidget(cic)
-                    t_sfx = f" (T{rtier} Forge Kept)" if rtier > 0 else " (Blueprint Kept)"
-                    clbl = QLabel(f"{rdef.name}{t_sfx}")
-                    clbl.setStyleSheet(f"font-size: 10.5px; font-weight: 700; color: {rcol};")
-                    chl.addWidget(clbl)
-                    rgrid.addWidget(chip, idx // 2, idx % 2)
-                clay.addLayout(rgrid)
-            else:
-                r_none = QLabel(
-                    "No other carried Expedition Relics were retired on this Continent."
-                    if carried_id
-                    else "No carried Expedition Relics were retired on this Continent."
-                )
-                r_none.setStyleSheet("font-size: 11px; color: #94A3B8;")
-                clay.addWidget(r_none)
-
-            ret_note = QLabel(
-                (
-                    f"Your chosen Relic carries into Continent {next_num} as your starting Relic; all other Expedition Relics "
-                    f"reset between Continents. All Discovered Blueprints & Relic Forge Temper Tiers (T0–T5) stay 100% permanent."
-                )
-                if carried_id
-                else (
-                    f"Carried Expedition Relics reset automatically between Continents so Continent {next_num} begins "
-                    f"with a fresh pack (0 Relics). All Discovered Blueprints & Relic Forge Temper Tiers (T0–T5) "
-                    f"stay 100% permanent — whenever you draft or buy them again, they equip at their full Temper Tier."
-                )
-            )
-            ret_note.setWordWrap(True)
-            ret_note.setStyleSheet("font-size: 10.5px; color: #CBD5E1;")
-            clay.addWidget(ret_note)
-
-            # 3. Guided Escalation Preview for Next Continent
-            prev_sc = float(offer.get("prev_scale", 1.0))
-            next_sc = float(offer.get("next_scale", cont.difficulty_scale if cont else 1.15))
-            eval_note = str(offer.get("eval_note", ""))
-            esc_lbl = QLabel(
-                f"🧭 NEXT FRONTIER — Continent {next_num}: {next_name}\n"
-                f"Difficulty Scale: {prev_sc:.2f}× → {next_sc:.2f}×  •  {eval_note}"
-            )
-            esc_lbl.setWordWrap(True)
-            esc_lbl.setStyleSheet(
-                "font-size: 10.5px; color: #BAE6FD; background: #12212E; "
-                "border: 1px solid #2A5B7A; border-radius: 6px; padding: 6px 8px; margin-top: 2px;"
-            )
-            clay.addWidget(esc_lbl)
-
-            # 4. Permanently Preserved Checklist
-            keep_lbl = QLabel(
-                "✓ PERMANENTLY CARRIED FORWARD:\n"
-                "  • All Relic Forge Temper Tiers (T0–T5) & Discovered Relic Blueprints.\n"
-                "  • All Hero Ranks, Citadel Districts, Great Wonders, Eternal Spire, Mythic Heirlooms & Monuments."
-            )
-            keep_lbl.setWordWrap(True)
-            keep_lbl.setStyleSheet(
-                "font-size: 10.5px; color: #A7F3D0; background: #10241D; "
-                "border: 1px solid #2A5C48; border-radius: 6px; padding: 6px 8px;"
-            )
-            clay.addWidget(keep_lbl)
-            self._decision_layout.addWidget(chron)
-
-            cit_btn = QPushButton("🏰 Open Citadel && Upgrade Before Sailing →")
-            cit_btn.setObjectName("primaryBtn")
-            cit_btn.clicked.connect(lambda _c=False: self._on_node_action("continue", goto_citadel=True))
-            self._decision_layout.addWidget(cit_btn)
-
-            sail_btn = QPushButton(f"⛵ Set Sail for Continent {next_num}: {next_name} →")
-            sail_btn.clicked.connect(lambda _c=False: self._on_node_action("continue", goto_citadel=False))
-            self._decision_layout.addWidget(sail_btn)
-
         self._decision_layout.addStretch(1)
+
+    def _select_carry_relic(self, relic_id: str) -> None:
+        self._selected_carry_relic_id = relic_id
+        self._render_decision_panel()
+
+    def _render_continent_ceremony_fullscreen(self, offer: dict[str, Any]) -> None:
+        """Full-dialog, zero-clutter Continent Reclaimed Ceremony with interactive Carry-Forward Relic picker."""
+        st = self._state
+        cont = st.continent
+        prev_num = int(offer.get("prev_continent_number", max(1, (cont.number - 1) if cont else 1)))
+        prev_name = str(offer.get("prev_continent_name", f"Continent {prev_num}"))
+        next_num = int(offer.get("next_continent_number", cont.number if cont else prev_num + 1))
+        next_name = str(offer.get("next_continent_name", cont.name if cont else f"Continent {next_num}"))
+        mon_name = str(offer.get("monument_name", "Continent Monument"))
+        carry_ids = [r for r in offer.get("carry_relics", []) if r in RELICS]
+        if self._selected_carry_relic_id not in carry_ids:
+            self._selected_carry_relic_id = None
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        outer = QWidget()
+        outer_lay = QHBoxLayout(outer)
+        outer_lay.setContentsMargins(24, 18, 24, 18)
+        outer_lay.addStretch(1)
+
+        center = QWidget()
+        center.setMaximumWidth(780)
+        center.setMinimumWidth(620)
+        lay = QVBoxLayout(center)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(12)
+
+        # 1. Monument Hero Banner
+        hero = QFrame()
+        hero.setProperty("class", "gameCardGold")
+        hl = QHBoxLayout(hero)
+        hl.setContentsMargins(18, 14, 18, 14)
+        hl.setSpacing(16)
+
+        art = QLabel()
+        art.setPixmap(load_pixmap("emblems", "atlas_monument", 84, 84, border_radius=12, border_hex="#F6C85F"))
+        hl.addWidget(art)
+
+        hcol = QVBoxLayout()
+        hcol.setSpacing(4)
+        eye = QLabel(f"★ CONTINENT {prev_num} RECLAIMED")
+        eye.setStyleSheet("font-size: 11px; font-weight: 800; color: #E5A54B; letter-spacing: 1.2px;")
+        title = QLabel(prev_name)
+        title.setStyleSheet("font-size: 22px; font-weight: 800; color: #F6C85F;")
+        mon = QLabel(f"Monument Erected: {mon_name}")
+        mon.setStyleSheet("font-size: 12.5px; font-weight: 700; color: #F8FAFC;")
+        hcol.addWidget(eye)
+        hcol.addWidget(title)
+        hcol.addWidget(mon)
+
+        bon = QHBoxLayout()
+        bon.setSpacing(6)
+        bon.addWidget(_make_pill("+4% All Yields", "#56D4E0"))
+        bon.addWidget(_make_pill("+2 Hero ATK", "#F6C85F"))
+        bon.addWidget(_make_pill("+8 Hero HP", "#6BBF7A"))
+        bon.addWidget(_make_pill("♥ Squad Healed 100%", "#6BBF7A"))
+        bon.addStretch(1)
+        hcol.addLayout(bon)
+        hl.addLayout(hcol, 1)
+
+        if offer.get("battle_replay") is not None:
+            rep_btn = QPushButton("↻ Replay Boss")
+            rep_btn.clicked.connect(lambda _c=False: self._rewatch_battle())
+            hl.addWidget(rep_btn, alignment=Qt.AlignmentFlag.AlignTop)
+
+        lay.addWidget(hero)
+
+        # 2. Compact Boss Loot & Heirloom Row (if present)
+        boss_loot = offer.get("boss_loot")
+        if isinstance(boss_loot, dict) and any(boss_loot.values()):
+            lrow = QHBoxLayout()
+            lrow.setSpacing(6)
+            llbl = QLabel("Boss Spoils:")
+            llbl.setStyleSheet("font-size: 11px; font-weight: 800; color: #94A3B8;")
+            lrow.addWidget(llbl)
+            if boss_loot.get("gold"):
+                lrow.addWidget(_make_pill(f"+{int(boss_loot['gold']):,} Gold", "#F6C85F"))
+            if boss_loot.get("grit"):
+                lrow.addWidget(_make_pill(f"+{int(boss_loot['grit']):,} Grit", "#FF8A4C"))
+            if boss_loot.get("insight"):
+                lrow.addWidget(_make_pill(f"+{int(boss_loot['insight']):,} Insight", "#56D4E0"))
+            if boss_loot.get("salvage"):
+                lrow.addWidget(_make_pill(f"+{int(boss_loot['salvage']):,} Salvage", "#C084FC"))
+            lrow.addStretch(1)
+            lay.addLayout(lrow)
+
+        if offer.get("heirloom_found"):
+            lay.addWidget(self._render_heirloom_banner(offer["heirloom_found"]))
+
+        # 3. 4 Clean Visual KPI Tiles (Zero Paragraphs!)
+        kpi_grid = QGridLayout()
+        kpi_grid.setSpacing(10)
+        prev_sc = float(offer.get("prev_scale", 1.0))
+        next_sc = float(offer.get("next_scale", cont.difficulty_scale if cont else 1.15))
+        scale_tag = str(offer.get("scale_tag", "Balanced"))
+        kpis = [
+            ("CARDS REVIEWED", f"{int(offer.get('cards_reviewed', 0)):,}", "This Continent", "#E2E8F0"),
+            ("TURNS TAKEN", f"{int(offer.get('turns_taken', 0))}", "Expedition Steps", "#56D4E0"),
+            ("REGION RESETS", f"{int(offer.get('resets_in_continent', 0))}", "Defeats Recovered", "#FF8A4C"),
+            (f"CONTINENT {next_num} SCALE", f"{prev_sc:.2f}× → {next_sc:.2f}×", scale_tag, "#F6C85F"),
+        ]
+        for idx, (k_lbl, k_val, k_sub, k_col) in enumerate(kpis):
+            tile = QFrame()
+            tile.setProperty("class", "gameCard")
+            tl = QVBoxLayout(tile)
+            tl.setContentsMargins(12, 10, 12, 10)
+            tl.setSpacing(2)
+            lbl = QLabel(k_lbl)
+            lbl.setStyleSheet("font-size: 9.5px; font-weight: 800; color: #94A3B8; letter-spacing: 0.6px;")
+            val = QLabel(k_val)
+            val.setStyleSheet(f"font-size: 18px; font-weight: 800; color: {k_col};")
+            sub = QLabel(k_sub)
+            sub.setStyleSheet("font-size: 10px; color: #64748B; font-weight: 600;")
+            tl.addWidget(lbl)
+            tl.addWidget(val)
+            tl.addWidget(sub)
+            kpi_grid.addWidget(tile, 0, idx)
+        lay.addLayout(kpi_grid)
+
+        # 4. Interactive Carry-Forward Relic Icon Picker
+        picker = QFrame()
+        picker.setProperty("class", "gameCard")
+        play = QVBoxLayout(picker)
+        play.setContentsMargins(14, 12, 14, 12)
+        play.setSpacing(10)
+
+        phdr = QHBoxLayout()
+        pt = QLabel(f"CARRY 1 RELIC INTO CONTINENT {next_num}")
+        pt.setStyleSheet("font-size: 12px; font-weight: 800; color: #F6C85F; letter-spacing: 0.5px;")
+        pnote = QLabel("Unselected Relics reset • Forge Tiers kept")
+        pnote.setStyleSheet("font-size: 10.5px; font-weight: 600; color: #94A3B8;")
+        phdr.addWidget(pt)
+        phdr.addStretch(1)
+        phdr.addWidget(pnote)
+        play.addLayout(phdr)
+
+        if carry_ids:
+            rgrid = QGridLayout()
+            rgrid.setSpacing(8)
+            cols = min(5, max(3, len(carry_ids)))
+            for idx, rid in enumerate(carry_ids):
+                rdef = RELICS[rid]
+                rcol = RARITY_COLORS.get(rdef.rarity, "#CBD5E1")
+                rtier = int(st.citadel.forged_relic_levels.get(rid, 0))
+                is_sel = rid == self._selected_carry_relic_id
+
+                slot = _ClickableCard(lambda r=rid: self._select_carry_relic(r))
+                slot.setStyleSheet(
+                    f"background: {'#242B18' if is_sel else '#141923'}; "
+                    f"border: {'2px solid #F6C85F' if is_sel else f'1px solid {rcol}'}; "
+                    "border-radius: 9px;"
+                )
+                slot.setToolTip(_build_relic_tooltip_html(rid, rtier, is_equipped=True, compact_footer=True))
+                sl = QVBoxLayout(slot)
+                sl.setContentsMargins(8, 8, 8, 7)
+                sl.setSpacing(4)
+                ic = QLabel()
+                ic.setPixmap(load_pixmap("relics", rid, 54, 54, border_radius=8, border_hex="#F6C85F" if is_sel else rcol))
+                sl.addWidget(ic, alignment=Qt.AlignmentFlag.AlignCenter)
+
+                nm = QLabel(rdef.name)
+                nm.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                nm.setWordWrap(True)
+                nm.setStyleSheet(f"font-size: 10.5px; font-weight: 800; color: {'#F6C85F' if is_sel else rcol};")
+                sl.addWidget(nm)
+
+                badge_txt = "★ CARRY" if is_sel else (f"T{rtier} (+{rtier * 15}%)" if rtier > 0 else rdef.rarity.title())
+                badge_col = "#F6C85F" if is_sel else ("#6BBF7A" if rtier > 0 else "#94A3B8")
+                sl.addWidget(_make_pill(badge_txt, badge_col), alignment=Qt.AlignmentFlag.AlignCenter)
+                rgrid.addWidget(slot, idx // cols, idx % cols)
+            play.addLayout(rgrid)
+
+            # Live 1-line selection preview bar
+            if self._selected_carry_relic_id is not None:
+                sdef = RELICS[self._selected_carry_relic_id]
+                stier = int(st.citadel.forged_relic_levels.get(self._selected_carry_relic_id, 0))
+                sbar = QHBoxLayout()
+                sbar.setSpacing(6)
+                slbl = QLabel(f"★ Carrying: {sdef.name}")
+                slbl.setStyleSheet("font-size: 11.5px; font-weight: 800; color: #6BBF7A;")
+                sbar.addWidget(slbl)
+                for t_txt, t_col in format_relic_live_tags(self._selected_carry_relic_id, stier)[:3]:
+                    sbar.addWidget(_make_pill(t_txt, t_col))
+                sbar.addStretch(1)
+                play.addLayout(sbar)
+            else:
+                hint = QLabel(f"Click 1 Relic above to carry into Continent {next_num} (required to depart).")
+                hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                hint.setStyleSheet("font-size: 11px; font-weight: 700; color: #FDE68A;")
+                play.addWidget(hint)
+        else:
+            empty_p = QLabel(f"No Relics carried — starting Continent {next_num} with a fresh pack.")
+            empty_p.setStyleSheet("font-size: 11px; color: #94A3B8;")
+            play.addWidget(empty_p)
+
+        lay.addWidget(picker)
+
+        # 5. Bottom Action Row
+        ready = (not carry_ids) or (self._selected_carry_relic_id is not None)
+        action_id = f"carry:{self._selected_carry_relic_id}" if self._selected_carry_relic_id else "continue"
+
+        cta_row = QHBoxLayout()
+        cta_row.setSpacing(10)
+
+        cit_btn = QPushButton("🏰 Visit Citadel First")
+        cit_btn.setMinimumHeight(38)
+        cit_btn.setEnabled(ready)
+        cit_btn.clicked.connect(lambda _c=False, a=action_id: self._on_node_action(a, goto_citadel=True))
+        cta_row.addWidget(cit_btn, 1)
+
+        sail_btn = QPushButton(f"⛵ Set Sail for Continent {next_num}: {next_name} →")
+        sail_btn.setObjectName("primaryBtn")
+        sail_btn.setMinimumHeight(38)
+        sail_btn.setEnabled(ready)
+        sail_btn.clicked.connect(lambda _c=False, a=action_id: self._on_node_action(a, goto_citadel=False))
+        cta_row.addWidget(sail_btn, 2)
+
+        lay.addLayout(cta_row)
+        lay.addStretch(1)
+
+        outer_lay.addWidget(center)
+        outer_lay.addStretch(1)
+        scroll.setWidget(outer)
+        self._battle_stage_layout.addWidget(scroll, 1)
 
     def _rewatch_battle(self) -> None:
         self._battle_revealed_id = None

@@ -736,17 +736,21 @@ class TestCombatAndProgression(unittest.TestCase):
         self.assertEqual(state.active_node_offer["kind"], "continent_complete")
         self.assertEqual(state.active_node_offer["prev_continent_number"], 1)
         self.assertEqual(state.active_node_offer["next_continent_number"], 2)
-        self.assertEqual(state.active_node_offer["retired_relics"], ["aether_furnace", "whetstone_charm"])
+        self.assertEqual(state.active_node_offer["carry_relics"], ["aether_furnace", "whetstone_charm"])
         self.assertEqual(state.active_node_offer["cards_reviewed"], 1250)
         # Permanent Forge Temper Tier & Blueprints remain untouched!
         self.assertEqual(state.citadel.forged_relic_levels["aether_furnace"], 3)
         self.assertIn("aether_furnace", state.citadel.discovered_relics)
 
-        # Acknowledging clears the End-of-Continent screen
+        # Must select 1 Relic before departing when carry_relics is non-empty!
         from guild_crusade.engine.world import resolve_node_choice
-        ok, msg = resolve_node_choice(state, "continue", cfg)
+        ok_skip, _ = resolve_node_choice(state, "continue", cfg)
+        self.assertFalse(ok_skip)
+
+        ok, msg = resolve_node_choice(state, "carry:aether_furnace", cfg)
         self.assertTrue(ok, msg)
         self.assertIsNone(state.active_node_offer)
+        self.assertEqual(state.continent.expedition_relics, ["aether_furnace"])
 
     def test_outpost_buy_both_escalating_reroll_and_locked_purchased_slot(self) -> None:
         from guild_crusade.engine.world import resolve_node_choice
@@ -836,26 +840,28 @@ class TestCombatAndProgression(unittest.TestCase):
         sync_hero_hp_map(state, full_heal=True)
 
         debug_launch_test_battle(state, cfg, is_boss=True, force_defeat=False)
+        # Unified 1-step flow: Region 5 Boss victory goes straight to full-screen continent_complete!
         assert state.active_node_offer is not None
-        self.assertEqual(state.active_node_offer["kind"], "boss_victory")
-        self.assertTrue(state.active_node_offer["is_continent_boss"])
-        # No random unusable new Relic drafts on Region 5! Only player's own carried Relics!
-        self.assertEqual(state.active_node_offer["draft_relics"], [])
-        self.assertEqual(set(state.active_node_offer["carry_relics"]), {"whetstone_charm", "aether_furnace", "brass_compass"})
+        self.assertEqual(state.active_node_offer["kind"], "continent_complete")
+        self.assertIsNotNone(state.active_node_offer.get("battle_replay"))
+        self.assertEqual(state.continent.number, 2)
+        self.assertEqual(state.continent.expedition_relics, [])
+        self.assertEqual(
+            set(state.active_node_offer["carry_relics"]),
+            {"whetstone_charm", "aether_furnace", "brass_compass"},
+        )
 
-        # Cannot carry a relic the player does not own
+        # Cannot depart without selecting a relic, and cannot carry an unowned relic
+        ok_skip, _ = resolve_node_choice(state, "continue", cfg)
+        self.assertFalse(ok_skip)
         ok_bad, _ = resolve_node_choice(state, "carry:starforged_sextant", cfg)
         self.assertFalse(ok_bad)
 
-        # Carry aether_furnace forward into Continent 2
+        # Selecting aether_furnace equips it onto Continent 2 and closes the ceremony!
         ok_c, msg_c = resolve_node_choice(state, "carry:aether_furnace", cfg)
         self.assertTrue(ok_c, msg_c)
-        self.assertEqual(state.continent.number, 2)
+        self.assertIsNone(state.active_node_offer)
         self.assertEqual(state.continent.expedition_relics, ["aether_furnace"])
-        assert state.active_node_offer is not None
-        self.assertEqual(state.active_node_offer["kind"], "continent_complete")
-        self.assertEqual(state.active_node_offer["carried_relic"], "aether_furnace")
-        self.assertEqual(set(state.active_node_offer["retired_relics"]), {"whetstone_charm", "brass_compass"})
         self.assertEqual(state.citadel.forged_relic_levels["aether_furnace"], 2)
 
 
