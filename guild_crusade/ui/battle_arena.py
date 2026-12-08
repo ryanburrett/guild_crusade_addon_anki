@@ -1,0 +1,1270 @@
+"""Full-Stage High-Juice Qt6 QPainter Multi-Enemy Auto-Battle Arena & Live Action Log.
+
+Features:
+- Wide cinematic battlefield with Frontline/Backline 3-Hero formation vs. 1–5 Enemies
+  (Solo Bosses, Boss + 2 Escorts, Twin Bosses, 3-Enemy Packs, and 5-Enemy Swarms)
+- Class-matched animated projectiles, melee slashes, simultaneous multi-target AoE volleys/shards,
+  arcing venom flasks, starfall beams, curved golden heal beams, shield domes & frost waves
+- Synchronized impact timing: projectiles travel first, then drain HP bars & burst particles
+- Compact scrollable color-coded Action Log with Round headers beneath the battle stage
+- Post-battle MVP / Combat Stats summary strip + stay-open screen (manual 'Continue →' & '↻ Replay')
+- Adaptive pacing with 1× / 2× / 4× speeds, Pause/Resume, and Skip >>
+"""
+
+from __future__ import annotations
+
+import html
+import math
+import random
+from typing import Any, Callable, Optional
+
+from aqt.qt import (
+    QColor,
+    QFont,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPointF,
+    QPushButton,
+    QRadialGradient,
+    QRectF,
+    Qt,
+    QTextEdit,
+    QTimer,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .assets import load_pixmap
+
+_FRONTLINE_CLASSES = {"vanguard", "siegebreaker", "sentinel", "astral_warden"}
+_MELEE_VFX = {"melee_slash", "shield_slam", "molten_smash", "starfall_slash"}
+
+
+def _normalize_enemies(snapshot_list: Optional[list[dict[str, Any]]], fallback_enemy: Optional[dict[str, Any]]) -> list[dict[str, Any]]:
+    if snapshot_list:
+        return [dict(e) for e in snapshot_list]
+    if fallback_enemy:
+        e = dict(fallback_enemy)
+        e.setdefault("enemy_id", "e_0")
+        e.setdefault("alive", e.get("hp", 0) > 0)
+        e.setdefault("row", "front")
+        e.setdefault("portrait_category", "bosses" if e.get("is_boss") else "enemies")
+        e.setdefault("portrait_key", e.get("biome_id", "ashen_steppe") if e.get("is_boss") else "raider")
+        return [e]
+    return []
+
+
+class _BattleStageCanvas(QWidget):
+    """60fps QPainter cinematic multi-enemy battle stage with synchronized multi-target VFX."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setMinimumSize(720, 440)
+        self._rng = random.Random(2026)
+
+        self._biome_id: str = "ashen_steppe"
+        self._heroes: list[dict[str, Any]] = []
+        self._enemies: list[dict[str, Any]] = []
+        self._pending_event: Optional[dict[str, Any]] = None
+        self._impact_applied: bool = True
+
+        self._active_actor: str = ""
+        self._hit_target: str = ""
+        self._hit_targets: list[str] = []
+        self._active_target_popups: dict[str, str] = {}
+        self._active_vfx: str = ""
+        self._active_color: str = "#F6C85F"
+        self._active_is_crit: bool = False
+        self._active_kind: str = ""
+        self._anim_progress: float = 1.0
+        self._impact_t: float = 0.42
+
+        self._banner_text: str = "Battle Begins!"
+        self._banner_color: str = "#F6C85F"
+        self._shake_intensity: float = 0.0
+        self._flash_alpha: float = 0.0
+        self._flash_color: str = "#F6C85F"
+
+        self._particles: list[dict[str, Any]] = []
+        self._shockwaves: list[dict[str, Any]] = []
+        self._popups: list[dict[str, Any]] = []
+
+    def set_snapshot(
+        self,
+        biome_id: str,
+        heroes: list[dict[str, Any]],
+        enemies: list[dict[str, Any]],
+        banner_text: str = "",
+        banner_color: str = "#F6C85F",
+    ) -> None:
+        self._biome_id = biome_id
+        self._heroes = [dict(h) for h in heroes]
+        self._enemies = [dict(e) for e in enemies]
+        self._pending_event = None
+        self._impact_applied = True
+        self._banner_text = banner_text
+        self._banner_color = banner_color
+        self._active_actor = ""
+        self._hit_target = ""
+        self._hit_targets = []
+        self._active_target_popups = {}
+        self._active_vfx = ""
+        self._anim_progress = 1.0
+        self._shake_intensity = 0.0
+        self._flash_alpha = 0.0
+        self._particles.clear()
+        self._shockwaves.clear()
+        self._popups.clear()
+        self.update()
+
+    def set_end_banner(self, text: str, color: str) -> None:
+        self._banner_text = text
+        self._banner_color = color
+        self.update()
+
+    def trigger_event(self, ev: dict[str, Any], immediate: bool = False) -> None:
+        # Finish any prior un-applied impact cleanly
+        if self._pending_event is not None and not self._impact_applied:
+            self._heroes = [dict(h) for h in self._pending_event["heroes"]]
+            self._enemies = _normalize_enemies(
+                self._pending_event.get("enemies"), self._pending_event.get("enemy")
+            )
+            self._impact_applied = True
+
+        self._pending_event = ev
+        self._active_actor = str(ev.get("actor", ""))
+        self._hit_target = str(ev.get("target", ""))
+        raw_targets = ev.get("targets")
+        if raw_targets:
+            self._hit_targets = [str(t) for t in raw_targets if t]
+        elif self._hit_target:
+            self._hit_targets = [self._hit_target]
+        else:
+            self._hit_targets = []
+        self._active_target_popups = {
+            str(k): str(v) for k, v in (ev.get("target_popups") or {}).items()
+        }
+        self._active_vfx = str(ev.get("vfx", "melee_slash"))
+        self._active_color = str(ev.get("color", "#F6C85F"))
+        self._active_is_crit = bool(ev.get("is_crit", False))
+        self._active_kind = str(ev.get("kind", ""))
+        self._banner_text = str(ev.get("label", ""))
+        self._banner_color = self._active_color
+
+        instant_vfx = self._active_vfx in ("venom_tick", "stun", "boss_shield") or self._active_kind == "enrage"
+        self._impact_t = 0.08 if instant_vfx else 0.42
+
+        if immediate:
+            self._heroes = [dict(h) for h in ev["heroes"]]
+            self._enemies = _normalize_enemies(ev.get("enemies"), ev.get("enemy"))
+            self._impact_applied = True
+            self._anim_progress = 1.0
+            self.update()
+            return
+
+        self._heroes = [dict(h) for h in ev.get("pre_heroes", ev["heroes"])]
+        self._enemies = _normalize_enemies(
+            ev.get("pre_enemies", ev.get("enemies")),
+            ev.get("pre_enemy", ev.get("enemy")),
+        )
+        self._impact_applied = False
+        self._anim_progress = 0.0
+        self.update()
+
+    def _compute_positions(
+        self, w: float, h: float
+    ) -> tuple[dict[str, tuple[float, float]], dict[str, tuple[float, float, float]]]:
+        """Compute hero centers and enemy (cx, cy, portrait_size) for 1–5 enemies."""
+        hero_pos: dict[str, tuple[float, float]] = {}
+        top_margin = 56.0
+        usable_h = max(180.0, h - 72.0)
+        n_h = max(1, len(self._heroes))
+        slot_h = usable_h / n_h
+        for idx, hero in enumerate(self._heroes):
+            cid = hero["class_id"]
+            is_front = cid in _FRONTLINE_CLASSES
+            cx = w * (0.21 if is_front else 0.11)
+            cy = top_margin + idx * slot_h + slot_h * 0.48
+            hero_pos[cid] = (cx, cy)
+
+        # Right-Side 1–5 Enemy Formation
+        enemy_pos: dict[str, tuple[float, float, float]] = {}
+        n_e = len(self._enemies)
+        if n_e == 1:
+            e = self._enemies[0]
+            sz = 160.0 if e.get("is_boss") else 130.0
+            enemy_pos[e["enemy_id"]] = (w * 0.77, top_margin + usable_h * 0.46, sz)
+        elif n_e == 2:
+            for idx, e in enumerate(self._enemies):
+                sz = 116.0 if e.get("is_boss") else 98.0
+                cx = w * (0.72 if idx == 0 else 0.81)
+                cy = top_margin + usable_h * (0.28 if idx == 0 else 0.68)
+                enemy_pos[e["enemy_id"]] = (cx, cy, sz)
+        elif n_e == 3:
+            bosses = [e for e in self._enemies if e.get("is_boss")]
+            if len(bosses) == 1:
+                # Boss + 2 Escorts formation: 2 Escorts forward-left, towering Boss right-center
+                b = bosses[0]
+                escorts = [e for e in self._enemies if e["enemy_id"] != b["enemy_id"]]
+                enemy_pos[b["enemy_id"]] = (w * 0.83, top_margin + usable_h * 0.46, 130.0)
+                for idx, esc in enumerate(escorts):
+                    enemy_pos[esc["enemy_id"]] = (w * 0.60, top_margin + usable_h * (0.28 if idx == 0 else 0.68), 78.0)
+            else:
+                # 3-Enemy Pack: front & back staggered
+                front = [e for e in self._enemies if e.get("row") == "front"]
+                back = [e for e in self._enemies if e.get("row") != "front"]
+                if not front or not back:
+                    for idx, e in enumerate(self._enemies):
+                        cx = w * (0.64 if idx % 2 == 0 else 0.80)
+                        cy = top_margin + usable_h * ((idx + 0.5) / 3.0)
+                        enemy_pos[e["enemy_id"]] = (cx, cy, 76.0)
+                else:
+                    for idx, e in enumerate(front):
+                        cy = top_margin + usable_h * ((idx + 0.5) / len(front))
+                        enemy_pos[e["enemy_id"]] = (w * 0.61, cy, 76.0)
+                    for idx, e in enumerate(back):
+                        cy = top_margin + usable_h * ((idx + 0.5) / len(back))
+                        enemy_pos[e["enemy_id"]] = (w * 0.82, cy, 74.0)
+        else:
+            # 4–5 Enemy Swarm: clean 2-column formation (Front column up to 3, Back column remaining)
+            front = [e for e in self._enemies if e.get("row") == "front"]
+            back = [e for e in self._enemies if e.get("row") != "front"]
+            while len(front) > 3:
+                back.insert(0, front.pop())
+            while len(back) > 3:
+                front.append(back.pop(0))
+            if not back and len(front) > 2:
+                back = front[2:]
+                front = front[:2]
+            if not front and len(back) > 2:
+                front = back[:2]
+                back = back[2:]
+
+            f_sz = 64.0
+            for idx, e in enumerate(front):
+                cy = top_margin + usable_h * ((idx + 0.48) / max(1, len(front)))
+                enemy_pos[e["enemy_id"]] = (w * 0.59, cy, f_sz)
+            for idx, e in enumerate(back):
+                cy = top_margin + usable_h * ((idx + 0.50) / max(1, len(back)))
+                enemy_pos[e["enemy_id"]] = (w * 0.82, cy, f_sz)
+
+        return hero_pos, enemy_pos
+
+    def _unit_center(
+        self,
+        uid: str,
+        hero_pos: dict[str, tuple[float, float]],
+        enemy_pos: dict[str, tuple[float, float, float]],
+        w: float,
+        h: float,
+    ) -> tuple[float, float]:
+        if uid in hero_pos:
+            return hero_pos[uid]
+        if uid in enemy_pos:
+            ex, ey, _ = enemy_pos[uid]
+            return (ex, ey)
+        if uid == "enemy" and enemy_pos:
+            first = next(iter(enemy_pos.values()))
+            return (first[0], first[1])
+        return (w * 0.5, h * 0.5)
+
+    def _apply_impact_now(self) -> None:
+        if self._impact_applied or self._pending_event is None:
+            return
+        ev = self._pending_event
+        self._heroes = [dict(h) for h in ev["heroes"]]
+        self._enemies = _normalize_enemies(ev.get("enemies"), ev.get("enemy"))
+        self._impact_applied = True
+
+        w, h = float(max(300, self.width())), float(max(240, self.height()))
+        hero_pos, enemy_pos = self._compute_positions(w, h)
+        vfx = self._active_vfx
+        is_big = self._active_is_crit or self._active_kind in ("boss_trait", "skill", "enrage")
+
+        if self._active_kind == "enrage":
+            self._shake_intensity = 7.5
+            self._flash_alpha = 44.0
+            self._flash_color = "#FF8A4C"
+            self._popups.append(
+                {
+                    "x": w * 0.5,
+                    "y": h * 0.45,
+                    "text": str(ev.get("popup", "ENRAGE!")),
+                    "color": "#FF8A4C",
+                    "is_crit": True,
+                    "age": 0.0,
+                }
+            )
+            return
+
+        targets = self._hit_targets or ([self._hit_target] if self._hit_target else [])
+        multi_scale = 0.72 if len(targets) > 1 else 1.0
+
+        for idx_t, tid in enumerate(targets):
+            tx, ty = self._unit_center(tid, hero_pos, enemy_pos, w, h)
+            popup_txt = self._active_target_popups.get(tid) or (str(ev.get("popup", "")) if idx_t == 0 else "")
+            if popup_txt:
+                self._popups.append(
+                    {
+                        "x": tx + self._rng.uniform(-10.0, 10.0),
+                        "y": ty - 28.0,
+                        "text": popup_txt,
+                        "color": self._active_color,
+                        "is_crit": self._active_is_crit or self._active_kind in ("skill", "boss_trait", "heal"),
+                        "age": 0.0,
+                    }
+                )
+
+            if self._active_kind == "dodge":
+                self._spawn_particles(tx, ty, "#94A3B8", count=10, shape="spark", speed=3.5, upward=False)
+                continue
+
+            if vfx == "heal_beam":
+                self._shockwaves.append({"x": tx, "y": ty, "r": 12.0, "max_r": 68.0 * multi_scale, "color": "#6BBF7A", "age": 0.0})
+                self._spawn_particles(tx, ty, "#6BBF7A", count=max(8, int(16 * multi_scale)), shape="plus", speed=2.6, upward=True)
+                self._spawn_particles(tx, ty, "#F6C85F", count=max(5, int(9 * multi_scale)), shape="spark", speed=2.2, upward=True)
+                continue
+
+            if vfx in ("shield_slam", "boss_shield"):
+                if idx_t == 0:
+                    ax, ay = self._unit_center(self._active_actor, hero_pos, enemy_pos, w, h)
+                    self._shockwaves.append({"x": ax, "y": ay, "r": 14.0, "max_r": 68.0, "color": "#56D4E0", "age": 0.0})
+                    self._spawn_particles(ax, ay, "#56D4E0", count=14, shape="shard", speed=2.8, upward=True)
+                if vfx == "shield_slam":
+                    self._shockwaves.append({"x": tx, "y": ty, "r": 12.0, "max_r": 76.0, "color": "#F6C85F", "age": 0.0})
+                    self._spawn_particles(tx, ty, "#F6C85F", count=16, shape="spark", speed=5.5)
+            elif vfx in ("venom_flask", "venom_tick", "enemy_hex"):
+                self._shockwaves.append({"x": tx, "y": ty, "r": 10.0, "max_r": 68.0 * multi_scale, "color": "#C084FC", "age": 0.0})
+                self._spawn_particles(tx, ty, "#A855F7", count=max(7, int(14 * multi_scale)), shape="droplet", speed=3.5, upward=True)
+                self._spawn_particles(tx, ty, "#6BBF7A", count=max(5, int(10 * multi_scale)), shape="droplet", speed=3.0, upward=True)
+            elif vfx in ("arcane_bolt", "arcane_shatter", "boss_chill"):
+                col = "#7EC8E3" if vfx == "boss_chill" else "#56D4E0"
+                self._shockwaves.append({"x": tx, "y": ty, "r": 12.0, "max_r": (80.0 if is_big else 58.0) * multi_scale, "color": col, "age": 0.0})
+                self._spawn_particles(tx, ty, col, count=max(8, int((20 if is_big else 12) * multi_scale)), shape="shard", speed=5.4)
+            elif vfx in ("starfall", "starfall_slash", "boss_nova"):
+                col = "#C084FC" if vfx != "boss_nova" else "#B07CE8"
+                self._shockwaves.append({"x": tx, "y": ty, "r": 16.0, "max_r": 105.0, "color": col, "age": 0.0})
+                self._shockwaves.append({"x": tx, "y": ty, "r": 8.0, "max_r": 66.0, "color": "#F6C85F", "age": 0.0})
+                self._spawn_particles(tx, ty, "#F6C85F", count=22, shape="spark", speed=6.5)
+                self._spawn_particles(tx, ty, col, count=16, shape="shard", speed=5.0)
+            elif vfx in ("molten_smash", "boss_cleave"):
+                self._shockwaves.append({"x": tx, "y": ty, "r": 14.0, "max_r": 90.0 * multi_scale, "color": "#FF8A4C", "age": 0.0})
+                self._spawn_particles(tx, ty, "#FF8A4C", count=max(9, int(20 * multi_scale)), shape="spark", speed=6.0)
+                self._spawn_particles(tx, ty, "#F6C85F", count=max(6, int(12 * multi_scale)), shape="shard", speed=4.6)
+            elif vfx == "enemy_cleanse":
+                self._shockwaves.append({"x": tx, "y": ty, "r": 12.0, "max_r": 76.0, "color": "#56D4E0", "age": 0.0})
+                self._spawn_particles(tx, ty, "#56D4E0", count=14, shape="plus", speed=2.8, upward=True)
+                self._spawn_particles(tx, ty, "#6BBF7A", count=10, shape="spark", speed=2.4, upward=True)
+            elif vfx == "boss_siphon":
+                self._shockwaves.append({"x": tx, "y": ty, "r": 12.0, "max_r": 68.0, "color": "#56B6C2", "age": 0.0})
+                self._spawn_particles(tx, ty, "#56B6C2", count=14, shape="plus", speed=2.8, upward=True)
+            elif vfx in ("arrow", "arrow_volley", "enemy_arrow"):
+                col = "#FF8A4C" if vfx == "enemy_arrow" else "#F6C85F"
+                self._shockwaves.append({"x": tx, "y": ty, "r": 10.0, "max_r": (68.0 if is_big else 48.0) * multi_scale, "color": col, "age": 0.0})
+                self._spawn_particles(tx, ty, col, count=max(7, int((16 if is_big else 10) * multi_scale)), shape="spark", speed=5.5)
+            elif vfx in ("time_bolt", "time_warp"):
+                self._shockwaves.append({"x": tx, "y": ty, "r": 12.0, "max_r": 78.0, "color": "#F6C85F", "age": 0.0})
+                self._spawn_particles(tx, ty, "#56D4E0", count=14, shape="spark", speed=4.8)
+            else:
+                col = self._active_color
+                self._shockwaves.append({"x": tx, "y": ty, "r": 10.0, "max_r": (76.0 if is_big else 52.0) * multi_scale, "color": col, "age": 0.0})
+                self._spawn_particles(tx, ty, col, count=max(7, int((18 if is_big else 11) * multi_scale)), shape="spark", speed=5.2)
+
+        if self._active_is_crit or self._active_kind == "boss_trait":
+            self._shake_intensity = 9.5 if self._active_is_crit else 7.5
+            self._flash_alpha = 46.0 if self._active_is_crit else 34.0
+            self._flash_color = self._active_color
+        elif self._active_kind == "skill":
+            self._shake_intensity = 5.0
+            self._flash_alpha = 24.0
+            self._flash_color = self._active_color
+
+    def _spawn_particles(
+        self,
+        x: float,
+        y: float,
+        color: str,
+        count: int = 12,
+        shape: str = "spark",
+        speed: float = 4.5,
+        upward: bool = False,
+    ) -> None:
+        for _ in range(count):
+            angle = self._rng.uniform(-math.pi * 0.85, -math.pi * 0.15) if upward else self._rng.uniform(0.0, math.tau)
+            spd = self._rng.uniform(speed * 0.45, speed * 1.25)
+            self._particles.append(
+                {
+                    "x": x + self._rng.uniform(-10.0, 10.0),
+                    "y": y + self._rng.uniform(-10.0, 10.0),
+                    "vx": math.cos(angle) * spd,
+                    "vy": math.sin(angle) * spd,
+                    "gravity": -0.06 if upward else 0.14,
+                    "size": self._rng.uniform(3.0, 6.2),
+                    "color": color,
+                    "shape": shape,
+                    "age": 0.0,
+                    "life": self._rng.uniform(0.55, 1.0),
+                }
+            )
+
+    def tick_animation(self, dt_step: float) -> None:
+        changed = False
+        if self._anim_progress < 1.0:
+            self._anim_progress = min(1.0, self._anim_progress + dt_step)
+            if not self._impact_applied and self._anim_progress >= self._impact_t:
+                self._apply_impact_now()
+            changed = True
+
+        if self._shake_intensity > 0.15:
+            self._shake_intensity *= 0.84
+            changed = True
+        else:
+            self._shake_intensity = 0.0
+
+        if self._flash_alpha > 1.0:
+            self._flash_alpha *= 0.86
+            changed = True
+        else:
+            self._flash_alpha = 0.0
+
+        if self._particles:
+            rem_p = []
+            for p in self._particles:
+                p["x"] += p["vx"]
+                p["y"] += p["vy"]
+                p["vy"] += p["gravity"]
+                p["vx"] *= 0.96
+                p["age"] += dt_step * 1.15
+                if p["age"] < p["life"]:
+                    rem_p.append(p)
+            self._particles = rem_p
+            changed = True
+
+        if self._shockwaves:
+            rem_s = []
+            for sw in self._shockwaves:
+                sw["age"] += dt_step * 1.55
+                if sw["age"] < 1.0:
+                    rem_s.append(sw)
+            self._shockwaves = rem_s
+            changed = True
+
+        if self._popups:
+            rem_pop = []
+            for pop in self._popups:
+                pop["age"] += dt_step * 0.72
+                if pop["age"] < 1.0:
+                    rem_pop.append(pop)
+            self._popups = rem_pop
+            changed = True
+
+        if changed:
+            self.update()
+
+    def _draw_projectile_or_vfx(
+        self,
+        painter: QPainter,
+        start: tuple[float, float],
+        end: tuple[float, float],
+    ) -> None:
+        if self._anim_progress >= self._impact_t + 0.18 or not self._active_vfx:
+            return
+        vfx = self._active_vfx
+        if vfx in ("venom_tick", "stun", "boss_shield"):
+            return
+
+        t = max(0.0, min(1.0, self._anim_progress / max(0.05, self._impact_t)))
+        sx, sy = start
+        ex, ey = end
+        dx, dy = ex - sx, ey - sy
+        angle = math.atan2(dy, dx)
+
+        if vfx in ("starfall", "boss_nova"):
+            col = QColor("#C084FC" if vfx == "starfall" else "#B07CE8")
+            beam_top_y = 38.0
+            cur_y = beam_top_y + (ey - beam_top_y) * min(1.0, t * 1.25)
+            beam_w = 24.0 * (1.0 - max(0.0, self._anim_progress - self._impact_t) * 4.0)
+            if beam_w > 1.0:
+                col_outer = QColor(col)
+                col_outer.setAlpha(130)
+                painter.setPen(QPen(col_outer, beam_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                painter.drawLine(QPointF(ex, beam_top_y), QPointF(ex, cur_y))
+                painter.setPen(QPen(QColor(255, 248, 220, 225), max(3.0, beam_w * 0.35), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                painter.drawLine(QPointF(ex, beam_top_y), QPointF(ex, cur_y))
+            return
+
+        if vfx == "heal_beam":
+            mid_x = (sx + ex) * 0.5 - 32.0
+            mid_y = (sy + ey) * 0.5 - 26.0
+            path = QPainterPath(QPointF(sx, sy))
+            path.quadTo(QPointF(mid_x, mid_y), QPointF(ex, ey))
+            alpha = int(215 * (1.0 - max(0.0, (self._anim_progress - 0.35) * 2.2)))
+            if alpha > 5:
+                c_out = QColor(107, 191, 122, max(0, alpha // 2))
+                painter.setPen(QPen(c_out, 10.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawPath(path)
+                painter.setPen(QPen(QColor(246, 200, 95, max(0, alpha)), 3.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                painter.drawPath(path)
+                u = min(1.0, t)
+                bx = (1 - u) ** 2 * sx + 2 * (1 - u) * u * mid_x + u ** 2 * ex
+                by = (1 - u) ** 2 * sy + 2 * (1 - u) * u * mid_y + u ** 2 * ey
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(246, 255, 220, 235))
+                painter.drawEllipse(QPointF(bx, by), 7.0, 7.0)
+            return
+
+        if vfx in _MELEE_VFX or vfx in ("enemy_strike", "boss_cleave"):
+            if self._anim_progress >= self._impact_t - 0.14:
+                slash_t = max(0.0, min(1.0, (self._anim_progress - (self._impact_t - 0.14)) / 0.32))
+                alpha = int(240 * (1.0 - slash_t))
+                if alpha > 5:
+                    col = QColor(self._active_color)
+                    col.setAlpha(alpha)
+                    arc_r = 54.0 if vfx in ("molten_smash", "boss_cleave") else 40.0
+                    painter.setPen(QPen(col, 6.8 if vfx in ("molten_smash", "boss_cleave") else 4.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    arc_rect = QRectF(ex - arc_r, ey - arc_r, arc_r * 2, arc_r * 2)
+                    start_deg = int((-65 + slash_t * 35) * 16)
+                    span_deg = int(125 * 16)
+                    painter.drawArc(arc_rect, start_deg, span_deg)
+                    core = QColor(255, 250, 230, alpha)
+                    painter.setPen(QPen(core, 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                    painter.drawArc(arc_rect.adjusted(6, 6, -6, -6), start_deg + 80, span_deg - 160)
+            return
+
+        if self._anim_progress > self._impact_t + 0.04:
+            return
+
+        if vfx == "venom_flask":
+            px = sx + dx * t
+            py = sy + dy * t - math.sin(t * math.pi) * 86.0
+            grad = QRadialGradient(QPointF(px, py), 15.0)
+            grad.setColorAt(0.0, QColor(220, 255, 190, 240))
+            grad.setColorAt(0.5, QColor(168, 85, 247, 210))
+            grad.setColorAt(1.0, QColor(107, 191, 122, 0))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(grad)
+            painter.drawEllipse(QPointF(px, py), 15.0, 15.0)
+            painter.setBrush(QColor("#A855F7"))
+            painter.setPen(QPen(QColor("#6BBF7A"), 2.0))
+            painter.drawEllipse(QPointF(px, py), 6.5, 6.5)
+            for k in (1, 2, 3):
+                bt = max(0.0, t - k * 0.07)
+                bx = sx + dx * bt
+                by = sy + dy * bt - math.sin(bt * math.pi) * 86.0
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(168, 85, 247, max(20, 180 - k * 50)))
+                painter.drawEllipse(QPointF(bx, by), 4.2 - k * 0.7, 4.2 - k * 0.7)
+            return
+
+        if vfx in ("arrow", "arrow_volley", "enemy_arrow"):
+            offsets = (-10.0, 0.0, 10.0) if (vfx == "arrow_volley" and len(self._hit_targets) <= 1) else (0.0,)
+            tip_hex = "#FF8A4C" if vfx == "enemy_arrow" else "#F6C85F"
+            for off_y in offsets:
+                px = sx + dx * t
+                py = sy + dy * t + off_y * (1.0 - t * 0.65)
+                tail_x = px - math.cos(angle) * 30.0
+                tail_y = py - math.sin(angle) * 30.0
+                wake_c = QColor(tip_hex)
+                wake_c.setAlpha(115)
+                painter.setPen(QPen(wake_c, 4.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                painter.drawLine(QPointF(tail_x - math.cos(angle) * 16, tail_y - math.sin(angle) * 16), QPointF(px, py))
+                painter.setPen(QPen(QColor("#F8FAFC"), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                painter.drawLine(QPointF(tail_x, tail_y), QPointF(px, py))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(tip_hex))
+                painter.drawEllipse(QPointF(px, py), 4.0, 4.0)
+            return
+
+        # Arcane Bolt / Lantern Bolt / Time Bolt / Boss Thorns / Enemy Hex / Boss Chill
+        px = sx + dx * t
+        py = sy + dy * t
+        col_hex = {
+            "arcane_bolt": "#56D4E0",
+            "arcane_shatter": "#56D4E0",
+            "lantern_bolt": "#F6C85F",
+            "time_bolt": "#F6C85F",
+            "time_warp": "#56D4E0",
+            "boss_thorns": "#6BBF7A",
+            "boss_siphon": "#56B6C2",
+            "enemy_hex": "#C084FC",
+            "enemy_cleanse": "#56D4E0",
+            "boss_chill": "#7EC8E3",
+        }.get(vfx, self._active_color)
+        base_c = QColor(col_hex)
+
+        tail_x = sx + dx * max(0.0, t - 0.24)
+        tail_y = sy + dy * max(0.0, t - 0.24)
+        trail_c = QColor(base_c)
+        trail_c.setAlpha(135)
+        painter.setPen(QPen(trail_c, 8.0 if vfx in ("arcane_shatter", "time_warp", "boss_chill") else 5.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(QPointF(tail_x, tail_y), QPointF(px, py))
+
+        rad = 16.0 if vfx in ("arcane_shatter", "time_warp", "boss_chill") else 12.0
+        grad = QRadialGradient(QPointF(px, py), rad)
+        grad.setColorAt(0.0, QColor(255, 255, 255, 245))
+        grad.setColorAt(0.45, base_c)
+        c_end = QColor(base_c)
+        c_end.setAlpha(0)
+        grad.setColorAt(1.0, c_end)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(grad)
+        painter.drawEllipse(QPointF(px, py), rad, rad)
+
+    def paintEvent(self, _event: object) -> None:
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            w, h = float(self.width()), float(self.height())
+            rect = QRectF(0, 0, w, h)
+
+            if self._shake_intensity > 0.2:
+                sx_off = self._rng.uniform(-self._shake_intensity, self._shake_intensity)
+                sy_off = self._rng.uniform(-self._shake_intensity * 0.7, self._shake_intensity * 0.7)
+                painter.translate(sx_off, sy_off)
+
+            bg = load_pixmap("biomes", self._biome_id, max(200, int(w)), max(160, int(h)))
+            if not bg.isNull():
+                painter.drawPixmap(0, 0, bg)
+                painter.fillRect(rect, QColor(9, 12, 19, 148))
+            else:
+                painter.fillRect(rect, QColor("#121722"))
+
+            floor_grad = QRadialGradient(QPointF(w * 0.5, h * 0.85), w * 0.52)
+            floor_grad.setColorAt(0.0, QColor(246, 200, 95, 24))
+            floor_grad.setColorAt(1.0, QColor(8, 10, 16, 0))
+            painter.fillRect(rect, floor_grad)
+
+            # Top Action Banner
+            banner_rect = QRectF(14, 8, w - 28, 32)
+            bp = QPainterPath()
+            bp.addRoundedRect(banner_rect, 8.0, 8.0)
+            painter.fillPath(bp, QColor(15, 19, 29, 234))
+            painter.setPen(QPen(QColor(self._banner_color), 1.5))
+            painter.drawPath(bp)
+            bf = QFont("Segoe UI", 10)
+            bf.setBold(True)
+            painter.setFont(bf)
+            painter.setPen(QColor("#F8FAFC"))
+            painter.drawText(banner_rect.adjusted(10, 0, -10, 0), Qt.AlignmentFlag.AlignCenter, self._banner_text)
+
+            hero_pos, enemy_pos = self._compute_positions(w, h)
+            is_melee = self._active_vfx in _MELEE_VFX
+            lunge_mag = 46.0 if is_melee else 14.0
+            lunge = math.sin(min(1.0, self._anim_progress / max(0.05, self._impact_t)) * math.pi) * lunge_mag if self._anim_progress < self._impact_t + 0.14 else 0.0
+            post_hit_t = max(0.0, (self._anim_progress - self._impact_t) / max(0.05, 1.0 - self._impact_t))
+            hit_shake = math.sin(post_hit_t * math.pi * 6.0) * (1.0 - post_hit_t) * 9.0 if (self._impact_applied and post_hit_t < 0.65) else 0.0
+            hit_set = set(self._hit_targets)
+
+            # --- Left Formation: 3 Painted Heroes ---
+            for hero in self._heroes:
+                cid = hero["class_id"]
+                bx, cy = hero_pos[cid]
+                ox = lunge if self._active_actor == cid else (hit_shake if cid in hit_set else 0.0)
+                cx = bx + ox
+                size = 70.0
+                px, py = cx - size / 2.0, cy - size / 2.0 - 6.0
+
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(5, 7, 12, 130))
+                painter.drawEllipse(QPointF(cx, py + size + 3), 30.0, 7.0)
+
+                if hero["alive"] and hero.get("shield", 0) > 0:
+                    painter.setPen(QPen(QColor(86, 212, 224, 155), 2.4))
+                    painter.setBrush(QColor(86, 212, 224, 24))
+                    painter.drawEllipse(QPointF(cx, py + size / 2.0), size * 0.60, size * 0.60)
+
+                border_col = "#6BBF7A" if hero["alive"] else "#475569"
+                if cid in hit_set and self._impact_applied and post_hit_t < 0.45:
+                    border_col = "#6BBF7A" if self._active_kind == "heal" else "#FF5A67"
+                elif self._active_actor == cid and self._anim_progress < 0.55:
+                    border_col = "#F6C85F"
+
+                pix = load_pixmap("heroes", cid, int(size), int(size), border_radius=10, border_hex=border_col)
+                painter.drawPixmap(int(px), int(py), pix)
+                if not hero["alive"]:
+                    painter.fillRect(QRectF(px, py, size, size), QColor(10, 12, 18, 180))
+                    ko_f = QFont("Segoe UI", 11)
+                    ko_f.setBold(True)
+                    painter.setFont(ko_f)
+                    painter.setPen(QColor("#E06C75"))
+                    painter.drawText(QRectF(px, py, size, size), Qt.AlignmentFlag.AlignCenter, "KO")
+
+                bar_x = px + size + 8.0
+                bar_w = max(96.0, min(140.0, w * 0.14))
+                nf = QFont("Segoe UI", 9)
+                nf.setBold(True)
+                painter.setFont(nf)
+                painter.setPen(QColor("#F8FAFC" if hero["alive"] else "#64748B"))
+                tag_extra = " [TAUNT]" if (hero["alive"] and hero.get("taunting")) else ""
+                painter.drawText(QRectF(bar_x, py + 2, bar_w + 48, 17), Qt.AlignmentFlag.AlignLeft, hero["name"].split()[-1] + tag_extra)
+
+                hp_rect = QRectF(bar_x, py + 21, bar_w, 15)
+                painter.fillRect(hp_rect, QColor(12, 15, 22, 232))
+                hp_frac = max(0.0, min(1.0, hero["hp"] / max(1, hero["max_hp"])))
+                hp_col = "#6BBF7A" if hp_frac > 0.55 else ("#F6C85F" if hp_frac > 0.25 else "#E06C75")
+                painter.fillRect(QRectF(bar_x, py + 21, bar_w * hp_frac, 15), QColor(hp_col))
+                painter.setPen(QPen(QColor("#3A4661"), 1.0))
+                painter.drawRect(hp_rect)
+
+                hf = QFont("Segoe UI", 8)
+                hf.setBold(True)
+                painter.setFont(hf)
+                painter.setPen(QColor("#F8FAFC"))
+                sh_txt = f" +{hero['shield']}🛡" if hero.get("shield", 0) > 0 else ""
+                painter.drawText(hp_rect, Qt.AlignmentFlag.AlignCenter, f"{hero['hp']}/{hero['max_hp']}{sh_txt}")
+
+                rf = QFont("Segoe UI", 7)
+                painter.setFont(rf)
+                status_tags: list[str] = []
+                if hero["alive"] and hero.get("hexed"):
+                    status_tags.append("HEX -20% HEAL")
+                if hero["alive"] and hero.get("venom", 0) > 0:
+                    status_tags.append(f"VENOM ×{hero['venom']}")
+                if status_tags:
+                    status_str = " • ".join(status_tags)
+                    st_col = "#C084FC" if hero.get("hexed") else "#C9B063"
+                else:
+                    status_str = hero.get("role", "")
+                    st_col = "#94A3B8"
+                painter.setPen(QColor(st_col))
+                painter.drawText(QRectF(bar_x, py + 40, bar_w + 56, 14), Qt.AlignmentFlag.AlignLeft, status_str)
+
+            # --- Right Stage: 1–5 Enemies Formation ---
+            n_enemies = len(self._enemies)
+            for enemy in self._enemies:
+                eid = enemy["enemy_id"]
+                if eid not in enemy_pos:
+                    continue
+                ex, ey, e_size = enemy_pos[eid]
+                is_alive = bool(enemy.get("alive", enemy.get("hp", 0) > 0))
+                e_lunge = -38.0 * (lunge / max(1.0, lunge_mag)) if self._active_actor == eid else 0.0
+                e_ox = e_lunge + (hit_shake if eid in hit_set else 0.0)
+                ecx = ex + e_ox
+                epx = ecx - e_size / 2.0
+                epy = ey - e_size / 2.0 - (14.0 if n_enemies <= 2 else 11.0)
+
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(5, 7, 12, 140))
+                painter.drawEllipse(QPointF(ecx, epy + e_size + 4), e_size * 0.44, 8.0 if n_enemies <= 2 else 6.0)
+
+                if is_alive and enemy.get("enraged"):
+                    painter.setPen(QPen(QColor(255, 90, 103, 215), 3.0))
+                    painter.setBrush(QColor(255, 90, 103, 28))
+                    painter.drawEllipse(QPointF(ecx, epy + e_size / 2.0), e_size * 0.62, e_size * 0.62)
+
+                if is_alive and enemy.get("shield", 0) > 0:
+                    ring_c = QColor(86, 212, 224, 195) if enemy.get("guarding") else QColor(148, 163, 184, 185)
+                    painter.setPen(QPen(ring_c, 2.8))
+                    painter.setBrush(QColor(148, 163, 184, 24))
+                    painter.drawEllipse(QPointF(ecx, epy + e_size / 2.0), e_size * 0.58, e_size * 0.58)
+
+                if is_alive and enemy.get("marked"):
+                    painter.setPen(QPen(QColor("#F6C85F"), 2.0, Qt.PenStyle.DashLine))
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.drawEllipse(QPointF(ecx, epy + e_size / 2.0), e_size * 0.55, e_size * 0.55)
+
+                e_border = "#E06C75" if enemy.get("is_boss") else "#FF8A4C"
+                if not is_alive:
+                    e_border = "#475569"
+                elif eid in hit_set and self._impact_applied and post_hit_t < 0.45:
+                    e_border = "#F6C85F"
+                elif self._active_actor == eid and self._anim_progress < 0.55:
+                    e_border = "#FF5A67"
+
+                e_cat = str(enemy.get("portrait_category", "bosses" if enemy.get("is_boss") else "enemies"))
+                e_key = str(enemy.get("portrait_key", self._biome_id if enemy.get("is_boss") else "raider"))
+                e_pix = load_pixmap(e_cat, e_key, int(e_size), int(e_size), border_radius=10 if n_enemies >= 3 else 14, border_hex=e_border)
+                painter.drawPixmap(int(epx), int(epy), e_pix)
+
+                if not is_alive:
+                    painter.fillRect(QRectF(epx, epy, e_size, e_size), QColor(10, 12, 18, 185))
+                    vf = QFont("Segoe UI", 12 if n_enemies == 1 else 9)
+                    vf.setBold(True)
+                    painter.setFont(vf)
+                    painter.setPen(QColor("#F6C85F" if enemy.get("is_boss") else "#94A3B8"))
+                    painter.drawText(QRectF(epx, epy, e_size, e_size), Qt.AlignmentFlag.AlignCenter, "VANQUISHED" if n_enemies == 1 else "KO")
+
+                # Enemy Name + HP Bar + Compact Status Pills
+                name_font_sz = 10 if n_enemies <= 2 else 8
+                ef = QFont("Segoe UI", name_font_sz)
+                ef.setBold(True)
+                painter.setFont(ef)
+                painter.setPen(QColor("#F8FAFC" if is_alive else "#64748B"))
+                lbl_w = 220.0 if n_enemies == 1 else (160.0 if n_enemies <= 3 else 132.0)
+                painter.drawText(QRectF(ex - lbl_w / 2.0, epy + e_size + 4, lbl_w, 16), Qt.AlignmentFlag.AlignCenter, str(enemy.get("name", "Enemy")))
+
+                eb_w = min(210.0, w * 0.25) if n_enemies == 1 else (136.0 if n_enemies <= 3 else 108.0)
+                eb_h = 16.0 if n_enemies <= 2 else 13.0
+                eb_rect = QRectF(ex - eb_w / 2.0, epy + e_size + 21, eb_w, eb_h)
+                painter.fillRect(eb_rect, QColor(12, 15, 22, 236))
+                e_hp = int(enemy.get("hp", 0))
+                e_max = max(1, int(enemy.get("max_hp", 1)))
+                painter.fillRect(QRectF(eb_rect.left(), eb_rect.top(), eb_w * max(0.0, min(1.0, e_hp / e_max)), eb_h), QColor("#E06C75"))
+                painter.setPen(QPen(QColor("#7F3139"), 1.0))
+                painter.drawRect(eb_rect)
+
+                ehf = QFont("Segoe UI", 8 if n_enemies <= 2 else 7)
+                ehf.setBold(True)
+                painter.setFont(ehf)
+                painter.setPen(QColor("#F8FAFC"))
+                esh = f" +{enemy['shield']}🛡" if enemy.get("shield", 0) > 0 else ""
+                painter.drawText(eb_rect, Qt.AlignmentFlag.AlignCenter, f"{e_hp}/{e_max}{esh}")
+
+                if is_alive:
+                    pills = []
+                    if enemy.get("enraged"):
+                        pills.append("FURY +20%")
+                    if enemy.get("guarding"):
+                        pills.append("GUARD")
+                    if enemy.get("marked"):
+                        pills.append("MARK")
+                    if enemy.get("venom", 0) > 0:
+                        pills.append(f"V×{enemy['venom']}")
+                    if enemy.get("stunned"):
+                        pills.append("STUN")
+                    if n_enemies <= 2 and enemy.get("defense", 0) > 0:
+                        pills.append(f"DEF {enemy['defense']}")
+                    if pills:
+                        sf = QFont("Segoe UI", 7)
+                        sf.setBold(True)
+                        painter.setFont(sf)
+                        painter.setPen(QColor("#F6C85F"))
+                        painter.drawText(QRectF(ex - 90, epy + e_size + 21 + eb_h + 1, 180, 14), Qt.AlignmentFlag.AlignCenter, " • ".join(pills))
+
+            # --- Draw Active Simultaneous Projectiles / Beams / Slash Arcs ---
+            if self._active_actor and self._hit_targets:
+                start_pt = self._unit_center(self._active_actor, hero_pos, enemy_pos, w, h)
+                for tid in self._hit_targets:
+                    end_pt = self._unit_center(tid, hero_pos, enemy_pos, w, h)
+                    self._draw_projectile_or_vfx(painter, start_pt, end_pt)
+
+            # --- Draw Expanding Shockwave Rings ---
+            for sw in self._shockwaves:
+                u = sw["age"]
+                r = sw["r"] + (sw["max_r"] - sw["r"]) * (1.0 - (1.0 - u) ** 2)
+                alpha = int(215 * (1.0 - u))
+                c = QColor(sw["color"])
+                c.setAlpha(max(0, alpha))
+                painter.setPen(QPen(c, max(1.5, 4.2 * (1.0 - u))))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawEllipse(QPointF(sw["x"], sw["y"]), r, r)
+
+            # --- Draw Physics Particles ---
+            for p in self._particles:
+                life_frac = max(0.0, 1.0 - p["age"] / max(0.05, p["life"]))
+                alpha = int(245 * life_frac)
+                col = QColor(p["color"])
+                col.setAlpha(alpha)
+                sz = p["size"] * (0.45 + 0.55 * life_frac)
+                px_p, py_p = p["x"], p["y"]
+                shape = p["shape"]
+                if shape == "plus":
+                    painter.setPen(QPen(col, 2.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                    painter.drawLine(QPointF(px_p - sz, py_p), QPointF(px_p + sz, py_p))
+                    painter.drawLine(QPointF(px_p, py_p - sz), QPointF(px_p, py_p + sz))
+                elif shape == "shard":
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.setBrush(col)
+                    poly = QPainterPath()
+                    poly.moveTo(px_p, py_p - sz * 1.2)
+                    poly.lineTo(px_p + sz * 0.7, py_p)
+                    poly.lineTo(px_p, py_p + sz * 1.2)
+                    poly.lineTo(px_p - sz * 0.7, py_p)
+                    poly.closeSubpath()
+                    painter.drawPath(poly)
+                elif shape == "droplet":
+                    painter.setPen(QPen(QColor(220, 255, 210, alpha // 2), 1.0))
+                    painter.setBrush(col)
+                    painter.drawEllipse(QPointF(px_p, py_p), sz, sz * 1.15)
+                else:
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.setBrush(col)
+                    painter.drawEllipse(QPointF(px_p, py_p), sz * 0.85, sz * 0.85)
+
+            # --- Draw Animated Floating Callouts ---
+            for pop in self._popups:
+                age = pop["age"]
+                float_y = pop["y"] - age * 48.0
+                alpha = int(255 * max(0.0, 1.0 - age * age))
+                scale_boost = 1.22 if (pop["is_crit"] and age < 0.25) else 1.0
+                pt_sz = int((14 if pop["is_crit"] else 11) * scale_boost)
+                pf = QFont("Segoe UI", pt_sz)
+                pf.setBold(True)
+                painter.setFont(pf)
+                painter.setPen(QColor(6, 8, 12, alpha))
+                painter.drawText(QRectF(pop["x"] - 108, float_y - 14, 216, 28), Qt.AlignmentFlag.AlignCenter, pop["text"])
+                col = QColor(pop["color"])
+                col.setAlpha(alpha)
+                painter.setPen(col)
+                painter.drawText(QRectF(pop["x"] - 110, float_y - 16, 220, 28), Qt.AlignmentFlag.AlignCenter, pop["text"])
+
+            if self._flash_alpha > 2.0:
+                fc = QColor(self._flash_color)
+                fc.setAlpha(int(min(70.0, self._flash_alpha)))
+                painter.setPen(QPen(fc, 8.0))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRoundedRect(rect.adjusted(4, 4, -4, -4), 10.0, 10.0)
+
+            painter.setPen(QPen(QColor("#3A4661"), 1.6))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 10.0, 10.0)
+        finally:
+            painter.end()
+
+
+class BattleArenaWidget(QWidget):
+    """Full-Stage animated Multi-Enemy Auto-Battle player with Live Action Log & manual Continue."""
+
+    def __init__(
+        self,
+        replay: dict[str, Any],
+        on_finished: Callable[[], None],
+        parent: Optional[QWidget] = None,
+        initial_speed: float = 1.0,
+        on_speed_changed: Optional[Callable[[float], None]] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._replay = replay
+        self._events: list[dict[str, Any]] = list(replay.get("events", []))
+        self._on_finished = on_finished
+        self._on_speed_changed = on_speed_changed
+        self._index: int = 0
+        self._speed: float = initial_speed if initial_speed in (1.0, 2.0, 4.0) else 1.0
+        self._paused: bool = False
+        self._finished: bool = False
+        self._beat_ms: int = 860
+        self._last_logged_round: int = 0
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+
+        init_enemies = _normalize_enemies(replay.get("initial_enemies"), replay.get("initial_enemy"))
+        self._init_enemies = init_enemies
+        enc_lbl = replay.get("encounter_label") or replay.get("trait_name", "")
+        self._start_banner = f"⚔ Clash vs. {replay.get('enemy_name', 'Foes')}  •  {enc_lbl}"
+
+        self._canvas = _BattleStageCanvas(self)
+        self._canvas.set_snapshot(
+            biome_id=str(replay.get("biome_id", "ashen_steppe")),
+            heroes=list(replay.get("initial_heroes", [])),
+            enemies=init_enemies,
+            banner_text=self._start_banner,
+        )
+        lay.addWidget(self._canvas, 5)
+
+        # Compact Post-Battle MVP / Stats Strip (revealed when battle ends!)
+        self._mvp_frame = QFrame()
+        self._mvp_frame.setStyleSheet(
+            "background-color: #161D2B; border: 1px solid #3A4661; border-radius: 6px; padding: 3px 8px;"
+        )
+        mvp_lay = QHBoxLayout(self._mvp_frame)
+        mvp_lay.setContentsMargins(6, 3, 6, 3)
+        self._mvp_lbl = QLabel("")
+        self._mvp_lbl.setWordWrap(True)
+        self._mvp_lbl.setStyleSheet("color: #E2E8F0; font-size: 11px; font-weight: 700;")
+        mvp_lay.addWidget(self._mvp_lbl)
+        self._mvp_frame.setVisible(False)
+        lay.addWidget(self._mvp_frame)
+
+        # Playback Controls Row
+        ctrl = QHBoxLayout()
+        ctrl.setSpacing(6)
+        self._progress_lbl = QLabel("Live Auto-Battle • Watch your squad clash!")
+        self._progress_lbl.setStyleSheet("color: #CBD5E1; font-size: 12px; font-weight: 700;")
+        ctrl.addWidget(self._progress_lbl, 1)
+
+        self._btn_1x = QPushButton("1×")
+        self._btn_1x.setFixedWidth(44)
+        self._btn_1x.setToolTip("Normal battle speed (Key: 1)")
+        self._btn_1x.clicked.connect(lambda _c=False: self._set_speed(1.0, persist=True))
+        ctrl.addWidget(self._btn_1x)
+
+        self._btn_2x = QPushButton("2×")
+        self._btn_2x.setFixedWidth(44)
+        self._btn_2x.setToolTip("Double battle speed (Key: 2)")
+        self._btn_2x.clicked.connect(lambda _c=False: self._set_speed(2.0, persist=True))
+        ctrl.addWidget(self._btn_2x)
+
+        self._btn_4x = QPushButton("4×")
+        self._btn_4x.setFixedWidth(44)
+        self._btn_4x.setToolTip("Quadruple battle speed (Key: 4)")
+        self._btn_4x.clicked.connect(lambda _c=False: self._set_speed(4.0, persist=True))
+        ctrl.addWidget(self._btn_4x)
+
+        self._btn_pause = QPushButton("⏸ Pause")
+        self._btn_pause.setFixedWidth(84)
+        self._btn_pause.setToolTip("Pause or Resume battle (Key: Space)")
+        self._btn_pause.clicked.connect(self._toggle_pause)
+        ctrl.addWidget(self._btn_pause)
+
+        self._btn_skip = QPushButton("Skip >>")
+        self._btn_skip.setToolTip("Fast-forward to end & reveal full Action Log (Key: S)")
+        self._btn_skip.clicked.connect(self.skip_to_end)
+        ctrl.addWidget(self._btn_skip)
+
+        self._btn_replay = QPushButton("↻ Replay")
+        self._btn_replay.setToolTip("Rewatch this battle (Key: R)")
+        self._btn_replay.clicked.connect(self._restart_replay)
+        self._btn_replay.setVisible(False)
+        ctrl.addWidget(self._btn_replay)
+
+        self._btn_continue = QPushButton("Continue →")
+        self._btn_continue.setObjectName("primaryBtn")
+        self._btn_continue.setToolTip("Close arena and claim spoils (Key: Enter)")
+        self._btn_continue.clicked.connect(self._on_continue_clicked)
+        self._btn_continue.setVisible(False)
+        ctrl.addWidget(self._btn_continue)
+
+        lay.addLayout(ctrl)
+
+        # Compact Bottom Scrollable Color-Coded Action Log
+        self._log_box = QTextEdit(self)
+        self._log_box.setReadOnly(True)
+        self._log_box.setFixedHeight(144)
+        self._log_box.setStyleSheet(
+            "QTextEdit { background-color: #0D121B; color: #CBD5E1; border: 1px solid #2C374F; "
+            "border-radius: 7px; padding: 5px 8px; font-family: 'Segoe UI', sans-serif; font-size: 11px; }"
+        )
+        lay.addWidget(self._log_box)
+
+        self._beat_timer = QTimer(self)
+        self._beat_timer.timeout.connect(self._step_next_event)
+
+        self._frame_timer = QTimer(self)
+        self._frame_timer.setInterval(18)
+        self._frame_timer.timeout.connect(self._tick_frame)
+
+        self._set_speed(self._speed, persist=False)
+        self._log_opening_header()
+        self._frame_timer.start()
+        if self._events:
+            QTimer.singleShot(380, self._step_next_event)
+        else:
+            QTimer.singleShot(300, self._complete)
+
+    def _log_opening_header(self) -> None:
+        self._log_box.clear()
+        self._last_logged_round = 0
+        foes_str = ", ".join(e.get("name", "Foe") for e in self._init_enemies)
+        self._append_log_html(
+            f"<span style='color:#F6C85F; font-weight:700;'>⚔ Battle Start:</span> "
+            f"<span style='color:#E2E8F0;'>{html.escape(foes_str)}</span>"
+        )
+
+    def _append_log_html(self, fragment: str) -> None:
+        self._log_box.append(fragment)
+        sb = self._log_box.verticalScrollBar()
+        if sb is not None:
+            sb.setValue(sb.maximum())
+
+    def _log_event(self, ev: dict[str, Any]) -> None:
+        rnd = int(ev.get("round", 0))
+        if rnd > 0 and rnd != self._last_logged_round:
+            self._last_logged_round = rnd
+            self._append_log_html(
+                f"<span style='color:#64748B; font-weight:700;'>── Round {rnd} ──</span>"
+            )
+        kind = str(ev.get("kind", ""))
+        col = str(ev.get("color", "#CBD5E1"))
+        icon = {
+            "attack": "⚔",
+            "skill": "★",
+            "heal": "♥",
+            "dodge": "💨",
+            "dot": "☠",
+            "stun": "⚡",
+            "thorns": "✿",
+            "boss_trait": "♛",
+            "enemy_attack": "🗡",
+            "enemy_skill": "◈",
+            "enrage": "🔥",
+            "ko_shield": "🛡",
+        }.get(kind, "•")
+        bold = " font-weight:700;" if (ev.get("is_crit") or kind in ("skill", "boss_trait", "heal", "enrage")) else ""
+        label_esc = html.escape(str(ev.get("label", "")))
+        self._append_log_html(f"<span style='color:{col};{bold}'>{icon} {label_esc}</span>")
+
+    def _set_speed(self, mult: float, persist: bool = False) -> None:
+        self._speed = mult
+        if persist and self._on_speed_changed is not None:
+            self._on_speed_changed(mult)
+        n = max(1, len(self._events))
+        # Adaptive pacing: snappier ~600ms/action in large 5-enemy swarms, weighty ~920ms in smaller clashes
+        if n >= 32:
+            base_ms = 610
+        elif n >= 20:
+            base_ms = 760
+        else:
+            base_ms = 940
+        self._beat_ms = max(150, int(base_ms / self._speed))
+        self._beat_timer.setInterval(self._beat_ms)
+
+        for b, val in ((self._btn_1x, 1.0), (self._btn_2x, 2.0), (self._btn_4x, 4.0)):
+            b.setObjectName("primaryBtn" if abs(mult - val) < 0.01 else "")
+            b.style().unpolish(b)
+            b.style().polish(b)
+
+    def handle_key_press(self, key: int) -> bool:
+        """Keyboard shortcuts for snappy Campfire battles (Space/1/2/4/S/R/Enter)."""
+        if key == Qt.Key.Key_1:
+            self._set_speed(1.0, persist=True)
+            return True
+        if key == Qt.Key.Key_2:
+            self._set_speed(2.0, persist=True)
+            return True
+        if key in (Qt.Key.Key_3, Qt.Key.Key_4):
+            self._set_speed(4.0, persist=True)
+            return True
+        if key == Qt.Key.Key_Space and not self._finished:
+            self._toggle_pause()
+            return True
+        if key == Qt.Key.Key_S and not self._finished:
+            self.skip_to_end()
+            return True
+        if key == Qt.Key.Key_R and self._finished:
+            self._restart_replay()
+            return True
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self._finished:
+            self._on_continue_clicked()
+            return True
+        return False
+
+    def _toggle_pause(self) -> None:
+        if self._finished:
+            return
+        self._paused = not self._paused
+        if self._paused:
+            self._beat_timer.stop()
+            self._btn_pause.setText("▶ Resume")
+            self._progress_lbl.setText(f"⏸ Paused • Action {self._index} / {len(self._events)}")
+        else:
+            self._btn_pause.setText("⏸ Pause")
+            if self._index < len(self._events):
+                self._beat_timer.start()
+
+    def _tick_frame(self) -> None:
+        if self._paused:
+            return
+        dt_step = 18.0 / max(140.0, float(self._beat_ms) * 0.92)
+        self._canvas.tick_animation(dt_step)
+
+    def _step_next_event(self) -> None:
+        if self._finished or self._paused:
+            return
+        if self._index >= len(self._events):
+            self._complete()
+            return
+        ev = self._events[self._index]
+        self._index += 1
+        self._canvas.trigger_event(ev, immediate=False)
+        self._log_event(ev)
+        rnd = int(ev.get("round", 1))
+        self._progress_lbl.setText(f"Round {rnd}  •  Action {self._index} / {len(self._events)}")
+        if not self._beat_timer.isActive():
+            self._beat_timer.start()
+
+    def skip_to_end(self) -> None:
+        if self._finished:
+            return
+        self._paused = False
+        # Populate every remaining event into the scrollable Action Log so nothing is missed!
+        while self._index < len(self._events):
+            ev = self._events[self._index]
+            self._index += 1
+            self._log_event(ev)
+        if self._events:
+            self._canvas.trigger_event(self._events[-1], immediate=True)
+        self._complete()
+
+    def _build_mvp_text(self) -> str:
+        summary = self._replay.get("combat_summary") or []
+        if not summary:
+            return ""
+        parts: list[str] = []
+        for s in summary:
+            bits = [f"{int(s.get('damage_dealt', 0))} DMG"]
+            if s.get("kills", 0) > 0:
+                bits.append(f"{int(s['kills'])} KO")
+            if s.get("healing_done", 0) > 0:
+                bits.append(f"{int(s['healing_done'])} Heal")
+            if s.get("damage_mitigated", 0) > 0:
+                bits.append(f"{int(s['damage_mitigated'])} Blocked")
+            ko_mark = " (KO)" if not s.get("alive", True) else ""
+            parts.append(f"{s.get('short_name', s.get('name', 'Hero'))}{ko_mark}: {' · '.join(bits)}")
+        return "📊 Battle Stats  —  " + "   |   ".join(parts)
+
+    def _complete(self) -> None:
+        if self._finished:
+            return
+        self._finished = True
+        self._paused = False
+        self._beat_timer.stop()
+
+        won = bool(self._replay.get("victory", False))
+        rounds_n = int(self._replay.get("rounds", 0))
+        if won:
+            end_banner = f"★ VICTORY in {rounds_n} Round(s)! — Review the Action Log or click Continue →"
+            self._canvas.set_end_banner(end_banner, "#6BBF7A")
+            self._progress_lbl.setText("★ VICTORY! Click Continue → to claim spoils.")
+            self._append_log_html(
+                f"<span style='color:#6BBF7A; font-weight:800;'>★ VICTORY after {rounds_n} round(s)!</span>"
+            )
+        else:
+            end_banner = f"☠ SQUAD FALLEN (Round {rounds_n}) — Review the Action Log or click Continue →"
+            self._canvas.set_end_banner(end_banner, "#FF5A67")
+            self._progress_lbl.setText("☠ SQUAD FALLEN — Click Continue → to regroup.")
+            self._append_log_html(
+                f"<span style='color:#FF5A67; font-weight:800;'>☠ SQUAD FALLEN on Round {rounds_n}.</span>"
+            )
+
+        mvp_txt = self._build_mvp_text()
+        if mvp_txt:
+            self._mvp_lbl.setText(mvp_txt)
+            self._mvp_frame.setVisible(True)
+
+        # Stay open at end! Swap Pause/Skip for Replay + Continue ->
+        self._btn_pause.setVisible(False)
+        self._btn_skip.setVisible(False)
+        self._btn_replay.setVisible(True)
+        self._btn_continue.setVisible(True)
+
+    def _restart_replay(self) -> None:
+        self._beat_timer.stop()
+        self._finished = False
+        self._paused = False
+        self._index = 0
+        self._mvp_frame.setVisible(False)
+        self._btn_pause.setText("⏸ Pause")
+        self._btn_pause.setVisible(True)
+        self._btn_skip.setVisible(True)
+        self._btn_replay.setVisible(False)
+        self._btn_continue.setVisible(False)
+        self._canvas.set_snapshot(
+            biome_id=str(self._replay.get("biome_id", "ashen_steppe")),
+            heroes=list(self._replay.get("initial_heroes", [])),
+            enemies=self._init_enemies,
+            banner_text=self._start_banner,
+        )
+        self._log_opening_header()
+        if not self._frame_timer.isActive():
+            self._frame_timer.start()
+        if self._events:
+            QTimer.singleShot(320, self._step_next_event)
+        else:
+            QTimer.singleShot(250, self._complete)
+
+    def _on_continue_clicked(self) -> None:
+        self.stop_timers()
+        self._on_finished()
+
+    def stop_timers(self) -> None:
+        self._beat_timer.stop()
+        self._frame_timer.stop()

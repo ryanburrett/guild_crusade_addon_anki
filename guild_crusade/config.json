@@ -8,9 +8,13 @@
   "hud_corner": "bottom_right",
   "margin_x": 24,
   "margin_y": 72,
+  "turn_box_rel_x": null,
+  "turn_box_rel_y": null,
   "hotkey": "Ctrl+Shift+G",
   "comet_enabled": true,
   "comet_min_cooldown": 90,
   "comet_max_rate_pct": 1.0,
-  "comet_duration_ms": 1600
+  "comet_duration_ms": 1600,
+  "battle_speed": 1.0,
+  "debug_mode": false
 }

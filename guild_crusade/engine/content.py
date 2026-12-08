@@ -1,9 +1,10 @@
-"""Static multi-year campaign content tables for Guild Crusade."""
+"""Static multi-year campaign content: 8 Heroes (with full RPG stats, Skills & Mythic Heirlooms),
+8 Biomes (with Boss Traits), 22 Relics, 6 Citadel Districts, 4 Great Wonders."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Optional
 
 
 @dataclass(frozen=True)
@@ -11,24 +12,52 @@ class GuildClassDef:
     class_id: str
     name: str
     role: str
+    tier: str  # "core" | "prestige"
+    # Core 5 RPG Combat Stats at Rank 1
+    base_hp: int
+    base_atk: int
+    base_def: int
+    base_crit: float   # 0.10 = 10%
+    base_dodge: float  # 0.08 = 8%
+    aggro_weight: float  # Tanks ~2.2, Bruisers ~1.6, Backline ~0.8
+    def_per_rank: int
+    # Signature Skill + Evolved Awakening (Ultra-Rare Permanent Find)
+    skill_id: str
+    skill_name: str
+    skill_cooldown: int
+    skill_desc: str
+    awakened_skill_name: str
+    awakened_skill_desc: str
+    # Ultra-Rare Permanent Signature Mythic Weapon
+    mythic_weapon_name: str
+    mythic_weapon_desc: str
+    mythic_weapon_atk: int
+    mythic_weapon_hp: int
+    mythic_weapon_crit: float
+    # Anki Campaign Economy Passives
+    stat_tags: tuple[str, ...]
     description: str
     unlock_insight: int
     unlock_gold: int
-    # Per-rank bonuses (applied when in active 3-hero party)
-    boss_power: float = 0.0
+    post_skirmish_heal: int = 0
+    post_skirmish_heal_pct: float = 0.0
     gold_mult: float = 0.0
     grit_mult: float = 0.0
     insight_mult: float = 0.0
     salvage_mult: float = 0.0
     flow_bonus: float = 0.0
+    shop_discount: float = 0.0
+    comet_bonus: float = 0.0
+    rare_relic_bonus: float = 0.0
 
 
 @dataclass(frozen=True)
 class RelicDef:
     relic_id: str
     name: str
-    rarity: str  # "common" | "uncommon" | "rare" | "mythic"
+    rarity: str
     cost_gold: int
+    stat_tags: tuple[str, ...]
     description: str
     effects: dict[str, float] = field(default_factory=dict)
 
@@ -37,11 +66,12 @@ class RelicDef:
 class ShrineChoiceDef:
     choice_id: str
     label: str
+    stat_tags: tuple[str, ...]
     description: str
     cost: dict[str, float] = field(default_factory=dict)
     reward: dict[str, float] = field(default_factory=dict)
+    hp_delta: int = 0
     grant_relic_rarity: str = ""
-    grant_boon: tuple[str, int] = ("", 0)
     boss_damage_pct: float = 0.0
 
 
@@ -58,11 +88,11 @@ class DistrictDef:
     district_id: str
     name: str
     subtitle: str
-    primary_resource: str  # "gold" | "grit" | "insight" | "salvage"
+    primary_resource: str
     base_cost: dict[str, float]
     cost_growth: float
     max_level: int
-    effect_summary: str
+    stat_tag: str
 
 
 @dataclass(frozen=True)
@@ -71,6 +101,7 @@ class WonderDef:
     name: str
     description: str
     total_salvage_required: int
+    stat_tags: tuple[str, ...]
     passive_summary: str
     effects: dict[str, float] = field(default_factory=dict)
 
@@ -82,168 +113,379 @@ class BiomeDef:
     accent_hex: str
     bg_tint_hex: str
     boss_titles: tuple[str, ...]
+    boss_trait_id: str
+    boss_trait_name: str
+    boss_trait_desc: str
 
+
+@dataclass(frozen=True)
+class EnemyArchetypeDef:
+    archetype_id: str
+    label: str
+    row: str  # "front" | "back"
+    hp_mult: float
+    atk_mult: float
+    def_mult: float
+    crit: float
+    dodge: float
+    aggro_weight: float
+    vfx: str
+    kit_desc: str
+
+
+ENEMY_ARCHETYPES: dict[str, EnemyArchetypeDef] = {
+    "raider": EnemyArchetypeDef(
+        "raider", "Raider", "front",
+        hp_mult=1.00, atk_mult=1.00, def_mult=1.00, crit=0.09, dodge=0.05, aggro_weight=1.3,
+        vfx="enemy_strike", kit_desc="Frontline bruiser; Sunder Strikes deal +35% bonus damage to Shields.",
+    ),
+    "brute": EnemyArchetypeDef(
+        "brute", "Brute", "front",
+        hp_mult=1.35, atk_mult=0.90, def_mult=1.35, crit=0.06, dodge=0.02, aggro_weight=2.1,
+        vfx="enemy_strike", kit_desc="Reactively Guards wounded or Marked allies; uses Crushing Blow when alone.",
+    ),
+    "marksman": EnemyArchetypeDef(
+        "marksman", "Marksman", "back",
+        hp_mult=0.72, atk_mult=1.10, def_mult=0.65, crit=0.20, dodge=0.12, aggro_weight=0.7,
+        vfx="enemy_arrow", kit_desc="Snipes Healers & low-DEF backliners; fires Armor-Piercing Bodkin Shots into Taunt.",
+    ),
+    "hex_shaman": EnemyArchetypeDef(
+        "hex_shaman", "Hex-Shaman", "back",
+        hp_mult=0.78, atk_mult=0.86, def_mult=0.72, crit=0.08, dodge=0.08, aggro_weight=0.75,
+        vfx="enemy_hex", kit_desc="Emergency-mends hurt allies, cleanses heavy Venom, or curses Heroes with Anti-Heal Bog Hex.",
+    ),
+    "stalker": EnemyArchetypeDef(
+        "stalker", "Stalker", "front",
+        hp_mult=0.76, atk_mult=1.02, def_mult=0.65, crit=0.16, dodge=0.18, aggro_weight=0.95,
+        vfx="enemy_strike", kit_desc="High-dodge predator; pounces on wounded (<40% HP) Heroes with Blood-Scent Strikes.",
+    ),
+    "boss_guard": EnemyArchetypeDef(
+        "boss_guard", "Boss Guard", "front",
+        hp_mult=1.15, atk_mult=0.92, def_mult=1.22, crit=0.10, dodge=0.05, aggro_weight=1.8,
+        vfx="enemy_strike", kit_desc="Elite Boss Escort intercepting to Guard wounded/Marked Bosses.",
+    ),
+}
+
+
+CORE_STARTER_IDS: tuple[str, ...] = (
+    "vanguard",
+    "archivist",
+    "cartographer",
+    "alchemist",
+    "sentinel",
+)
+
+PRESTIGE_CLASS_IDS: tuple[str, ...] = (
+    "chronomancer",
+    "siegebreaker",
+    "astral_warden",
+)
 
 GUILD_CLASSES: dict[str, GuildClassDef] = {
     "vanguard": GuildClassDef(
         class_id="vanguard",
         name="Iron Vanguard",
-        role="Bulwark & Siege",
-        description="Bolsters Party Siege Power and extracts extra Grit from Hard & high-difficulty cards.",
-        unlock_insight=0,
-        unlock_gold=0,
-        boss_power=18.0,
+        role="Frontline Tank",
+        tier="core",
+        base_hp=125, base_atk=16, base_def=9, base_crit=0.10, base_dodge=0.05,
+        aggro_weight=2.4, def_per_rank=2,
+        skill_id="aegis_bulwark",
+        skill_name="Aegis Bulwark",
+        skill_cooldown=2,
+        skill_desc="Shield-slams for 135% ATK, gains a heavy Shield, and Taunts ALL living enemies.",
+        awakened_skill_name="Aegis Bastion",
+        awakened_skill_desc="AWAKENED: Shield-slams for 165% ATK and shields ALL 3 allies while Taunting every foe.",
+        mythic_weapon_name="Sunforged Bulwark",
+        mythic_weapon_desc="+45 HP, +8 ATK, +4% Crit; starts every battle with +25 Shield.",
+        mythic_weapon_atk=8, mythic_weapon_hp=45, mythic_weapon_crit=0.04,
+        stat_tags=("Frontline Tank", "+14% Grit", "All-Foe Taunt"),
+        description="Steadfast shieldbearer drawing enemy blows and boosting Grit.",
+        unlock_insight=120, unlock_gold=160,
         grit_mult=0.14,
     ),
     "archivist": GuildClassDef(
         class_id="archivist",
         name="Grand Archivist",
-        role="Lore & Research",
-        description="Amplifies Insight harvested from honest Again answers and high-difficulty cards.",
-        unlock_insight=0,
-        unlock_gold=0,
-        boss_power=10.0,
-        insight_mult=0.18,
+        role="Armor-Shred Mage",
+        tier="core",
+        base_hp=88, base_atk=20, base_def=4, base_crit=0.16, base_dodge=0.10,
+        aggro_weight=0.8, def_per_rank=1,
+        skill_id="arcane_shatter",
+        skill_name="Arcane Shatter",
+        skill_cooldown=2,
+        skill_desc="Blasts primary foe for 145% ATK (piercing DEF & shredding Armor) and splashes shards onto 2 other foes.",
+        awakened_skill_name="Runic Cataclysm",
+        awakened_skill_desc="AWAKENED: 185% ATK piercing blast + heavy Armor shred & arcane splash across ALL foes.",
+        mythic_weapon_name="Whispering Grimoire",
+        mythic_weapon_desc="+20 HP, +12 ATK, +6% Crit; Arcane Shatter shreds double Armor.",
+        mythic_weapon_atk=12, mythic_weapon_hp=20, mythic_weapon_crit=0.06,
+        stat_tags=("AoE Armor Shred", "+20% Insight", "+6% Rare Relics"),
+        description="Channeler of forgotten lore extracting rich Insight from Again reviews.",
+        unlock_insight=120, unlock_gold=160,
+        insight_mult=0.20, rare_relic_bonus=0.06,
     ),
     "cartographer": GuildClassDef(
         class_id="cartographer",
         name="Wayfinder Cartographer",
-        role="Reclamation & Overdue",
-        description="Squeezes extra Salvage from overdue backlog cards and multi-year mature cards.",
-        unlock_insight=0,
-        unlock_gold=0,
-        boss_power=10.0,
-        salvage_mult=0.18,
+        role="High-Crit Striker",
+        tier="core",
+        base_hp=90, base_atk=21, base_def=4, base_crit=0.24, base_dodge=0.16,
+        aggro_weight=0.85, def_per_rank=1,
+        skill_id="mark_volley",
+        skill_name="Mark & Volley",
+        skill_cooldown=2,
+        skill_desc="Marks primary foe (+25% dmg taken for 2 rounds) and fires a high-crit volley hitting up to 3 enemies.",
+        awakened_skill_name="Deadeye Horizon",
+        awakened_skill_desc="AWAKENED: Guaranteed Critical Volley hitting up to 3 enemies + Marks primary for 3 rounds.",
+        mythic_weapon_name="Comet-Glass Longbow",
+        mythic_weapon_desc="+20 HP, +11 ATK, +10% Crit; critical hits deal 2.0× damage.",
+        mythic_weapon_atk=11, mythic_weapon_hp=20, mythic_weapon_crit=0.10,
+        stat_tags=("Multi-Volley Crit", "+20% Salvage", "Marks Target"),
+        description="Eagle-eyed scout marking weak points and harvesting overdue Salvage.",
+        unlock_insight=120, unlock_gold=160,
+        salvage_mult=0.20,
     ),
     "alchemist": GuildClassDef(
         class_id="alchemist",
         name="Gilded Alchemist",
-        role="Commerce & Synthesis",
-        description="Boosts Gold flow and improves Shop efficiency across long expeditions.",
-        unlock_insight=180,
-        unlock_gold=260,
-        boss_power=11.0,
-        gold_mult=0.18,
+        role="Venom & Debuffer",
+        tier="core",
+        base_hp=94, base_atk=17, base_def=5, base_crit=0.14, base_dodge=0.12,
+        aggro_weight=0.9, def_per_rank=1,
+        skill_id="blight_flask",
+        skill_name="Blight Flask",
+        skill_cooldown=2,
+        skill_desc="Hurls corrosive venom splashing up to 3 enemies with damage + stacking Poison DoT each round.",
+        awakened_skill_name="Alchemical Plaguesurge",
+        awakened_skill_desc="AWAKENED: Splashes heavy Venom onto up to 3 foes AND detonates existing Poison instantly.",
+        mythic_weapon_name="Gilded Blight-Censer",
+        mythic_weapon_desc="+28 HP, +10 ATK, +5% Crit; Poison stacks deal +40% damage.",
+        mythic_weapon_atk=10, mythic_weapon_hp=28, mythic_weapon_crit=0.05,
+        stat_tags=("Splash Venom", "+20% Gold", "-8% Shop Cost"),
+        description="Alchemist melting Swarms and high-HP Bosses with venom while boosting Gold.",
+        unlock_insight=140, unlock_gold=180,
+        gold_mult=0.20, shop_discount=0.08,
     ),
+    "sentinel": GuildClassDef(
+        class_id="sentinel",
+        name="Lantern Sentinel",
+        role="Healer & Support",
+        tier="core",
+        base_hp=105, base_atk=14, base_def=6, base_crit=0.12, base_dodge=0.08,
+        aggro_weight=1.1, def_per_rank=1,
+        skill_id="beacon_mend",
+        skill_name="Beacon Mend",
+        skill_cooldown=3,
+        skill_desc="Heals the most wounded ally (+25% Shield) AND fires a Radiant Smite (55% ATK, 20% DEF pierce) at the primary foe. Repeated casts suffer mild Healing Fatigue.",
+        awakened_skill_name="Sanctuary Dawn",
+        awakened_skill_desc="AWAKENED: Heals ALL wounded living allies (+25% Shield on lowest HP) AND blasts the primary foe with Radiant Smite (75% ATK, 20% DEF pierce).",
+        mythic_weapon_name="Dawnbreaker Beacon",
+        mythic_weapon_desc="+35 HP, +7 ATK, +5% Crit; heals are +35% stronger.",
+        mythic_weapon_atk=7, mythic_weapon_hp=35, mythic_weapon_crit=0.05,
+        stat_tags=("Healer + Smite", "+16% Flow", "+12% Insight"),
+        description="Watchman sustaining party Vitality through brutal Regions while channeling Insight and Flow.",
+        unlock_insight=140, unlock_gold=180,
+        post_skirmish_heal_pct=0.06,
+        flow_bonus=0.16, gold_mult=0.08, insight_mult=0.12,
+    ),
+    # 3 Prestige Citadel Classes
     "chronomancer": GuildClassDef(
         class_id="chronomancer",
         name="Chronomancer",
-        role="Flow & Cadence",
-        description="Accelerates Flow State buildup and strengthens Deep Flow loot bonuses.",
-        unlock_insight=320,
-        unlock_gold=420,
-        boss_power=12.0,
-        flow_bonus=0.20,
-        insight_mult=0.08,
+        role="Prestige • Haste",
+        tier="prestige",
+        base_hp=96, base_atk=20, base_def=5, base_crit=0.18, base_dodge=0.15,
+        aggro_weight=0.85, def_per_rank=1,
+        skill_id="time_warp",
+        skill_name="Time Warp",
+        skill_cooldown=2,
+        skill_desc="Strikes for 125% ATK and grants your strongest ally an immediate bonus attack.",
+        awakened_skill_name="Temporal Cascade",
+        awakened_skill_desc="AWAKENED: Strikes for 145% ATK and grants TWO allies immediate bonus attacks.",
+        mythic_weapon_name="Chrono-Astrolabe Staff",
+        mythic_weapon_desc="+26 HP, +12 ATK, +7% Crit; +8% party Dodge.",
+        mythic_weapon_atk=12, mythic_weapon_hp=26, mythic_weapon_crit=0.07,
+        stat_tags=("Bonus Attacks", "+26% Flow", "+15% Insight"),
+        description="Bends battle tempo to trigger extra ally strikes and amplify Deep Flow.",
+        unlock_insight=300, unlock_gold=380,
+        flow_bonus=0.26, insight_mult=0.15,
     ),
     "siegebreaker": GuildClassDef(
         class_id="siegebreaker",
         name="Obsidian Siegebreaker",
-        role="Boss Executioner",
-        description="Massive Siege Power against Region Bosses and converts Grit into boss damage.",
-        unlock_insight=480,
-        unlock_gold=600,
-        boss_power=32.0,
-        grit_mult=0.10,
-        salvage_mult=0.08,
+        role="Prestige • Bruiser",
+        tier="prestige",
+        base_hp=135, base_atk=25, base_def=8, base_crit=0.15, base_dodge=0.05,
+        aggro_weight=1.9, def_per_rank=2,
+        skill_id="molten_shatter",
+        skill_name="Molten Shatter",
+        skill_cooldown=3,
+        skill_desc="Crushes primary foe for 185% ATK and unleashes a molten shockwave cleaving & weakening other foes.",
+        awakened_skill_name="Cataclysmic Anvil",
+        awakened_skill_desc="AWAKENED: Devastating 225% ATK slam (65% Stun on primary) + molten cleave across ALL foes.",
+        mythic_weapon_name="Volcanic World-Cleaver",
+        mythic_weapon_desc="+40 HP, +16 ATK, +6% Crit; heavy strikes ignore 30% DEF.",
+        mythic_weapon_atk=16, mythic_weapon_hp=40, mythic_weapon_crit=0.06,
+        stat_tags=("Cleave Bruiser", "+15% Grit", "Weakens Foes"),
+        description="Volcanic juggernaut shattering Bosses & Swarms with molten warhammer shockwaves.",
+        unlock_insight=420, unlock_gold=520,
+        grit_mult=0.15, salvage_mult=0.08,
+    ),
+    "astral_warden": GuildClassDef(
+        class_id="astral_warden",
+        name="Astral Warden",
+        role="Prestige • Executioner",
+        tier="prestige",
+        base_hp=108, base_atk=24, base_def=6, base_crit=0.22, base_dodge=0.14,
+        aggro_weight=1.0, def_per_rank=1,
+        skill_id="starfall_smite",
+        skill_name="Starfall Smite",
+        skill_cooldown=2,
+        skill_desc="Calls down 160% ATK cosmic true damage (ignores all DEF), +25% vs. Bosses.",
+        awakened_skill_name="Supernova Verdict",
+        awakened_skill_desc="AWAKENED: 215% ATK true damage (+35% vs. Bosses) and heals self for 20% of damage.",
+        mythic_weapon_name="Cometforged Halberd",
+        mythic_weapon_desc="+30 HP, +15 ATK, +8% Crit; +15% true-damage bonus on crits.",
+        mythic_weapon_atk=15, mythic_weapon_hp=30, mythic_weapon_crit=0.08,
+        stat_tags=("True Damage", "+35% Comets", "+22% Salvage"),
+        description="Celestial executioner slicing through armored Bosses and hunting ≤1% Comets.",
+        unlock_insight=460, unlock_gold=560,
+        salvage_mult=0.22, comet_bonus=0.35, rare_relic_bonus=0.14,
     ),
 }
 
 RELICS: dict[str, RelicDef] = {
-    # Common
+    # --- 8 Common Relics: strictly 1 clean, unmistakable buff each ---
+    "whetstone_charm": RelicDef(
+        "whetstone_charm", "Whetstone Charm", "common", 55,
+        ("+2 Hero ATK",), "Adds +2 Attack to every Hero in your party for this Continent.",
+        {"party_atk": 2.0},
+    ),
+    "iron_pauldron": RelicDef(
+        "iron_pauldron", "Iron Pauldron", "common", 55,
+        ("+2 Hero DEF",), "Adds +2 Defense to every Hero, reducing incoming enemy hits.",
+        {"armor_bonus": 2.0},
+    ),
+    "campfire_kettle": RelicDef(
+        "campfire_kettle", "Campfire Kettle", "common", 55,
+        ("+12 Hero HP",), "Increases every Hero's Max HP by +12 for this Continent.",
+        {"max_hp_bonus": 12.0},
+    ),
     "brass_compass": RelicDef(
         "brass_compass", "Brass Compass", "common", 55,
-        "+12% Salvage from overdue & mature cards.", {"salvage_mult": 0.12},
+        ("+4% Crit Chance",), "Increases every Hero's Critical Hit chance by +4%.",
+        {"crit_bonus": 0.04},
     ),
-    "whetstone_charm": RelicDef(
-        "whetstone_charm", "Whetstone Charm", "common", 50,
-        "+14% Grit from Hard & tough reviews.", {"grit_mult": 0.14},
+    "merchant_seal": RelicDef(
+        "merchant_seal", "Merchant's Wax Seal", "common", 50,
+        ("+16% Gold Yield",), "Grants +16% more Gold from every Anki card you review.",
+        {"gold_mult": 0.16},
     ),
     "ink_stained_quill": RelicDef(
         "ink_stained_quill", "Ink-Stained Quill", "common", 50,
-        "+15% Insight from Again & difficult cards.", {"insight_mult": 0.15},
-    ),
-    "merchant_seal": RelicDef(
-        "merchant_seal", "Merchant's Wax Seal", "common", 55,
-        "+12% Gold earned on all reviews.", {"gold_mult": 0.12},
-    ),
-    "campfire_kettle": RelicDef(
-        "campfire_kettle", "Campfire Kettle", "common", 60,
-        "+15% faster Flow State buildup.", {"flow_gain_bonus": 0.15},
-    ),
-    "iron_pauldron": RelicDef(
-        "iron_pauldron", "Iron Pauldron", "common", 60,
-        "+18 Party Siege Power vs. Region Bosses.", {"boss_power": 18.0},
+        ("+18% Insight Yield",), "Grants +18% more Insight from Again & difficult card reviews.",
+        {"insight_mult": 0.18},
     ),
     "lantern_oil": RelicDef(
-        "lantern_oil", "Amber Lantern Oil", "common", 65,
-        "+8% Gold and +8% Insight on every review.", {"gold_mult": 0.08, "insight_mult": 0.08},
+        "lantern_oil", "Amber Lantern Oil", "common", 50,
+        ("+18% Grit Yield",), "Grants +18% more Grit from Hard & tough reviews.",
+        {"grit_mult": 0.18},
     ),
     "salvager_hook": RelicDef(
-        "salvager_hook", "Salvager's Hook", "common", 60,
-        "+15% extra overdue backlog yield.", {"overdue_mult": 0.15},
+        "salvager_hook", "Salvager's Hook", "common", 55,
+        ("+22% Overdue Salvage",), "Grants +22% bonus Salvage whenever you clear overdue cards.",
+        {"overdue_mult": 0.22},
     ),
-    # Uncommon
-    "silver_astrolabe": RelicDef(
-        "silver_astrolabe", "Silver Astrolabe", "uncommon", 95,
-        "+18% Salvage and +10% Gold across the Continent.", {"salvage_mult": 0.18, "gold_mult": 0.10},
-    ),
-    "scholars_monocle": RelicDef(
-        "scholars_monocle", "Scholar's Monocle", "uncommon", 90,
-        "+25% Insight and +10 Party Siege Power.", {"insight_mult": 0.25, "boss_power": 10.0},
+    # --- 6 Uncommon Relics: strictly 1 stronger focused buff each ---
+    "guild_banner": RelicDef(
+        "guild_banner", "Guild Battle Standard", "uncommon", 95,
+        ("+4 Hero ATK",), "Rallies the squad with +4 Attack for every Hero.",
+        {"party_atk": 4.0},
     ),
     "tempered_buckler": RelicDef(
         "tempered_buckler", "Tempered Buckler", "uncommon", 95,
-        "+24% Grit and +24 Party Siege Power.", {"grit_mult": 0.24, "boss_power": 24.0},
+        ("+14 Start Shield",), "Every Hero begins each battle with a +14 damage-absorbing Shield.",
+        {"start_shield": 14.0},
+    ),
+    "scholars_monocle": RelicDef(
+        "scholars_monocle", "Scholar's Monocle", "uncommon", 90,
+        ("+12% Skill Power",), "Boosts the damage, shields, and heals of all Hero Signature Skills by +12%.",
+        {"skill_mult": 0.12},
     ),
     "wayfarer_cloak": RelicDef(
-        "wayfarer_cloak", "Wayfarer's Cloak", "uncommon", 100,
-        "12% discount in Outpost Shops & +12% Flow gain.", {"shop_discount": 0.12, "flow_gain_bonus": 0.12},
+        "wayfarer_cloak", "Wayfarer's Cloak", "uncommon", 90,
+        ("+6% Dodge Chance",), "Gives every Hero +6% Dodge chance to evade incoming enemy strikes.",
+        {"dodge_bonus": 0.06},
+    ),
+    "silver_astrolabe": RelicDef(
+        "silver_astrolabe", "Silver Astrolabe", "uncommon", 95,
+        ("+28% Salvage Yield",), "Grants +28% more Salvage across all reviews and overdue cards.",
+        {"salvage_mult": 0.28},
     ),
     "hourglass_vial": RelicDef(
-        "hourglass_vial", "Hourglass Vial", "uncommon", 105,
-        "+25% bonus from overdue backlog cards.", {"overdue_mult": 0.25},
+        "hourglass_vial", "Hourglass Vial", "uncommon", 90,
+        ("+30% Flow Speed",), "Builds your study Flow State +30% faster as you review cards.",
+        {"flow_gain_bonus": 0.30},
     ),
-    "guild_banner": RelicDef(
-        "guild_banner", "Guild Battle Standard", "uncommon", 110,
-        "+34 Party Siege Power and +10% Grit.", {"boss_power": 34.0, "grit_mult": 0.10},
+    "bloodfire_cleaver": RelicDef(
+        "bloodfire_cleaver", "Bloodfire Cleaver", "uncommon", 95,
+        ("+20% Attack Cleave",), "Every Hero's basic attacks splash 20% damage onto another living enemy.",
+        {"cleave_ratio": 0.20},
     ),
-    # Rare
-    "obsidian_codex": RelicDef(
-        "obsidian_codex", "Obsidian Codex", "rare", 155,
-        "+38% Insight and +18% Salvage.", {"insight_mult": 0.38, "salvage_mult": 0.18},
+    "thornmail_sigil": RelicDef(
+        "thornmail_sigil", "Thornmail Sigil", "uncommon", 90,
+        ("+6 Thorns Reflect",), "Reflects 6 damage back at any enemy that lands a hit on your Heroes.",
+        {"thorns_damage": 6.0},
+    ),
+    # --- 6 Rare Relics: 2 synergistic buffs each ---
+    "reapers_aegis": RelicDef(
+        "reapers_aegis", "Reaper's Aegis", "rare", 155,
+        ("+10 Shield on KO", "+14 Hero HP"), "Grants +14 Max HP to all Heroes and +10 Shield to the killer whenever an enemy falls.",
+        {"on_kill_shield": 10.0, "max_hp_bonus": 14.0},
     ),
     "aether_furnace": RelicDef(
-        "aether_furnace", "Aether Furnace", "rare", 160,
-        "+35% Grit and +45 Party Siege Power.", {"grit_mult": 0.35, "boss_power": 45.0},
+        "aether_furnace", "Aether Furnace", "rare", 155,
+        ("+5 Hero ATK", "+3 Hero DEF"), "Portable battle forge granting +5 Attack and +3 Defense to all Heroes.",
+        {"party_atk": 5.0, "armor_bonus": 3.0},
+    ),
+    "obsidian_codex": RelicDef(
+        "obsidian_codex", "Obsidian Codex", "rare", 155,
+        ("+16% Skill Power", "+35% Insight"), "Forbidden archive supercharging Signature Skills (+16%) and Insight (+35%).",
+        {"skill_mult": 0.16, "insight_mult": 0.35},
     ),
     "chronicle_prism": RelicDef(
-        "chronicle_prism", "Chronicle Prism", "rare", 165,
-        "+25% Flow gain and +22% Gold.", {"flow_gain_bonus": 0.25, "gold_mult": 0.22},
+        "chronicle_prism", "Chronicle Prism", "rare", 160,
+        ("+7% Crit Chance", "+25% Gold"), "Refracts study cadence into +7% Hero Crit Chance and +25% Gold.",
+        {"crit_bonus": 0.07, "gold_mult": 0.25},
     ),
     "reclaimers_crown": RelicDef(
-        "reclaimers_crown", "Reclaimer's Crown", "rare", 170,
-        "+40% overdue backlog bonus and +22% Salvage.", {"overdue_mult": 0.40, "salvage_mult": 0.22},
+        "reclaimers_crown", "Reclaimer's Crown", "rare", 165,
+        ("+20 Hero HP", "+40% Overdue Salvage"), "Bolsters every Hero by +20 Max HP and boosts Overdue Salvage by +40%.",
+        {"max_hp_bonus": 20.0, "overdue_mult": 0.40},
     ),
     "vault_ledger": RelicDef(
         "vault_ledger", "Gilded Vault Ledger", "rare", 150,
-        "+32% Gold and 15% Outpost Shop discount.", {"gold_mult": 0.32, "shop_discount": 0.15},
+        ("+32% Gold", "-18% Outpost Prices"), "Master contract granting +32% Gold and 18% cheaper Outpost shops.",
+        {"gold_mult": 0.32, "shop_discount": 0.18},
     ),
-    # Mythic
+    # --- 3 Mythic Relics: 2-3 dramatic capstone buffs each ---
     "starforged_sextant": RelicDef(
         "starforged_sextant", "Starforged Sextant", "mythic", 240,
-        "+30% to ALL four resources & +40 Siege Power.",
-        {"gold_mult": 0.30, "grit_mult": 0.30, "insight_mult": 0.30, "salvage_mult": 0.30, "boss_power": 40.0},
+        ("+6 Hero ATK", "+8% Crit", "+25% All Yields"),
+        "Celestial relic granting +6 Attack, +8% Crit Chance, and +25% to all 4 review resources.",
+        {"party_atk": 6.0, "crit_bonus": 0.08, "gold_mult": 0.25, "grit_mult": 0.25, "insight_mult": 0.25, "salvage_mult": 0.25},
     ),
     "heart_of_the_atlas": RelicDef(
-        "heart_of_the_atlas", "Heart of the Atlas", "mythic", 250,
-        "+65% overdue backlog yield, +35% Salvage, +30% Flow gain.",
-        {"overdue_mult": 0.65, "salvage_mult": 0.35, "flow_gain_bonus": 0.30},
+        "heart_of_the_atlas", "Heart of the Atlas", "mythic", 245,
+        ("+28 Hero HP", "+7% Dodge", "+55% Overdue Salvage"),
+        "Living frontier core granting +28 Max HP, +7% Dodge, and +55% Overdue Salvage.",
+        {"max_hp_bonus": 28.0, "dodge_bonus": 0.07, "overdue_mult": 0.55},
     ),
     "crown_of_endurance": RelicDef(
         "crown_of_endurance", "Crown of Endurance", "mythic", 245,
-        "+55% Insight, +40% Grit, +75 Party Siege Power.",
-        {"insight_mult": 0.55, "grit_mult": 0.40, "boss_power": 75.0},
+        ("+6 Hero ATK", "+4 Hero DEF", "+20 Start Shield"),
+        "Sovereign crown granting +6 Attack, +4 Defense, and a +20 opening battle Shield.",
+        {"party_atk": 6.0, "armor_bonus": 4.0, "start_shield": 20.0},
     ),
 }
 
@@ -251,106 +493,123 @@ SHRINE_EVENTS: tuple[ShrineEventDef, ...] = (
     ShrineEventDef(
         "sunken_archive",
         "The Sunken Archive",
-        "Your scouts uncover a flooded scriptorium sealed for centuries. Two chambers remain accessible before the tide rises.",
+        "Flooded scriptorium doors stand ajar before the rising tide.",
         (
             ShrineChoiceDef(
-                "decode_scrolls", "Transcribe the Fragile Scrolls",
-                "Gain +75 Insight & +35 Salvage.",
-                reward={"insight": 75, "salvage": 35},
+                "decode_scrolls", "Transcribe Fragile Scrolls",
+                ("+80 Insight", "+35 Salvage"),
+                "Recover ancient research before the water rises.",
+                reward={"insight": 80, "salvage": 35},
             ),
             ShrineChoiceDef(
-                "salvage_brass", "Haul the Gilded Astrolabes",
-                "Gain +110 Gold & +45 Grit.",
-                reward={"gold": 110, "grit": 45},
+                "salvage_brass", "Haul Gilded Astrolabes",
+                ("+115 Gold", "+45 Grit"),
+                "Fill your packs with heavy trade relics.",
+                reward={"gold": 115, "grit": 45},
             ),
         ),
     ),
     ShrineEventDef(
         "wandering_smith",
         "The Wandering Siege-Smith",
-        "A soot-covered artisan offers to temper your party's arms over a glowing brazier.",
+        "A glowing brazier burns beside a lone frontier anvil.",
         (
             ShrineChoiceDef(
-                "pay_temper", "Commission Master Tempering",
-                "Spend 50 Gold → Permanently weaken the Region Boss by 22% HP & gain +55 Grit.",
+                "pay_temper", "Master-Temper Weapons",
+                ("-50 Gold", "-20% Boss HP", "+60 Grit"),
+                "Weaken the Region Boss before your showdown.",
                 cost={"gold": 50},
-                reward={"grit": 55},
-                boss_damage_pct=0.22,
+                reward={"grit": 60},
+                boss_damage_pct=0.20,
             ),
             ShrineChoiceDef(
-                "trade_lore", "Share Field Notes",
-                "Gain +60 Gold & +45 Insight for free.",
-                reward={"gold": 60, "insight": 45},
+                "rest_hearth", "Rest Beside the Forge",
+                ("+40% Squad HP", "+45 Insight"),
+                "Mend every hero's wounds and trade field notes by the fire.",
+                reward={"insight": 45},
+                hp_delta=40,
             ),
         ),
     ),
     ShrineEventDef(
         "obsidian_obelisk",
         "The Obsidian Obelisk",
-        "An ancient monolith hums with forgotten memories from older expeditions.",
+        "Dark stone hums with memories of older expeditions.",
         (
             ShrineChoiceDef(
-                "commune", "Commune With the Obelisk",
-                "Gain a free Uncommon Relic immediately.",
-                grant_relic_rarity="uncommon",
+                "blood_oath", "Blood-Oath Communion",
+                ("-18% Squad HP", "Free Rare Relic"),
+                "Endure the obelisk's sting for a powerful Rare Relic.",
+                hp_delta=-18,
+                grant_relic_rarity="rare",
             ),
             ShrineChoiceDef(
-                "harvest_dust", "Harvest Resonance Shards",
-                "Gain +85 Salvage & +50 Insight.",
-                reward={"salvage": 85, "insight": 50},
+                "harvest_dust", "Harvest Resonance Dust",
+                ("+85 Salvage", "+55 Insight"),
+                "Safely gather glowing shards around the base.",
+                reward={"salvage": 85, "insight": 55},
             ),
         ),
     ),
     ShrineEventDef(
         "merchant_caravan",
         "Stranded Relic Caravan",
-        "A merchant wagon's axle snapped on the frontier ridge. They offer gratitude or rare wares.",
+        "A gilded wagon's axle snapped on the frontier ridge.",
         (
             ShrineChoiceDef(
-                "buy_crate", "Acquire Sealed Relic Crate",
-                "Spend 75 Gold → Claim a Rare Relic immediately.",
+                "buy_crate", "Buy Sealed Relic Crate",
+                ("-75 Gold", "Free Rare Relic"),
+                "Claim a guaranteed Rare Expedition Relic.",
                 cost={"gold": 75},
                 grant_relic_rarity="rare",
             ),
             ShrineChoiceDef(
-                "escort_free", "Repair Axle & Escort",
-                "Gain +90 Gold, +40 Grit & +40 Salvage.",
-                reward={"gold": 90, "grit": 40, "salvage": 40},
+                "escort_free", "Repair & Share Rations",
+                ("+85 Gold", "+35% Squad HP", "+35 Salvage"),
+                "Assist the merchants and share warm provisions.",
+                reward={"gold": 85, "salvage": 35},
+                hp_delta=35,
             ),
         ),
     ),
     ShrineEventDef(
         "watchtower_cache",
         "Forgotten Watchtower",
-        "Atop a windswept crag sits an intact Imperial signal tower stocked with supply crates.",
+        "An intact Imperial signal tower overlooks the biome.",
         (
             ShrineChoiceDef(
-                "light_beacon", "Light the Reclamation Beacon",
-                "Gain +95 Salvage & +35 Gold.",
-                reward={"salvage": 95, "gold": 35},
+                "light_beacon", "Ignite Reclamation Beacon",
+                ("+95 Salvage", "+40 Gold"),
+                "Signal Citadel scouts to drop Salvage supplies.",
+                reward={"salvage": 95, "gold": 40},
             ),
             ShrineChoiceDef(
-                "study_charts", "Claim the Old Campaign Charts",
-                "Gain +80 Insight & +55 Grit.",
-                reward={"insight": 80, "grit": 55},
+                "study_charts", "Claim Campaign Charts",
+                ("+85 Insight", "-15% Boss HP"),
+                "Uncover weaknesses in the Region Boss's defenses.",
+                reward={"insight": 85},
+                boss_damage_pct=0.15,
             ),
         ),
     ),
     ShrineEventDef(
         "echoing_vault",
         "The Echoing Vault",
-        "Stone doors part as your banner approaches. Inside lie twin pedestals of amber and iron.",
+        "Twin pedestals of amber and blackened iron gleam within.",
         (
             ShrineChoiceDef(
-                "amber_pedestal", "Claim the Amber Chalice",
-                "Gain +100 Insight & +40 Gold.",
-                reward={"insight": 100, "gold": 40},
+                "amber_pedestal", "Claim Amber Chalice",
+                ("+100 Insight", "+30% Squad HP"),
+                "Drink deeply of distilled lantern elixir.",
+                reward={"insight": 100},
+                hp_delta=30,
             ),
             ShrineChoiceDef(
-                "iron_pedestal", "Claim the Siege Standard",
-                "Deal 25% damage to the Region Boss & gain +65 Grit.",
-                reward={"grit": 65},
-                boss_damage_pct=0.25,
+                "iron_pedestal", "Claim Siege Standard",
+                ("-22% Boss HP", "+70 Grit"),
+                "Shatter the Boss's outer ward before arrival.",
+                reward={"grit": 70},
+                boss_damage_pct=0.22,
             ),
         ),
     ),
@@ -358,36 +617,52 @@ SHRINE_EVENTS: tuple[ShrineEventDef, ...] = (
 
 BIOMES: tuple[BiomeDef, ...] = (
     BiomeDef(
-        "ashen_steppe", "Ashen Steppe", "#E09F5A", "#2C241E",
+        "ashen_steppe", "Ashen Steppe", "#E09F5A", "#241D18",
         ("Cinderhorn Sovereign", "Ash-Crowned Warden", "Pyreback Colossus"),
+        "scorching_cleave", "Scorching Cleave",
+        "Every 3rd round, sweeps flames across ALL living heroes.",
     ),
     BiomeDef(
-        "sunken_archives", "Sunken Archives", "#56B6C2", "#1B282E",
+        "sunken_archives", "Sunken Archives", "#56B6C2", "#162127",
         ("Archivist of the Deep", "Tidebound Leviathan", "Ink-Veil Regent"),
+        "abyssal_undertow", "Abyssal Undertow",
+        "Strikes siphon a portion of damage dealt back as Boss Vitality.",
     ),
     BiomeDef(
-        "ironreach_peaks", "Ironreach Peaks", "#9BA8B4", "#22262B",
+        "ironreach_peaks", "Ironreach Peaks", "#9BA8B4", "#1C2026",
         ("Anvil-Breaker Titan", "Frostspire Matriarch", "Stormforged Sentinel"),
+        "molten_carapace", "Molten Carapace",
+        "High natural Armor; periodically raises a heavy Stone Shield.",
     ),
     BiomeDef(
-        "verdant_bastion", "Verdant Bastion", "#6BBF7A", "#1E2B22",
+        "verdant_bastion", "Verdant Bastion", "#6BBF7A", "#18231B",
         ("Briarheart Ancient", "Canopy Stag-Lord", "Mossbound Behemoth"),
+        "briar_thorns", "Briar Thorns",
+        "Reflects minor thorn damage back onto attackers and regenerates slowly.",
     ),
     BiomeDef(
-        "obsidian_spire", "Obsidian Spire", "#B07CE8", "#261E30",
+        "obsidian_spire", "Obsidian Spire", "#B07CE8", "#201929",
         ("Starless Arbiter", "Obsidian Imperator", "Eclipse Warden"),
+        "eclipse_nova", "Eclipse Nova",
+        "Charges dark energy for a heavy armor-piercing Eclipse Strike every 3rd round.",
     ),
     BiomeDef(
-        "amber_dunes", "Amber Dunes", "#E5C07B", "#2D271B",
+        "amber_dunes", "Amber Dunes", "#E5C07B", "#262016",
         ("Sunscarred Pharaoh", "Mirage Wyrm", "Dune-Glass Monarch"),
+        "solar_mirage", "Solar Mirage",
+        "Elusive desert veil grants bonus Dodge and searing single-target crits.",
     ),
     BiomeDef(
-        "frostveil_tundra", "Frostveil Tundra", "#7EC8E3", "#1C2630",
+        "frostveil_tundra", "Frostveil Tundra", "#7EC8E3", "#17202A",
         ("Glacier Sovereign", "Rime-Fang Alpha", "Boreal Automaton"),
+        "glacial_ward", "Glacial Ward",
+        "Begins battle encased in Frost Armor and chills heroes for steady chip damage.",
     ),
     BiomeDef(
-        "gilded_marsh", "Gilded Marsh", "#C9B063", "#26251C",
+        "gilded_marsh", "Gilded Marsh", "#C9B063", "#201F17",
         ("Fen-Crown Hydra", "Gilded Heron-King", "Mireforged Knight"),
+        "venomous_maw", "Venomous Maw",
+        "Multi-headed strikes inflict lingering Bog Venom across the party.",
     ),
 )
 
@@ -415,64 +690,40 @@ MONUMENT_NAMES: tuple[str, ...] = (
 
 CITADEL_DISTRICTS: dict[str, DistrictDef] = {
     "hall_of_heroes": DistrictDef(
-        "hall_of_heroes",
-        "Hall of Heroes",
-        "Trains your 3-hero Expedition Party for higher Siege Power.",
-        "gold",
-        {"gold": 120, "grit": 40},
-        1.42,
-        25,
-        "+12 Party Siege Power per level",
+        "hall_of_heroes", "Hall of Heroes",
+        "Trains every Hero in your roster for higher combat Vitality and Attack.",
+        "gold", {"gold": 120, "grit": 50}, 1.44, 25,
+        "+10 Hero Max HP & +2 Hero ATK per level",
     ),
     "observatory": DistrictDef(
-        "observatory",
-        "Grand Observatory",
-        "Powered by Insight from honest Again reviews. Unlocks higher relic rarities & permanent Insight gain.",
-        "insight",
-        {"insight": 90, "gold": 50},
-        1.40,
-        25,
-        "+8% Insight yield & higher Rare/Mythic shop odds per level",
+        "observatory", "Grand Observatory",
+        "Fueled by Insight from honest Again reviews. Boosts Insight & Rare/Mythic Shop odds.",
+        "insight", {"insight": 110, "salvage": 55}, 1.42, 25,
+        "+8% Insight yield & +8% Rare Relic odds per level",
     ),
     "relic_forge": DistrictDef(
-        "relic_forge",
-        "Relic Forge",
-        "Powered by Grit from Hard & tough cards. Strengthens Grit yield and boss damage.",
-        "grit",
-        {"grit": 90, "gold": 50},
-        1.40,
-        25,
-        "+8% Grit yield & +8% Boss damage per level",
+        "relic_forge", "Relic Forge",
+        "Fueled by Grit from Hard & tough reviews. Empowers Signature Skills & Critical damage.",
+        "grit", {"grit": 110, "salvage": 55}, 1.42, 25,
+        "+8% Grit yield & +8% Signature Skill power per level",
     ),
     "guildhall": DistrictDef(
-        "guildhall",
-        "Reclamation Guildhall",
-        "Powered by Salvage from overdue & mature cards. Boosts backlog Salvage yields.",
-        "salvage",
-        {"salvage": 95, "gold": 60},
-        1.42,
-        25,
-        "+10% Salvage & overdue backlog bonus per level",
+        "guildhall", "Reclamation Guildhall",
+        "Fueled by Salvage from overdue & mature cards. Amplifies backlog Salvage yields.",
+        "salvage", {"salvage": 140, "grit": 45}, 1.44, 25,
+        "+10% Salvage & +10% Overdue backlog yield per level",
     ),
     "wayfarer_market": DistrictDef(
-        "wayfarer_market",
-        "Wayfarer Market",
-        "Expands Guild commerce, raising Gold earned and lowering Outpost Shop prices.",
-        "gold",
-        {"gold": 130, "salvage": 40},
-        1.42,
-        20,
-        "+8% Gold yield & +2% Shop discount per level",
+        "wayfarer_market", "Wayfarer Market",
+        "Expands Guild trade routes, raising Gold earned and cutting Outpost Shop prices.",
+        "gold", {"gold": 130, "salvage": 50}, 1.44, 20,
+        "+8% Gold yield & -2% Outpost prices per level",
     ),
     "chronicle_vault": DistrictDef(
-        "chronicle_vault",
-        "Chronicle Vault",
-        "Preserves ancient memory. Amplifies Flow State buildup and Comet Encounter rewards.",
-        "insight",
-        {"insight": 85, "salvage": 65},
-        1.45,
-        20,
-        "+6% Flow gain & +15% Comet Encounter bonus per level",
+        "chronicle_vault", "Chronicle Vault",
+        "Preserves multi-year memory, speeding Flow buildup and boosting ≤1% Comet loot.",
+        "insight", {"insight": 95, "salvage": 75}, 1.46, 20,
+        "+6% Flow gain & +15% Comet Encounter rewards per level",
     ),
 }
 
@@ -480,34 +731,45 @@ GREAT_WONDERS: tuple[WonderDef, ...] = (
     WonderDef(
         "great_library",
         "The Great Library of Recall",
-        "A towering repository cataloging every hard-won memory across years of study.",
-        total_salvage_required=1200,
-        passive_summary="Permanent +15% Insight & +10% Gold across all Continents.",
-        effects={"insight_mult": 0.15, "gold_mult": 0.10},
+        "A towering archive cataloging hard-won knowledge across years of study.",
+        total_salvage_required=3200,
+        stat_tags=("+15% Insight", "+10% Gold", "+10% Skill Power"),
+        passive_summary="Permanent +15% Insight, +10% Gold & +10% Hero Skill Power.",
+        effects={"insight_mult": 0.15, "gold_mult": 0.10, "skill_mult": 0.10},
     ),
     WonderDef(
         "colossus_of_grit",
         "Colossus of Tempered Grit",
-        "An iron guardian overlooking the harbor, forged from thousands of difficult reviews.",
-        total_salvage_required=2400,
-        passive_summary="Permanent +20% Grit & +40 Party Siege Power.",
-        effects={"grit_mult": 0.20, "boss_power": 40.0},
+        "Iron harbor guardian forged from thousands of difficult reviews.",
+        total_salvage_required=7500,
+        stat_tags=("+20% Grit", "+25 Hero HP", "+4 Party DEF"),
+        passive_summary="Permanent +20% Grit, +25 Max HP & +4 DEF for all Heroes.",
+        effects={"grit_mult": 0.20, "max_hp_bonus": 25.0, "armor_bonus": 4.0},
     ),
     WonderDef(
         "astral_orrery",
         "The Astral Orrery",
-        "Tracks multi-year intervals and Comet Encounters across the night sky.",
-        total_salvage_required=4000,
-        passive_summary="Permanent +25% Flow buildup & +20% Salvage.",
-        effects={"flow_gain_bonus": 0.25, "salvage_mult": 0.20},
+        "Tracks multi-year intervals and Comet sightings across the night sky.",
+        total_salvage_required=15000,
+        stat_tags=("+25% Flow", "+20% Salvage", "+6% Party Crit"),
+        passive_summary="Permanent +25% Flow buildup, +20% Salvage & +6% Crit.",
+        effects={"flow_gain_bonus": 0.25, "salvage_mult": 0.20, "crit_bonus": 0.06},
     ),
     WonderDef(
         "bridge_of_continents",
         "Grand Bridge of Continents",
-        "Links every reclaimed frontier into a unified multi-year empire.",
-        total_salvage_required=6500,
-        passive_summary="Permanent +35% Overdue Backlog bonus & +15% to all yields.",
-        effects={"overdue_mult": 0.35, "gold_mult": 0.15, "grit_mult": 0.15, "insight_mult": 0.15, "salvage_mult": 0.15},
+        "Unites every reclaimed frontier into one multi-year empire.",
+        total_salvage_required=28000,
+        stat_tags=("+35% Overdue", "+15% All Yields", "+8 Party ATK"),
+        passive_summary="Permanent +35% Overdue, +15% All Yields & +8 Party ATK.",
+        effects={
+            "overdue_mult": 0.35,
+            "gold_mult": 0.15,
+            "grit_mult": 0.15,
+            "insight_mult": 0.15,
+            "salvage_mult": 0.15,
+            "party_atk": 8.0,
+        },
     ),
 )
 
@@ -549,11 +811,63 @@ RELIC_EPITHETS: tuple[str, ...] = (
 )
 
 
+HERO_MAX_RANK = 25
+MAX_RELIC_FORGE_TIER = 5
+
+
 def district_upgrade_cost(district_id: str, current_level: int) -> dict[str, float]:
-    """Compute scaled upgrade cost for a Citadel district."""
     defn = CITADEL_DISTRICTS[district_id]
-    scale = defn.cost_growth ** max(0, current_level - 1)
+    idx = max(0, current_level - 1)
+    if idx <= 11:
+        scale = defn.cost_growth ** idx
+    else:
+        late_growth = min(defn.cost_growth, 1.24)
+        scale = (defn.cost_growth ** 11) * (late_growth ** (idx - 11))
     return {res: round(amount * scale) for res, amount in defn.base_cost.items()}
+
+
+def hero_promotion_cost(current_rank: int) -> dict[str, int]:
+    idx = max(0, current_rank - 1)
+
+    def _stage(base: float, g1: float, g2: float) -> int:
+        if idx <= 9:
+            return round(base * (g1 ** idx))
+        return round(base * (g1 ** 9) * (g2 ** (idx - 9)))
+
+    return {
+        "gold": _stage(125, 1.44, 1.24),
+        "grit": _stage(85, 1.42, 1.23),
+        "insight": _stage(75, 1.42, 1.23),
+    }
+
+
+def eternal_spire_cost(current_tier: int) -> dict[str, int]:
+    """Uncapped post-Wonder endgame sink absorbing surplus Gold, Salvage, Grit & Insight."""
+    t = max(0, int(current_tier))
+    scale = 1.18 ** t
+    return {
+        "gold": round(6000 * scale),
+        "salvage": round(3500 * scale),
+        "grit": round(2500 * scale),
+        "insight": round(2000 * scale),
+    }
+
+
+def relic_temper_cost(relic_id: str, current_tier: int) -> dict[str, int]:
+    """Permanent Salvage + Grit sink to temper discovered Relics (+15% effect per tier)."""
+    rdef = RELICS[relic_id]
+    base_by_rarity = {
+        "common": (120, 60),
+        "uncommon": (180, 90),
+        "rare": (260, 130),
+        "mythic": (380, 190),
+    }
+    base_s, base_g = base_by_rarity.get(rdef.rarity, (150, 75))
+    scale = 1.60 ** max(0, current_tier)
+    return {
+        "salvage": round(base_s * scale),
+        "grit": round(base_g * scale),
+    }
 
 
 def resolve_foundation_tier(total_legacy_reviews: int) -> tuple[int, str]:
@@ -568,8 +882,15 @@ def get_biome_for_region(continent_number: int, region_index: int) -> BiomeDef:
     return BIOMES[idx]
 
 
-def aggregate_party_and_citadel_mods(state: Any) -> dict[str, float]:
-    """Aggregate all active passive modifiers from Party, Relics, Citadel, Wonders & Monuments."""
+def get_biome_by_id(biome_id: str) -> BiomeDef:
+    for b in BIOMES:
+        if b.biome_id == biome_id:
+            return b
+    return BIOMES[0]
+
+
+def aggregate_party_and_citadel_mods(state: Any, include_expedition_relics: bool = True) -> dict[str, float]:
+    """Aggregate all active passive modifiers from Party, Relics, Citadel, Wonders, Monuments & FSRS."""
     mods: dict[str, float] = {
         "gold_mult": 0.0,
         "grit_mult": 0.0,
@@ -578,42 +899,67 @@ def aggregate_party_and_citadel_mods(state: Any) -> dict[str, float]:
         "overdue_mult": 0.0,
         "flow_gain_bonus": 0.0,
         "shop_discount": 0.0,
-        "boss_power": 30.0,  # Baseline expedition party power
-        "boss_damage_mult": 0.0,
+        "party_atk": 0.0,
+        "skill_mult": 0.0,
+        "crit_bonus": 0.0,
+        "dodge_bonus": 0.0,
+        "start_shield": 0.0,
+        "max_hp_bonus": 0.0,
+        "armor_bonus": 0.0,
+        "post_skirmish_heal": 0.0,
+        "post_skirmish_heal_pct": 0.0,
+        "cleave_ratio": 0.0,
+        "thorns_damage": 0.0,
+        "on_kill_shield": 0.0,
         "comet_bonus_mult": 0.0,
         "rare_relic_weight_bonus": 0.0,
     }
 
     citadel = state.citadel
-    # 1. Active 3-Hero Party
     for cid in citadel.active_party[:3]:
         cdef = GUILD_CLASSES.get(cid)
         if cdef is None:
             continue
         rank = max(1, citadel.class_ranks.get(cid, 1))
         rank_scale = 1.0 + 0.15 * (rank - 1)
-        mods["boss_power"] += cdef.boss_power * rank_scale
+        mods["post_skirmish_heal"] += cdef.post_skirmish_heal
+        mods["post_skirmish_heal_pct"] += cdef.post_skirmish_heal_pct
         mods["gold_mult"] += cdef.gold_mult * rank_scale
         mods["grit_mult"] += cdef.grit_mult * rank_scale
         mods["insight_mult"] += cdef.insight_mult * rank_scale
         mods["salvage_mult"] += cdef.salvage_mult * rank_scale
         mods["flow_gain_bonus"] += cdef.flow_bonus * rank_scale
+        mods["shop_discount"] += cdef.shop_discount
+        mods["comet_bonus_mult"] += cdef.comet_bonus * rank_scale
+        mods["rare_relic_weight_bonus"] += cdef.rare_relic_bonus * rank_scale
+        if cid == "chronomancer" and cid in citadel.unlocked_weapons:
+            mods["dodge_bonus"] += 0.08
 
-    # 2. Citadel Districts
     d = citadel.districts
-    mods["boss_power"] += 12.0 * max(0, d.get("hall_of_heroes", 1) - 1)
-    mods["insight_mult"] += 0.08 * max(0, d.get("observatory", 1) - 1)
-    mods["rare_relic_weight_bonus"] += 0.08 * max(0, d.get("observatory", 1) - 1)
-    mods["grit_mult"] += 0.08 * max(0, d.get("relic_forge", 1) - 1)
-    mods["boss_damage_mult"] += 0.08 * max(0, d.get("relic_forge", 1) - 1)
-    mods["salvage_mult"] += 0.10 * max(0, d.get("guildhall", 1) - 1)
-    mods["overdue_mult"] += 0.10 * max(0, d.get("guildhall", 1) - 1)
-    mods["gold_mult"] += 0.08 * max(0, d.get("wayfarer_market", 1) - 1)
-    mods["shop_discount"] += 0.02 * max(0, d.get("wayfarer_market", 1) - 1)
-    mods["flow_gain_bonus"] += 0.06 * max(0, d.get("chronicle_vault", 1) - 1)
-    mods["comet_bonus_mult"] += 0.15 * max(0, d.get("chronicle_vault", 1) - 1)
+    hall_extra = max(0, d.get("hall_of_heroes", 1) - 1)
+    mods["max_hp_bonus"] += 10.0 * hall_extra
+    mods["party_atk"] += 2.0 * hall_extra
 
-    # 3. Completed Great Wonders
+    obs_extra = max(0, d.get("observatory", 1) - 1)
+    mods["insight_mult"] += 0.08 * obs_extra
+    mods["rare_relic_weight_bonus"] += 0.08 * obs_extra
+
+    forge_extra = max(0, d.get("relic_forge", 1) - 1)
+    mods["grit_mult"] += 0.08 * forge_extra
+    mods["skill_mult"] += 0.08 * forge_extra
+
+    guild_extra = max(0, d.get("guildhall", 1) - 1)
+    mods["salvage_mult"] += 0.10 * guild_extra
+    mods["overdue_mult"] += 0.10 * guild_extra
+
+    mkt_extra = max(0, d.get("wayfarer_market", 1) - 1)
+    mods["gold_mult"] += 0.08 * mkt_extra
+    mods["shop_discount"] += 0.02 * mkt_extra
+
+    vault_extra = max(0, d.get("chronicle_vault", 1) - 1)
+    mods["flow_gain_bonus"] += 0.06 * vault_extra
+    mods["comet_bonus_mult"] += 0.15 * vault_extra
+
     wonder_map = {w.wonder_id: w for w in GREAT_WONDERS}
     for wid in citadel.completed_wonders:
         wdef = wonder_map.get(wid)
@@ -621,8 +967,7 @@ def aggregate_party_and_citadel_mods(state: Any) -> dict[str, float]:
             for k, v in wdef.effects.items():
                 mods[k] = mods.get(k, 0.0) + v
 
-    # 4. Active Continent Expedition Relics
-    if state.continent is not None:
+    if include_expedition_relics and state.continent is not None:
         for rid in state.continent.expedition_relics:
             rdef = RELICS.get(rid)
             if rdef is None:
@@ -632,21 +977,161 @@ def aggregate_party_and_citadel_mods(state: Any) -> dict[str, float]:
             for k, v in rdef.effects.items():
                 mods[k] = mods.get(k, 0.0) + v * forge_scale
 
-    # 5. Completed Continent Monuments (+4% all yields & +15 boss power each)
     monument_count = len(state.monuments)
     if monument_count > 0:
         mods["gold_mult"] += 0.04 * monument_count
         mods["grit_mult"] += 0.04 * monument_count
         mods["insight_mult"] += 0.04 * monument_count
         mods["salvage_mult"] += 0.04 * monument_count
-        mods["boss_power"] += 15.0 * monument_count
+        mods["party_atk"] += 2.0 * monument_count
+        mods["max_hp_bonus"] += 8.0 * monument_count
 
-    # 6. Modest Ancient Foundation veteran perk (celebrates 120k history without skipping progression)
+    spire_tier = max(0, int(getattr(citadel, "eternal_spire_tier", 0)))
+    if spire_tier > 0:
+        mods["party_atk"] += 3.0 * spire_tier
+        mods["max_hp_bonus"] += 14.0 * spire_tier
+        mods["gold_mult"] += 0.03 * spire_tier
+        mods["grit_mult"] += 0.03 * spire_tier
+        mods["insight_mult"] += 0.03 * spire_tier
+        mods["salvage_mult"] += 0.03 * spire_tier
+
     if citadel.legacy_foundation_tier > 0:
         ft = citadel.legacy_foundation_tier
         mods["gold_mult"] += 0.02 * ft
         mods["insight_mult"] += 0.02 * ft
         mods["salvage_mult"] += 0.02 * ft
 
+    dp = getattr(citadel, "deck_profile", None)
+    if dp is not None and dp.difficulty_yield_mult > 1.0:
+        extra = dp.difficulty_yield_mult - 1.0
+        mods["grit_mult"] += extra
+        mods["insight_mult"] += extra
+
     mods["shop_discount"] = min(0.45, mods["shop_discount"])
     return mods
+
+
+def compute_hero_combat_stats(
+    state: Any,
+    class_id: str,
+    rank_override: Optional[int] = None,
+    include_expedition_relics: bool = True,
+) -> dict[str, Any]:
+    """Single source of truth for a Hero's live RPG combat stats (used by Combat Engine & Inspector)."""
+    cdef = GUILD_CLASSES[class_id]
+    citadel = state.citadel
+    rank = max(1, int(rank_override if rank_override is not None else citadel.class_ranks.get(class_id, 1)))
+    mods = aggregate_party_and_citadel_mods(state, include_expedition_relics=include_expedition_relics)
+
+    has_weapon = class_id in citadel.unlocked_weapons
+    awakened = class_id in citadel.awakened_skills
+
+    max_hp = (
+        round(cdef.base_hp * (1.0 + 0.14 * (rank - 1)))
+        + int(round(mods.get("max_hp_bonus", 0.0)))
+        + (cdef.mythic_weapon_hp if has_weapon else 0)
+    )
+    atk = (
+        round(cdef.base_atk * (1.0 + 0.15 * (rank - 1)))
+        + int(round(mods.get("party_atk", 0.0)))
+        + (cdef.mythic_weapon_atk if has_weapon else 0)
+    )
+    defense = (
+        cdef.base_def
+        + cdef.def_per_rank * (rank - 1)
+        + int(round(mods.get("armor_bonus", 0.0)))
+    )
+    crit = min(
+        0.65,
+        cdef.base_crit
+        + 0.015 * (rank - 1)
+        + mods.get("crit_bonus", 0.0)
+        + (cdef.mythic_weapon_crit if has_weapon else 0.0),
+    )
+    dodge = min(0.45, cdef.base_dodge + mods.get("dodge_bonus", 0.0))
+    skill_power_mult = 1.0 + 0.15 * (rank - 1) + mods.get("skill_mult", 0.0)
+
+    return {
+        "class_id": class_id,
+        "name": cdef.name,
+        "role": cdef.role,
+        "rank": rank,
+        "max_hp": max(40, max_hp),
+        "atk": max(8, atk),
+        "defense": max(0, defense),
+        "crit": round(crit, 4),
+        "dodge": round(dodge, 4),
+        "aggro_weight": cdef.aggro_weight,
+        "skill_power_mult": round(skill_power_mult, 3),
+        "has_weapon": has_weapon,
+        "awakened": awakened,
+        "skill_name": cdef.awakened_skill_name if awakened else cdef.skill_name,
+        "skill_desc": cdef.awakened_skill_desc if awakened else cdef.skill_desc,
+        "passive_scale_pct": round((1.0 + 0.15 * (rank - 1)) * 100),
+    }
+
+
+def compute_party_combat_rating(state: Any, include_expedition_relics: bool = True) -> float:
+    """Compute a single scalar Combat Power Index for between-Continent Guided Escalation."""
+    total = 0.0
+    for cid in state.citadel.active_party[:3]:
+        if cid not in GUILD_CLASSES:
+            continue
+        s = compute_hero_combat_stats(state, cid, include_expedition_relics=include_expedition_relics)
+        # Weight skill_power_mult accurately (48%) so Rank + Relic Forge burst scales Continent 2-5 fairly
+        eff_dps = s["atk"] * (1.0 + 0.75 * s["crit"]) * (0.52 + 0.48 * s["skill_power_mult"])
+        eff_ehp = s["max_hp"] * (1.0 + s["defense"] * 0.03) / max(0.55, 1.0 - s["dodge"])
+        total += eff_dps * 3.2 + eff_ehp * 0.45
+    return max(100.0, round(total, 1))
+
+
+def summarize_expedition_relic_buffs(state: Any) -> list[tuple[str, str]]:
+    """Return compact human-readable (text, accent_hex) totals from active Expedition Relics only."""
+    if state.continent is None or not state.continent.expedition_relics:
+        return []
+    totals: dict[str, float] = {}
+    forged = state.citadel.forged_relic_levels
+    for rid in state.continent.expedition_relics:
+        rdef = RELICS.get(rid)
+        if rdef is None:
+            continue
+        scale = 1.0 + 0.15 * forged.get(rid, 0)
+        for k, v in rdef.effects.items():
+            totals[k] = totals.get(k, 0.0) + v * scale
+
+    chips: list[tuple[str, str]] = []
+    if totals.get("party_atk", 0.0) >= 0.5:
+        chips.append((f"⚔ +{round(totals['party_atk'])} ATK", "#F6C85F"))
+    if totals.get("armor_bonus", 0.0) >= 0.5:
+        chips.append((f"🛡 +{round(totals['armor_bonus'])} DEF", "#56D4E0"))
+    if totals.get("max_hp_bonus", 0.0) >= 0.5:
+        chips.append((f"♥ +{round(totals['max_hp_bonus'])} HP", "#6BBF7A"))
+    if totals.get("start_shield", 0.0) >= 0.5:
+        chips.append((f"◈ +{round(totals['start_shield'])} Shield", "#56D4E0"))
+    if totals.get("crit_bonus", 0.0) >= 0.005:
+        chips.append((f"✦ +{round(totals['crit_bonus'] * 100)}% Crit", "#F6C85F"))
+    if totals.get("dodge_bonus", 0.0) >= 0.005:
+        chips.append((f"💨 +{round(totals['dodge_bonus'] * 100)}% Dodge", "#A5B4FC"))
+    if totals.get("skill_mult", 0.0) >= 0.005:
+        chips.append((f"★ +{round(totals['skill_mult'] * 100)}% Skills", "#C084FC"))
+    if totals.get("cleave_ratio", 0.0) >= 0.005:
+        chips.append((f"⚔ +{round(totals['cleave_ratio'] * 100)}% Cleave", "#FF8A4C"))
+    if totals.get("thorns_damage", 0.0) >= 0.5:
+        chips.append((f"✿ +{round(totals['thorns_damage'])} Thorns", "#6BBF7A"))
+    if totals.get("on_kill_shield", 0.0) >= 0.5:
+        chips.append((f"◈ +{round(totals['on_kill_shield'])} KO Shield", "#56D4E0"))
+    if totals.get("gold_mult", 0.0) >= 0.005:
+        chips.append((f"+{round(totals['gold_mult'] * 100)}% Gold", "#F6C85F"))
+    if totals.get("grit_mult", 0.0) >= 0.005:
+        chips.append((f"+{round(totals['grit_mult'] * 100)}% Grit", "#FF8A4C"))
+    if totals.get("insight_mult", 0.0) >= 0.005:
+        chips.append((f"+{round(totals['insight_mult'] * 100)}% Insight", "#56D4E0"))
+    if totals.get("salvage_mult", 0.0) >= 0.005:
+        chips.append((f"+{round(totals['salvage_mult'] * 100)}% Salvage", "#C084FC"))
+    if totals.get("overdue_mult", 0.0) >= 0.005:
+        chips.append((f"+{round(totals['overdue_mult'] * 100)}% Overdue", "#C084FC"))
+    if totals.get("flow_gain_bonus", 0.0) >= 0.005:
+        chips.append((f"+{round(totals['flow_gain_bonus'] * 100)}% Flow", "#6BBF7A"))
+    if totals.get("shop_discount", 0.0) >= 0.005:
+        chips.append((f"-{round(totals['shop_discount'] * 100)}% Shop", "#F6C85F"))
+    return chips

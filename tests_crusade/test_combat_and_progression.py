@@ -1,0 +1,656 @@
+"""Unit tests for v2 Auto-Battle Engine, Guided Escalation, Mythic Heirlooms, and Debug Sandbox."""
+
+from __future__ import annotations
+
+import random
+import unittest
+
+from guild_crusade.engine.combat import build_encounter_enemies, run_auto_battle
+from guild_crusade.engine.content import (
+    BIOMES,
+    CITADEL_DISTRICTS,
+    ENEMY_ARCHETYPES,
+    GREAT_WONDERS,
+    GUILD_CLASSES,
+    HERO_MAX_RANK,
+    MAX_RELIC_FORGE_TIER,
+    RELICS,
+    aggregate_party_and_citadel_mods,
+    compute_hero_combat_stats,
+    compute_party_combat_rating,
+    district_upgrade_cost,
+    eternal_spire_cost,
+    hero_promotion_cost,
+    summarize_expedition_relic_buffs,
+)
+from guild_crusade.engine.models import (
+    AddonConfig,
+    CampaignState,
+    ResourceBundle,
+    TurnLedger,
+    normalize_config,
+)
+from guild_crusade.engine.world import (
+    ascend_eternal_spire,
+    debug_advance_stage,
+    debug_launch_test_battle,
+    ensure_campaign_initialized,
+    enter_map_node,
+    evaluate_next_continent_difficulty,
+    get_reachable_nodes,
+    grant_ultra_rare_heirloom,
+    roll_ultra_rare_heirloom,
+    sync_hero_hp_map,
+    temper_relic,
+    toggle_party_member,
+)
+
+
+class TestCombatAndProgression(unittest.TestCase):
+    def test_hero_stats_scale_with_rank_citadel_and_mythic_weapon(self) -> None:
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+
+        base_stats = compute_hero_combat_stats(state, "vanguard")
+        self.assertGreater(base_stats["max_hp"], 100)
+        self.assertGreater(base_stats["atk"], 10)
+        self.assertGreater(base_stats["defense"], 5)
+
+        state.citadel.class_ranks["vanguard"] = 5
+        state.citadel.districts["hall_of_heroes"] = 4
+        promoted_stats = compute_hero_combat_stats(state, "vanguard")
+        self.assertGreater(promoted_stats["max_hp"], base_stats["max_hp"])
+        self.assertGreater(promoted_stats["atk"], base_stats["atk"])
+
+        state.citadel.unlocked_weapons.append("vanguard")
+        mythic_stats = compute_hero_combat_stats(state, "vanguard")
+        self.assertGreater(mythic_stats["max_hp"], promoted_stats["max_hp"])
+        self.assertGreater(mythic_stats["atk"], promoted_stats["atk"])
+        self.assertGreaterEqual(mythic_stats["crit"], promoted_stats["crit"])
+
+    def test_auto_battle_victory_revives_downed_hero_at_25_percent(self) -> None:
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+
+        # Make archivist start at 1 HP so enemy can knock them out while the other 2 win
+        state.continent.hero_hp["archivist"] = 1
+        state.citadel.class_ranks["vanguard"] = 6
+        state.citadel.class_ranks["cartographer"] = 6
+        sync_hero_hp_map(state, full_heal=False)
+
+        replay = run_auto_battle(
+            state=state,
+            enemy_name="Ashen Vanguard",
+            is_boss=False,
+            biome_id="ashen_steppe",
+            enemy_hp=260,
+            enemy_atk=22,
+            enemy_def=4,
+            ledger=TurnLedger(cards_reviewed=50),
+            seed=4242,
+        )
+        self.assertTrue(replay["victory"])
+        self.assertGreater(len(replay["events"]), 0)
+        self.assertGreaterEqual(replay["rounds"], 1)
+        self.assertEqual(len(replay["initial_heroes"]), 3)
+        # Every surviving or revived hero has >= 1 HP after victory
+        for cid in state.citadel.active_party:
+            self.assertGreater(replay["final_hero_hp"][cid], 0)
+
+    def test_auto_battle_triggers_awakened_skills_and_boss_traits(self) -> None:
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        state.citadel.unlocked_weapons = list(state.citadel.active_party)
+        state.citadel.awakened_skills = list(state.citadel.active_party)
+        for cid in state.citadel.active_party:
+            state.citadel.class_ranks[cid] = 4
+        sync_hero_hp_map(state, full_heal=True)
+
+        # Run against all 8 biome bosses to ensure zero exceptions across all 8 Boss Traits
+        for idx, biome in enumerate(BIOMES):
+            replay = run_auto_battle(
+                state=state,
+                enemy_name=biome.boss_titles[0],
+                is_boss=True,
+                biome_id=biome.biome_id,
+                enemy_hp=420,
+                enemy_atk=24,
+                enemy_def=6,
+                ledger=TurnLedger(cards_reviewed=50),
+                seed=7000 + idx,
+            )
+            self.assertIn("events", replay)
+            self.assertGreater(len(replay["events"]), 2)
+            self.assertEqual(replay["biome_id"], biome.biome_id)
+            self.assertEqual(replay["trait_name"], biome.boss_trait_name)
+            first_ev = replay["events"][0]
+            self.assertIn("vfx", first_ev)
+            self.assertIn("pre_heroes", first_ev)
+            self.assertIn("pre_enemy", first_ev)
+
+    def test_relic_single_buff_clarity_and_summary_chips(self) -> None:
+        for rdef in RELICS.values():
+            if rdef.rarity in ("common", "uncommon"):
+                self.assertEqual(len(rdef.effects), 1, f"{rdef.relic_id} should have exactly 1 buff")
+                self.assertEqual(len(rdef.stat_tags), 1, f"{rdef.relic_id} should have 1 stat tag")
+            elif rdef.rarity == "rare":
+                self.assertEqual(len(rdef.stat_tags), 2, f"{rdef.relic_id} should have 2 stat tags")
+            else:
+                self.assertGreaterEqual(len(rdef.stat_tags), 2, f"{rdef.relic_id} should have 2+ stat tags")
+
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+        state.continent.expedition_relics = ["whetstone_charm", "iron_pauldron", "merchant_seal"]
+        chips = summarize_expedition_relic_buffs(state)
+        texts = [t for t, _ in chips]
+        self.assertTrue(any("+2 ATK" in t for t in texts))
+        self.assertTrue(any("+2 DEF" in t for t in texts))
+        self.assertTrue(any("+16% Gold" in t for t in texts))
+
+    def test_guided_escalation_between_continents(self) -> None:
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+
+        # Baseline fresh party moving from Continent 1 -> 2
+        scale_base, note_base = evaluate_next_continent_difficulty(state, state.continent)
+        self.assertGreater(scale_base, 0.85)
+        self.assertTrue(len(note_base) > 10)
+
+        # Heavily upgraded party should trigger upward Guided Escalation
+        for cid in state.citadel.active_party:
+            state.citadel.class_ranks[cid] = 8
+        state.citadel.districts["hall_of_heroes"] = 6
+        state.citadel.districts["relic_forge"] = 5
+        rating_strong = compute_party_combat_rating(state)
+        self.assertGreater(rating_strong, 600.0)
+
+        scale_strong, note_strong = evaluate_next_continent_difficulty(state, state.continent)
+        self.assertGreater(scale_strong, scale_base)
+        self.assertTrue(len(note_strong) > 10)
+
+        # Party that suffered multiple Region Resets gets a fair breathing-room reduction
+        state.continent.resets_in_continent = 3
+        scale_resets, _ = evaluate_next_continent_difficulty(state, state.continent)
+        self.assertLess(scale_resets, scale_strong)
+
+    def test_ultra_rare_mythic_heirloom_pity_and_uniqueness(self) -> None:
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+
+        # Simulate boss clears across ~3 continents (18 bosses); pity guarantees at least 1 find
+        finds = []
+        for i in range(18):
+            found = roll_ultra_rare_heirloom(state, source="boss", rng_seed=1337 + i * 17)
+            if found is not None:
+                finds.append(found)
+        self.assertGreaterEqual(len(finds), 1)
+        self.assertLessEqual(len(finds), 5)
+
+        # Granting repeatedly unlocks all 16 unique heirlooms (8 weapons + 8 awakenings), then returns None
+        state2 = CampaignState()
+        ensure_campaign_initialized(state2, cfg)
+        unlocked = []
+        for _ in range(20):
+            res = grant_ultra_rare_heirloom(state2, rng=random.Random(99))
+            if res is None:
+                break
+            unlocked.append((res["kind"], res["class_id"]))
+        self.assertEqual(len(unlocked), len(GUILD_CLASSES) * 2)
+        self.assertEqual(len(set(unlocked)), 16)
+        self.assertIsNone(grant_ultra_rare_heirloom(state2))
+
+    def test_debug_mode_config_and_sandbox_helpers(self) -> None:
+        cfg_default = normalize_config({})
+        self.assertFalse(cfg_default.debug_mode)
+        cfg_dbg = normalize_config({"debug_mode": True})
+        self.assertTrue(cfg_dbg.debug_mode)
+
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg_dbg)
+
+        # Launch sandbox skirmish
+        msg_sk = debug_launch_test_battle(state, cfg_dbg, is_boss=False, force_defeat=False)
+        self.assertIn("Skirmish", msg_sk)
+        self.assertIsNotNone(state.active_node_offer)
+
+        # Force boss defeat triggers Region Checkpoint Reset
+        msg_def = debug_launch_test_battle(state, cfg_dbg, is_boss=True, force_defeat=True)
+        self.assertIn("Defeat", msg_def)
+        assert state.active_node_offer is not None
+        self.assertEqual(state.active_node_offer["kind"], "region_defeat")
+
+        # Advance whole continent triggers Guided Escalation & creates Continent 2
+        assert state.continent is not None
+        self.assertEqual(state.continent.number, 1)
+        msg_adv = debug_advance_stage(state, cfg_dbg, whole_continent=True)
+        self.assertIn("CONTINENT", msg_adv.upper())
+        self.assertEqual(state.continent.number, 2)
+        self.assertGreaterEqual(len(state.monuments), 1)
+        self.assertNotEqual(state.continent.difficulty_eval_note, "")
+
+    def test_multi_enemy_swarm_escorts_twins_and_aoe_events(self) -> None:
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        state.citadel.active_party = ["vanguard", "archivist", "cartographer"]
+        for cid in state.citadel.active_party:
+            state.citadel.class_ranks[cid] = 3
+        state.continent.expedition_relics = ["bloodfire_cleaver", "thornmail_sigil", "reapers_aegis"]
+        sync_hero_hp_map(state, full_heal=True)
+
+        # 5-Enemy Swarm
+        swarm_specs = build_encounter_enemies("swarm", "ashen_steppe", "Cinder Swarm", 325, 37, 5, seed=123)
+        self.assertEqual(len(swarm_specs), 5)
+        rep_swarm = run_auto_battle(
+            state, "Cinder Swarm", False, "ashen_steppe", 325, 37, 5,
+            TurnLedger(cards_reviewed=50), seed=123, enemies_spec=swarm_specs, encounter_label="5-Enemy Swarm",
+        )
+        self.assertEqual(len(rep_swarm["initial_enemies"]), 5)
+        self.assertTrue(len(rep_swarm["combat_summary"]) == 3)
+        # Verify at least one simultaneous multi-target event (AoE skill or Bloodfire Cleaver) fired
+        self.assertTrue(any(len(ev.get("targets", [])) >= 2 for ev in rep_swarm["events"]))
+        # Verify events carry round numbers for the Action Log
+        self.assertTrue(all(ev.get("round", 0) >= 1 for ev in rep_swarm["events"]))
+
+        # Boss + 2 Escorts
+        esc_specs = build_encounter_enemies("boss_escorts", "verdant_bastion", "Briarheart Ancient", 560, 48, 9, seed=77)
+        self.assertEqual(len(esc_specs), 3)
+        self.assertEqual(sum(1 for s in esc_specs if s["is_boss"]), 1)
+        rep_esc = run_auto_battle(
+            state, "Briarheart Ancient", True, "verdant_bastion", 560, 48, 9,
+            TurnLedger(cards_reviewed=50), seed=77, enemies_spec=esc_specs, encounter_label="Boss + 2 Escorts",
+        )
+        self.assertEqual(len(rep_esc["initial_enemies"]), 3)
+
+        # Twin Bosses
+        twin_specs = build_encounter_enemies("boss_twins", "frostveil_tundra", "Glacier Sovereign", 560, 48, 9, seed=88)
+        self.assertEqual(len(twin_specs), 2)
+        self.assertEqual(sum(1 for s in twin_specs if s["is_boss"]), 2)
+        rep_twins = run_auto_battle(
+            state, "Glacier Sovereign", True, "frostveil_tundra", 560, 48, 9,
+            TurnLedger(cards_reviewed=50), seed=88, enemies_spec=twin_specs, encounter_label="Twin Bosses",
+        )
+        self.assertEqual(len(rep_twins["initial_enemies"]), 2)
+        # Glacial Ward fixed: should trigger frost chill boss trait on round 3+
+        if rep_twins["rounds"] >= 3:
+            self.assertTrue(any(ev.get("vfx") == "boss_chill" for ev in rep_twins["events"]))
+
+    def test_sentinel_smart_heal_and_healing_fatigue(self) -> None:
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        state.citadel.unlocked_classes.append("sentinel")
+        state.citadel.active_party = ["vanguard", "sentinel", "cartographer"]
+        state.citadel.class_ranks["sentinel"] = 2
+        sync_hero_hp_map(state, full_heal=True)
+
+        self.assertEqual(GUILD_CLASSES["sentinel"].skill_cooldown, 3)
+
+        # Run a long fight so Sentinel casts Beacon Mend multiple times and never wastes it on Round 1
+        boss_specs = build_encounter_enemies("boss_solo", "ironreach_peaks", "Anvil-Breaker Titan", 950, 40, 14, seed=55)
+        rep = run_auto_battle(
+            state, "Anvil-Breaker Titan", True, "ironreach_peaks", 950, 40, 14,
+            TurnLedger(cards_reviewed=50), seed=55, enemies_spec=boss_specs,
+        )
+        heals = [ev for ev in rep["events"] if ev["kind"] == "heal" and ev["actor"] == "sentinel"]
+        # Sentinel should never cast Beacon Mend on Round 1
+        self.assertFalse(any(ev["round"] == 1 for ev in heals))
+        if len(heals) >= 2:
+            # Second cast should show Healing Fatigue percentage in log label
+            self.assertIn("85%", heals[1]["label"])
+
+    def test_bench_swap_preserves_wounded_hp_no_free_heal(self) -> None:
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+        state.citadel.unlocked_classes.append("alchemist")
+        sync_hero_hp_map(state, full_heal=True)
+
+        # Wound archivist to 17 HP, bench them, swap in alchemist, then swap archivist back
+        state.continent.hero_hp["archivist"] = 17
+        sync_hero_hp_map(state, full_heal=False)
+        ok1, _ = toggle_party_member(state, "archivist")
+        self.assertTrue(ok1)
+        ok2, _ = toggle_party_member(state, "alchemist")
+        self.assertTrue(ok2)
+        self.assertEqual(state.continent.hero_hp["archivist"], 17)
+
+        # Swap archivist back in — must still be at 17 HP (not 100%!)
+        toggle_party_member(state, "alchemist")
+        toggle_party_member(state, "archivist")
+        self.assertEqual(state.continent.hero_hp["archivist"], 17)
+
+    def test_mid_region_outpost_and_encounter_metadata_on_map(self) -> None:
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+        region = state.continent.region
+        col4_kinds = [n.kind for n in region.nodes.values() if n.col == 4]
+        self.assertIn("outpost", col4_kinds)
+        skirmishes = [n for n in region.nodes.values() if n.kind == "skirmish"]
+        self.assertTrue(all(n.encounter_style in ("pack", "swarm", "duo") for n in skirmishes))
+        self.assertIn(region.boss_encounter_type, ("solo", "escorts", "twins"))
+        self.assertGreaterEqual(len(ENEMY_ARCHETYPES), 6)
+
+    def test_sandbox_multi_enemy_launchers(self) -> None:
+        cfg = AddonConfig(debug_mode=True)
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        for style, is_boss, expected_n in (("swarm", False, 5), ("boss_escorts", True, 3), ("boss_twins", True, 2)):
+            sync_hero_hp_map(state, full_heal=True)
+            msg = debug_launch_test_battle(state, cfg, is_boss=is_boss, encounter_style=style)
+            self.assertTrue(len(msg) > 5)
+            assert state.active_node_offer is not None
+            rep = state.active_node_offer["battle_replay"]
+            self.assertEqual(len(rep["initial_enemies"]), expected_n)
+
+    def test_no_unescaped_qt_mnemonic_ampersands_in_controls(self) -> None:
+        import ast
+        import pathlib
+        import re
+
+        targets = {"QPushButton", "addTab", "QAction", "QCheckBox", "QRadioButton"}
+        root = pathlib.Path(__file__).resolve().parent.parent / "guild_crusade"
+        bad: list[str] = []
+        for path in sorted(root.rglob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call):
+                    fn = (
+                        node.func.id
+                        if isinstance(node.func, ast.Name)
+                        else (node.func.attr if isinstance(node.func, ast.Attribute) else "")
+                    )
+                    if fn in targets:
+                        for arg in node.args:
+                            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                                # Single '&' (not part of '&&') renders an underlined space/char in Qt!
+                                if re.search(r"(?<!&)&(?!&)", arg.value):
+                                    bad.append(f"{path.name}:{node.lineno} {fn}({arg.value!r})")
+        self.assertEqual(bad, [], f"Found unescaped Qt '&' mnemonics: {bad}")
+
+    def test_relic_tempering_and_rebalanced_citadel_costs(self) -> None:
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+
+        # Verify Observatory, Relic Forge & Guildhall no longer bottleneck on Gold
+        for did in ("observatory", "relic_forge", "guildhall"):
+            self.assertNotIn("gold", CITADEL_DISTRICTS[did].base_cost)
+        self.assertEqual(HERO_MAX_RANK, 25)
+
+        # Equip & discover a combat relic, then temper it with Salvage + Grit
+        state.continent.expedition_relics.append("aether_furnace")
+        state.citadel.discovered_relics.append("aether_furnace")
+        base_atk = compute_hero_combat_stats(state, "vanguard")["atk"]
+
+        state.resources = ResourceBundle(salvage=10000.0, grit=10000.0)
+        for expected_tier in range(1, MAX_RELIC_FORGE_TIER + 1):
+            ok, msg = temper_relic(state, "aether_furnace")
+            self.assertTrue(ok, msg)
+            self.assertEqual(state.citadel.forged_relic_levels["aether_furnace"], expected_tier)
+        # Cannot exceed MAX_RELIC_FORGE_TIER
+        ok_over, _ = temper_relic(state, "aether_furnace")
+        self.assertFalse(ok_over)
+        tempered_atk = compute_hero_combat_stats(state, "vanguard")["atk"]
+        self.assertGreater(tempered_atk, base_atk)
+
+    def test_battle_speed_config_and_combat_records_roundtrip(self) -> None:
+        self.assertEqual(normalize_config({}).battle_speed, 1.0)
+        self.assertEqual(normalize_config({"battle_speed": 2.0}).battle_speed, 2.0)
+        self.assertEqual(normalize_config({"battle_speed": 4.0}).battle_speed, 4.0)
+        self.assertEqual(normalize_config({"battle_speed": 99}).battle_speed, 4.0)
+
+        cfg = AddonConfig()
+        state = CampaignState(banked_turns=2)
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+        skirmish_node = next(n for n in get_reachable_nodes(state.continent.region) if n.kind == "skirmish")
+        ok, _ = enter_map_node(state, skirmish_node.node_id, cfg)
+        self.assertTrue(ok)
+        self.assertGreaterEqual(
+            state.combat_records["packs_cleared"] + state.combat_records["swarms_cleared"] + state.combat_records["duos_cleared"],
+            1,
+        )
+        self.assertTrue(len(state.combat_records["hero_battles"]) >= 3)
+
+        # Full dict serialization roundtrip preserves combat_records
+        restored = CampaignState.from_dict(state.to_dict())
+        self.assertEqual(restored.combat_records["packs_cleared"], state.combat_records["packs_cleared"])
+        self.assertEqual(restored.combat_records["highest_crit"], state.combat_records["highest_crit"])
+
+    def test_enemy_ai_brute_reactive_guard_and_solo_crushing_blow(self) -> None:
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        sync_hero_hp_map(state, full_heal=True)
+
+        # Solo Brute should NEVER waste turn guarding nobody; should unleash Crushing Blow!
+        solo_brute = [
+            {
+                "enemy_id": "e_0", "name": "Lone Brute", "archetype": "brute", "row": "front",
+                "is_boss": False, "biome_id": "ashen_steppe", "portrait_category": "enemies", "portrait_key": "brute",
+                "hp": 320, "max_hp": 320, "atk": 25, "defense": 6, "crit": 0.05, "dodge": 0.0,
+                "aggro_weight": 2.0, "trait_id": "brute", "trait_name": "Brute", "vfx": "enemy_strike", "shield": 0,
+            }
+        ]
+        rep_solo = run_auto_battle(state, "Lone Brute", False, "ashen_steppe", 320, 25, 6, seed=10, enemies_spec=solo_brute)
+        self.assertTrue(any("Crushing Blow" in ev["label"] for ev in rep_solo["events"]))
+        self.assertFalse(any("intercepts to Guard" in ev["label"] for ev in rep_solo["events"]))
+
+        # Brute + wounded ally should intercept to Guard immediately!
+        pair = [
+            solo_brute[0],
+            {
+                "enemy_id": "e_1", "name": "Hurt Shaman", "archetype": "hex_shaman", "row": "back",
+                "is_boss": False, "biome_id": "ashen_steppe", "portrait_category": "enemies", "portrait_key": "hex_shaman",
+                "hp": 60, "max_hp": 140, "atk": 18, "defense": 3, "crit": 0.05, "dodge": 0.0,
+                "aggro_weight": 0.7, "trait_id": "hex_shaman", "trait_name": "Hex-Shaman", "vfx": "enemy_hex", "shield": 0,
+            },
+        ]
+        rep_pair = run_auto_battle(state, "Brute & Shaman", False, "ashen_steppe", 320, 25, 6, seed=11, enemies_spec=pair)
+        self.assertTrue(any("intercepts to Guard" in ev["label"] for ev in rep_pair["events"]))
+
+    def test_enemy_ai_hex_shaman_cleanse_and_bog_hex_anti_heal(self) -> None:
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        state.citadel.unlocked_classes.extend(["alchemist", "sentinel"])
+        state.citadel.active_party = ["vanguard", "alchemist", "sentinel"]
+        for cid in state.citadel.active_party:
+            state.citadel.class_ranks[cid] = 2
+        sync_hero_hp_map(state, full_heal=True)
+
+        # High-HP Boss + Hex-Shaman vs Alchemist + Sentinel: verify Bog Hex (-20% Heal) or Mire Cleanse triggers!
+        specs = [
+            {
+                "enemy_id": "e_0", "name": "Iron Titan", "archetype": "boss", "row": "front",
+                "is_boss": True, "biome_id": "ironreach_peaks", "portrait_category": "bosses", "portrait_key": "ironreach_peaks",
+                "hp": 800, "max_hp": 800, "atk": 32, "defense": 10, "crit": 0.10, "dodge": 0.0,
+                "aggro_weight": 2.0, "trait_id": "molten_carapace", "trait_name": "Molten Carapace", "vfx": "enemy_strike", "shield": 120,
+            },
+            {
+                "enemy_id": "e_1", "name": "Hex-Shaman", "archetype": "hex_shaman", "row": "back",
+                "is_boss": False, "biome_id": "ironreach_peaks", "portrait_category": "enemies", "portrait_key": "hex_shaman",
+                "hp": 420, "max_hp": 420, "atk": 24, "defense": 6, "crit": 0.08, "dodge": 0.0,
+                "aggro_weight": 0.7, "trait_id": "hex_shaman", "trait_name": "Hex-Shaman", "vfx": "enemy_hex", "shield": 0,
+            },
+        ]
+        rep = run_auto_battle(state, "Iron Titan", True, "ironreach_peaks", 800, 32, 10, seed=42, enemies_spec=specs)
+        labels = [ev["label"] for ev in rep["events"]]
+        self.assertTrue(any("Bog Hex" in l and "-20% Heal" in l for l in labels))
+        # Verify Molten Carapace boss did NOT re-shield while still holding its opening shield
+        for ev in rep["events"]:
+            if "Molten Carapace" in ev["label"]:
+                pre_boss = next(e for e in ev["pre_enemies"] if e["enemy_id"] == "e_0")
+                self.assertEqual(pre_boss["shield"], 0)
+
+    def test_enemy_ai_marksman_bodkin_raider_sunder_and_stalker_pounce(self) -> None:
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+        sync_hero_hp_map(state, full_heal=True)
+
+        # Marksman + Raider vs Taunting Shielded Vanguard: Marksman must respect Taunt and fire Bodkin Shot; Raider must Sunder Shield!
+        specs = [
+            {
+                "enemy_id": "e_0", "name": "Dusk Marksman", "archetype": "marksman", "row": "back",
+                "is_boss": False, "biome_id": "ashen_steppe", "portrait_category": "enemies", "portrait_key": "marksman",
+                "hp": 250, "max_hp": 250, "atk": 28, "defense": 3, "crit": 0.18, "dodge": 0.0,
+                "aggro_weight": 0.7, "trait_id": "marksman", "trait_name": "Marksman", "vfx": "enemy_arrow", "shield": 0,
+            },
+            {
+                "enemy_id": "e_1", "name": "Frontier Raider", "archetype": "raider", "row": "front",
+                "is_boss": False, "biome_id": "ashen_steppe", "portrait_category": "enemies", "portrait_key": "raider",
+                "hp": 250, "max_hp": 250, "atk": 26, "defense": 4, "crit": 0.08, "dodge": 0.0,
+                "aggro_weight": 1.3, "trait_id": "raider", "trait_name": "Raider", "vfx": "enemy_strike", "shield": 0,
+            },
+        ]
+        rep = run_auto_battle(state, "Ambush", False, "ashen_steppe", 250, 26, 4, seed=7, enemies_spec=specs)
+        labels = [ev["label"] for ev in rep["events"]]
+        self.assertTrue(any("Bodkin Shot" in l for l in labels))
+        self.assertTrue(any("sunders the shield" in l for l in labels))
+
+        # Stalker vs non-taunting squad with wounded Archivist (<40% HP): should trigger Blood-Scent pounce!
+        state.citadel.unlocked_classes.append("alchemist")
+        state.citadel.active_party = ["archivist", "cartographer", "alchemist"]
+        sync_hero_hp_map(state, full_heal=True)
+        state.continent.hero_hp["archivist"] = 20
+        stalker_spec = [
+            {
+                "enemy_id": "e_0", "name": "Shadow Stalker", "archetype": "stalker", "row": "front",
+                "is_boss": False, "biome_id": "ashen_steppe", "portrait_category": "enemies", "portrait_key": "stalker",
+                "hp": 260, "max_hp": 260, "atk": 24, "defense": 3, "crit": 0.15, "dodge": 0.0,
+                "aggro_weight": 1.0, "trait_id": "stalker", "trait_name": "Stalker", "vfx": "enemy_strike", "shield": 0,
+            }
+        ]
+        rep_st = run_auto_battle(state, "Shadow Stalker", False, "ashen_steppe", 260, 24, 3, seed=3, enemies_spec=stalker_spec)
+        self.assertTrue(any("Blood-Scent" in ev["label"] for ev in rep_st["events"]))
+
+    def test_twin_boss_avenging_fury_triggers_when_first_twin_falls(self) -> None:
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        for cid in state.citadel.active_party:
+            state.citadel.class_ranks[cid] = 4
+        sync_hero_hp_map(state, full_heal=True)
+
+        # Twin A has low HP so it falls early while Twin B is still alive -> Avenging Fury!
+        twins = build_encounter_enemies("boss_twins", "ashen_steppe", "Cinderhorn Sovereign", 520, 40, 8, seed=19)
+        twins[0]["hp"] = 35
+        twins[1]["hp"] = 450
+        twins[1]["max_hp"] = 450
+        rep = run_auto_battle(state, "Twin Sovereigns", True, "ashen_steppe", 520, 40, 8, seed=19, enemies_spec=twins)
+        self.assertTrue(any("Avenging Fury" in ev["label"] for ev in rep["events"]))
+        fury_ev = next(ev for ev in rep["events"] if "Avenging Fury" in ev["label"])
+        surv = next(e for e in fury_ev["enemies"] if e["enemy_id"] == "e_1")
+        self.assertTrue(surv["enraged"])
+
+    def test_two_stage_promotion_and_district_cost_curves(self) -> None:
+        # Costs remain strictly increasing across all 24 Hero promotions and 24 Hall upgrades
+        prev_g = 0
+        cum_3_g = 0
+        for r in range(1, HERO_MAX_RANK):
+            c = hero_promotion_cost(r)
+            self.assertGreater(c["gold"], prev_g)
+            prev_g = c["gold"]
+            cum_3_g += c["gold"] * 3
+        # Rank 25 for 3 heroes must be realistically reachable (~1.03M G, far below old 7.17M G cliff)
+        self.assertLess(cum_3_g, 1_200_000)
+
+        prev_dg = 0
+        for lv in range(1, CITADEL_DISTRICTS["hall_of_heroes"].max_level):
+            dc = district_upgrade_cost("hall_of_heroes", lv)
+            self.assertGreater(dc["gold"], prev_dg)
+            prev_dg = dc["gold"]
+        # Hall Lv24->25 step stays under 100k Gold (down from 527k Gold)
+        self.assertLess(prev_dg, 100_000)
+
+    def test_late_continent_difficulty_ceiling_prevents_runaway_wall(self) -> None:
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+
+        for cid in state.citadel.active_party:
+            state.citadel.class_ranks[cid] = 16
+        for did in state.citadel.districts:
+            state.citadel.districts[did] = 16
+        state.continent.number = 11
+        state.continent.difficulty_scale = 12.0
+        state.continent.resets_in_continent = 3
+
+        next_scale, _ = evaluate_next_continent_difficulty(state, state.continent)
+        # Still advances at least +3%, but does NOT jump +15% blindly when already above power target
+        self.assertGreaterEqual(next_scale, round(12.0 * 1.03, 3))
+        self.assertLess(next_scale, round(12.0 * 1.15, 3))
+
+    def test_eternal_spire_unlock_spend_modifiers_and_roundtrip(self) -> None:
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+
+        # Locked until all 4 Great Wonders are complete
+        ok_locked, msg_locked = ascend_eternal_spire(state)
+        self.assertFalse(ok_locked)
+        self.assertIn("Great Wonders", msg_locked)
+
+        # Complete all 4 Wonders and fund Tier 1
+        state.citadel.completed_wonders = [w.wonder_id for w in GREAT_WONDERS]
+        c0 = eternal_spire_cost(0)
+        state.resources = ResourceBundle(
+            gold=float(c0["gold"]),
+            salvage=float(c0["salvage"]),
+            grit=float(c0["grit"]),
+            insight=float(c0["insight"]),
+        )
+        base_mods = aggregate_party_and_citadel_mods(state)
+        ok, msg = ascend_eternal_spire(state)
+        self.assertTrue(ok, msg)
+        self.assertEqual(state.citadel.eternal_spire_tier, 1)
+
+        after_mods = aggregate_party_and_citadel_mods(state)
+        self.assertAlmostEqual(after_mods["party_atk"] - base_mods["party_atk"], 3.0)
+        self.assertAlmostEqual(after_mods["max_hp_bonus"] - base_mods["max_hp_bonus"], 14.0)
+        self.assertAlmostEqual(after_mods["gold_mult"] - base_mods["gold_mult"], 0.03)
+
+        # Save / load round-trip preserves eternal_spire_tier
+        restored = CampaignState.from_dict(state.to_dict())
+        self.assertEqual(restored.citadel.eternal_spire_tier, 1)
+
+    def test_sentinel_beacon_mend_triggers_radiant_smite_and_insight_passive(self) -> None:
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+
+        self.assertGreaterEqual(GUILD_CLASSES["sentinel"].insight_mult, 0.12)
+        state.citadel.unlocked_classes.append("sentinel")
+        state.citadel.active_party = ["vanguard", "sentinel", "cartographer"]
+        for cid in state.citadel.active_party:
+            state.citadel.class_ranks[cid] = 4
+        sync_hero_hp_map(state, full_heal=True)
+        # Wound Vanguard so Sentinel casts Beacon Mend right away
+        state.continent.hero_hp["vanguard"] = max(1, state.continent.hero_hp["vanguard"] // 2)
+
+        rep = run_auto_battle(state, "Training Golem", False, "ashen_steppe", 700, 28, 6, seed=11)
+        labels = [ev["label"] for ev in rep["events"]]
+        self.assertTrue(any("Beacon Mend" in l for l in labels))
+        self.assertTrue(any("Radiant Smite" in l for l in labels))
+
+
+if __name__ == "__main__":
+    unittest.main()

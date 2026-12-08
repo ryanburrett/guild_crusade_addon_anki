@@ -3,5 +3,6 @@ __pycache__/
 *.sqlite3
 *.sqlite3-wal
 *.sqlite3-shm
+.art_raw_cache/
 .DS_Store
 Thumbs.db

@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="42%" r="64%">
+      <stop offset="0%" stop-color="#56D4E0" stop-opacity="0.42"/>
+      <stop offset="56%" stop-color="#141D29" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#0B0E14" stop-opacity="1"/>
+    </radialGradient>
+    <radialGradient id="aura" cx="50%" cy="48%" r="48%">
+      <stop offset="0%" stop-color="#56D4E0" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#56D4E0" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFE69B"/>
+      <stop offset="50%" stop-color="#D9A441"/>
+      <stop offset="100%" stop-color="#7D5618"/>
+    </linearGradient>
+    <linearGradient id="iron" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#94A3B8"/>
+      <stop offset="50%" stop-color="#475569"/>
+      <stop offset="100%" stop-color="#1E293B"/>
+    </linearGradient>
+    <linearGradient id="crimson" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FF8A4C"/>
+      <stop offset="50%" stop-color="#E05260"/>
+      <stop offset="100%" stop-color="#6B1B24"/>
+    </linearGradient>
+    <linearGradient id="venom" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#A7F3D0"/>
+      <stop offset="48%" stop-color="#6BBF7A"/>
+      <stop offset="100%" stop-color="#22543D"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" fill="url(#bg)"/>
+  <circle cx="128" cy="124" r="100" fill="url(#aura)"/>
+  <circle cx="128" cy="128" r="112" fill="none" stroke="#56D4E0" stroke-opacity="0.22" stroke-width="2"/>
+  
+            <!-- Dark Iron Kite Shield with Cyan Spectral Runes -->
+            <path d="M56 54 L128 36 L200 54 L192 146 C188 186 162 214 128 230 C94 214 68 186 64 146 Z" fill="url(#iron)" stroke="#0B0E14" stroke-width="6"/>
+            <path d="M72 68 L128 54 L184 68 L178 142 C174 174 154 196 128 210 C102 196 82 174 78 142 Z" fill="#172030" stroke="url(#gold)" stroke-width="3.5"/>
+            <!-- Glowing Cyan Spectral Barrier Crest -->
+            <polygon points="128,74 158,124 128,184 98,124" fill="#56D4E0" fill-opacity="0.32" stroke="#56D4E0" stroke-width="4"/>
+            <circle cx="128" cy="124" r="14" fill="#E0F7FA"/>
+            <path d="M90 100 L166 100 M96 148 L160 148" stroke="url(#gold)" stroke-width="3" stroke-linecap="round"/>
+            
+  <rect x="4" y="4" width="248" height="248" rx="14" fill="none" stroke="#0B0E14" stroke-width="6"/>
+</svg>

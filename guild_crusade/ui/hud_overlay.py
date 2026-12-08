@@ -1,13 +1,16 @@
 """Non-blocking native Qt6 HUD overlays for Guild Crusade.
 
 Zero DOM/HTML/CSS injection into Anki's card QWebEngineView:
-- FlowBarOverlay: whisper-thin click-through edge bar showing zero-reset Flow inertia.
-- TurnPillOverlay: compact non-focus-stealing corner pill showing turn progress & Banked Turns.
-- CometEntranceOverlay: <=1% rare encounter corner crest (click-through, 1.5s fade).
+- FlowBarOverlay: whisper-thin 5px click-through edge bar showing zero-reset Flow inertia.
+- TurnReadyBoxOverlay: HIDDEN while banked_turns == 0; appears with softly pulsing amber
+  borders when a turn is due. Left-click opens Campfire; left-click-drag moves it anywhere
+  and remembers its normalized position across resizes and restarts.
+- CometEntranceOverlay: <=1% rare encounter corner crest with painted emblem (click-through).
 """
 
 from __future__ import annotations
 
+import math
 from typing import Callable, Optional
 
 from aqt.qt import (
@@ -19,6 +22,7 @@ from aqt.qt import (
     QPainter,
     QPainterPath,
     QPen,
+    QPoint,
     QRectF,
     Qt,
     QTimer,
@@ -27,6 +31,7 @@ from aqt.qt import (
 
 from ..engine.economy import get_flow_tier
 from ..engine.models import AddonConfig, CometEncounter
+from .assets import load_pixmap
 
 try:
     from aqt.qt import sip as _qt_sip  # type: ignore[attr-defined]
@@ -37,6 +42,7 @@ except ImportError:  # pragma: no cover
         _qt_sip = None
 
 _TICK_MS = 16
+_DRAG_THRESHOLD_PX = 6
 
 
 def is_qt_object_alive(obj: Optional[object]) -> bool:
@@ -58,7 +64,7 @@ class FlowBarOverlay(QWidget):
         self._config = AddonConfig()
         self._target_flow: float = 0.0
         self._display_flow: float = 0.0
-        self._amber_pulse: float = 0.0  # Warm ember glow on 'Again' (never a red error!)
+        self._amber_pulse: float = 0.0
 
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
@@ -149,7 +155,6 @@ class FlowBarOverlay(QWidget):
             w = float(self.width())
             h = float(self.height())
 
-            # Subtle dark track
             painter.fillRect(QRectF(0, 0, w, h), QColor(15, 20, 28, 70))
 
             fill_w = w * (max(0.0, min(100.0, self._display_flow)) / 100.0)
@@ -165,7 +170,6 @@ class FlowBarOverlay(QWidget):
                 grad.setColorAt(1.0, c_right)
                 painter.fillRect(QRectF(0, 0, fill_w, h), grad)
 
-            # Warm amber forging pulse when 'Again' yields Insight
             if self._amber_pulse > 0.01:
                 pulse_col = QColor(242, 178, 76, int(155 * self._amber_pulse))
                 painter.fillRect(QRectF(0, 0, max(fill_w, w * 0.18), h), pulse_col)
@@ -173,25 +177,44 @@ class FlowBarOverlay(QWidget):
             painter.end()
 
 
-class TurnPillOverlay(QWidget):
-    """Non-focus-stealing corner pill displaying turn progress & clickable 'Turn Ready' badge."""
+class TurnReadyBoxOverlay(QWidget):
+    """Draggable amber-pulsing Turn Ready box.
 
-    def __init__(self, parent: QWidget, on_click: Callable[[], None]) -> None:
+    - Completely HIDDEN while banked_turns == 0 (no card counter clutter during reviews!).
+    - Appears with softly pulsing amber borders once a turn is due.
+    - Left-click opens Campfire; left-click-drag (>6px) repositions and persists relative coords.
+    """
+
+    def __init__(
+        self,
+        parent: QWidget,
+        on_click: Callable[[], None],
+        on_moved: Optional[Callable[[float, float], None]] = None,
+    ) -> None:
         super().__init__(parent)
         self._on_click = on_click
+        self._on_moved = on_moved
         self._config = AddonConfig()
-        self._cards_done: int = 0
-        self._cards_target: int = 50
         self._banked_turns: int = 0
-        self._flow_tier: str = "Stirring"
-        self._flow_color: str = "#94A3B8"
         self._hovered: bool = False
+        self._pulse_phase: float = 0.0
+
+        # Drag state
+        self._pressing: bool = False
+        self._dragging: bool = False
+        self._press_global: QPoint = QPoint()
+        self._origin_pos: QPoint = QPoint()
 
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("Click to open Campfire Turn • Drag to reposition")
+
+        self._pulse_timer = QTimer(self)
+        self._pulse_timer.setInterval(33)  # ~30fps smooth ambient amber border pulse
+        self._pulse_timer.timeout.connect(self._tick_pulse)
 
         parent.installEventFilter(self)
         self.hide()
@@ -214,10 +237,52 @@ class TurnPillOverlay(QWidget):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
+            self._pressing = True
+            self._dragging = False
+            self._press_global = event.globalPosition().toPoint()
+            self._origin_pos = self.pos()
             event.accept()
-            self._on_click()
             return
         super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._pressing:
+            delta = event.globalPosition().toPoint() - self._press_global
+            if not self._dragging and (abs(delta.x()) >= _DRAG_THRESHOLD_PX or abs(delta.y()) >= _DRAG_THRESHOLD_PX):
+                self._dragging = True
+                self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            if self._dragging:
+                parent = self.parentWidget()
+                if parent is not None and is_qt_object_alive(parent):
+                    nx = self._origin_pos.x() + delta.x()
+                    ny = self._origin_pos.y() + delta.y()
+                    max_x = max(8, parent.width() - self.width() - 8)
+                    max_y = max(10, parent.height() - self.height() - 10)
+                    self.move(max(8, min(nx, max_x)), max(10, min(ny, max_y)))
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self._pressing:
+            was_dragging = self._dragging
+            self._pressing = False
+            self._dragging = False
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            event.accept()
+
+            if was_dragging:
+                parent = self.parentWidget()
+                if parent is not None and is_qt_object_alive(parent) and self._on_moved is not None:
+                    avail_w = max(1, parent.width() - self.width())
+                    avail_h = max(1, parent.height() - self.height())
+                    rel_x = max(0.0, min(1.0, self.x() / avail_w))
+                    rel_y = max(0.0, min(1.0, self.y() / avail_h))
+                    self._on_moved(round(rel_x, 4), round(rel_y, 4))
+            else:
+                self._on_click()
+            return
+        super().mouseReleaseEvent(event)
 
     def update_state(
         self,
@@ -226,30 +291,38 @@ class TurnPillOverlay(QWidget):
         banked_turns: int,
         flow_value: float,
         config: AddonConfig,
+        tooltip_detail: str = "",
     ) -> None:
         if not is_qt_object_alive(self) or not is_qt_object_alive(self.parent()):
             return
         self._config = config
-        if not config.enabled:
+        self._banked_turns = max(0, banked_turns)
+        base_tip = "Click to open Campfire Turn • Drag to reposition"
+        self.setToolTip(f"{tooltip_detail}\n{base_tip}" if tooltip_detail else base_tip)
+
+        # Stay completely hidden when no turn is ready (zero counter clutter!)
+        if not config.enabled or self._banked_turns <= 0:
+            if self._pulse_timer.isActive():
+                self._pulse_timer.stop()
             self.hide()
             return
 
-        self._cards_done = max(0, cards_done)
-        self._cards_target = max(1, cards_target)
-        self._banked_turns = max(0, banked_turns)
-        self._flow_tier, _, self._flow_color = get_flow_tier(flow_value)
-
-        width = 166 if self._banked_turns > 0 else 128
-        height = 34
+        width = 186 if self._banked_turns > 1 else 166
+        height = 44
         self.resize(width, height)
-        self._reposition()
+        if not self._dragging:
+            self._reposition()
         if not self.isVisible():
             self.show()
         self.raise_()
+        if not self._pulse_timer.isActive():
+            self._pulse_timer.start()
         self.update()
 
     def dismiss(self) -> None:
         if is_qt_object_alive(self):
+            if self._pulse_timer.isActive():
+                self._pulse_timer.stop()
             self.hide()
 
     def cleanup(self) -> None:
@@ -263,20 +336,35 @@ class TurnPillOverlay(QWidget):
                 pass
         self.dismiss()
 
+    def _tick_pulse(self) -> None:
+        if not is_qt_object_alive(self) or not self.isVisible():
+            self._pulse_timer.stop()
+            return
+        self._pulse_phase = (self._pulse_phase + 0.085) % (2.0 * math.pi)
+        self.update()
+
     def _reposition(self) -> None:
         parent = self.parentWidget()
         if parent is None or not is_qt_object_alive(parent):
             return
         c = self._config
-        if c.hud_corner in ("bottom_right", "top_right"):
-            x = parent.width() - self.width() - c.margin_x
+        avail_w = max(1, parent.width() - self.width())
+        avail_h = max(1, parent.height() - self.height())
+
+        if c.turn_box_rel_x is not None and c.turn_box_rel_y is not None:
+            x = round(c.turn_box_rel_x * avail_w)
+            y = round(c.turn_box_rel_y * avail_h)
         else:
-            x = c.margin_x
-        if c.hud_corner in ("bottom_right", "bottom_left"):
-            y = parent.height() - self.height() - c.margin_y
-        else:
-            y = c.margin_y
-        x = max(6, min(x, max(6, parent.width() - self.width() - 6)))
+            if c.hud_corner in ("bottom_right", "top_right"):
+                x = parent.width() - self.width() - c.margin_x
+            else:
+                x = c.margin_x
+            if c.hud_corner in ("bottom_right", "bottom_left"):
+                y = parent.height() - self.height() - c.margin_y
+            else:
+                y = c.margin_y
+
+        x = max(8, min(x, max(8, parent.width() - self.width() - 8)))
         y = max(10, min(y, max(10, parent.height() - self.height() - 10)))
         self.move(x, y)
 
@@ -284,56 +372,57 @@ class TurnPillOverlay(QWidget):
         painter = QPainter(self)
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            rect = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
-            radius = rect.height() / 2.0
-            path = QPainterPath()
-            path.addRoundedRect(rect, radius, radius)
+            pulse = 0.5 + 0.5 * math.sin(self._pulse_phase)  # 0.0 .. 1.0 smooth breathing glow
 
-            ready = self._banked_turns > 0
-            if ready:
-                bg = QColor(42, 33, 18, 232 if self._hovered else 218)
-                border = QColor(246, 200, 95, 240)
-                text_col = QColor(255, 236, 179)
-            else:
-                bg = QColor(20, 24, 32, 205 if self._hovered else 170)
-                border = QColor(self._flow_color)
-                border.setAlpha(150 if self._hovered else 105)
-                text_col = QColor(215, 224, 235)
+            # Outer pulsing amber aura
+            outer = QRectF(2.0, 2.0, self.width() - 4.0, self.height() - 4.0)
+            aura_path = QPainterPath()
+            aura_path.addRoundedRect(outer, 11.0, 11.0)
+            aura_col = QColor(246, 184, 72, int(45 + 95 * pulse))
+            painter.setPen(QPen(aura_col, 4.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(aura_path)
 
-            painter.fillPath(path, bg)
+            # Dark obsidian-slate body
+            inner = QRectF(4.0, 4.0, self.width() - 8.0, self.height() - 8.0)
+            body_path = QPainterPath()
+            body_path.addRoundedRect(inner, 9.0, 9.0)
+            bg = QColor(32, 26, 17, 240 if self._hovered else 226)
+            painter.fillPath(body_path, bg)
 
-            # Subtle internal progress bar along bottom of pill
-            frac = min(1.0, self._cards_done / max(1, self._cards_target))
-            if frac > 0.01 and not ready:
-                painter.save()
-                painter.setClipPath(path)
-                prog_col = QColor(self._flow_color)
-                prog_col.setAlpha(55)
-                painter.fillRect(QRectF(0, 0, self.width() * frac, self.height()), prog_col)
-                painter.restore()
+            # Crisp pulsing amber border
+            r = int(212 + 43 * pulse)
+            g = int(148 + 64 * pulse)
+            b = int(42 + 65 * pulse)
+            border_col = QColor(r, g, b, 245)
+            painter.setPen(QPen(border_col, 2.0))
+            painter.drawPath(body_path)
 
-            painter.setPen(QPen(border, 1.3))
-            painter.drawPath(path)
+            # Small painted campfire emblem on left
+            emblem = load_pixmap("emblems", "node_start", 24, 24, border_radius=5)
+            painter.drawPixmap(11, 10, emblem)
 
             font = QFont("Segoe UI", 9)
-            font.setBold(ready)
+            font.setBold(True)
             painter.setFont(font)
-            painter.setPen(text_col)
-            if ready:
-                label = (
-                    f"⚔ Turn Ready ({self._banked_turns})"
-                    if self._banked_turns > 1
-                    else "⚔ Turn Ready"
-                )
-            else:
-                label = f"⚔ {self._cards_done}/{self._cards_target}"
-            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
+            painter.setPen(QColor(255, 238, 186))
+            label = (
+                f"Turn Ready  (×{self._banked_turns})"
+                if self._banked_turns > 1
+                else "Turn Ready"
+            )
+            text_rect = QRectF(40.0, 4.0, self.width() - 48.0, self.height() - 8.0)
+            painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
         finally:
             painter.end()
 
 
+# Backward-compatible alias
+TurnPillOverlay = TurnReadyBoxOverlay
+
+
 class CometEntranceOverlay(QWidget):
-    """<= 1% rare encounter corner crest (click-through, subtle 1.5s fade)."""
+    """<= 1% rare encounter corner crest with painted emblem (click-through, subtle fade)."""
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
@@ -375,7 +464,7 @@ class CometEntranceOverlay(QWidget):
         self._opacity = 1.0
         self._fade_elapsed_ms = 0
 
-        self.resize(310, 62)
+        self.resize(336, 72)
         self._reposition()
         self.show()
         self.raise_()
@@ -428,7 +517,6 @@ class CometEntranceOverlay(QWidget):
         parent = self.parentWidget()
         if parent is None or not is_qt_object_alive(parent):
             return
-        # Position cleanly at top-right so it never blocks card center or bottom HUD
         x = max(12, parent.width() - self.width() - 22)
         y = 18
         self.move(x, y)
@@ -443,43 +531,36 @@ class CometEntranceOverlay(QWidget):
 
             rect = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
             path = QPainterPath()
-            path.addRoundedRect(rect, 10.0, 10.0)
+            path.addRoundedRect(rect, 11.0, 11.0)
 
             accent = QColor(self._encounter.accent_hex)
-            painter.fillPath(path, QColor(18, 20, 27, 232))
-
-            # Left accent ribbon
-            painter.save()
-            painter.setClipPath(path)
-            painter.fillRect(QRectF(1.0, 1.0, 5.0, rect.height()), accent)
-            painter.restore()
+            painter.fillPath(path, QColor(17, 19, 27, 238))
 
             border = QColor(accent)
-            border.setAlpha(185)
-            painter.setPen(QPen(border, 1.25))
+            border.setAlpha(205)
+            painter.setPen(QPen(border, 1.5))
             painter.drawPath(path)
 
-            icon = {
-                "dread_nemesis": "☠",
-                "timeworn_titan": "⏳",
-                "ancient_relic": "✦",
-            }.get(self._encounter.archetype, "✦")
+            # Painted Comet Crest icon
+            crest_name = f"comet_{self._encounter.archetype}"
+            crest = load_pixmap("emblems", crest_name, 50, 50, border_radius=8, border_hex=self._encounter.accent_hex)
+            painter.drawPixmap(11, 11, crest)
 
             title_font = QFont("Segoe UI", 10)
             title_font.setBold(True)
             painter.setFont(title_font)
             painter.setPen(accent.lighter(125))
             painter.drawText(
-                QRectF(16, 8, rect.width() - 24, 24),
+                QRectF(70, 10, rect.width() - 80, 24),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                f"{icon}  {self._encounter.title}",
+                self._encounter.title,
             )
 
             sub_font = QFont("Segoe UI", 8)
             painter.setFont(sub_font)
             painter.setPen(QColor(210, 218, 228))
             painter.drawText(
-                QRectF(16, 32, rect.width() - 24, 22),
+                QRectF(70, 36, rect.width() - 80, 24),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                 self._encounter.subtitle,
             )

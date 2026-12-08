@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="42%" r="64%">
+      <stop offset="0%" stop-color="#A855F7" stop-opacity="0.42"/>
+      <stop offset="56%" stop-color="#1B1626" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#0B0E14" stop-opacity="1"/>
+    </radialGradient>
+    <radialGradient id="aura" cx="50%" cy="48%" r="48%">
+      <stop offset="0%" stop-color="#6BBF7A" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#6BBF7A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFE69B"/>
+      <stop offset="50%" stop-color="#D9A441"/>
+      <stop offset="100%" stop-color="#7D5618"/>
+    </linearGradient>
+    <linearGradient id="iron" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#94A3B8"/>
+      <stop offset="50%" stop-color="#475569"/>
+      <stop offset="100%" stop-color="#1E293B"/>
+    </linearGradient>
+    <linearGradient id="crimson" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FF8A4C"/>
+      <stop offset="50%" stop-color="#E05260"/>
+      <stop offset="100%" stop-color="#6B1B24"/>
+    </linearGradient>
+    <linearGradient id="venom" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#A7F3D0"/>
+      <stop offset="48%" stop-color="#6BBF7A"/>
+      <stop offset="100%" stop-color="#22543D"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" fill="url(#bg)"/>
+  <circle cx="128" cy="124" r="100" fill="url(#aura)"/>
+  <circle cx="128" cy="128" r="112" fill="none" stroke="#6BBF7A" stroke-opacity="0.22" stroke-width="2"/>
+  
+            <!-- Toxic Mist Swirls -->
+            <circle cx="194" cy="76" r="30" fill="#6BBF7A" fill-opacity="0.22"/>
+            <circle cx="194" cy="76" r="18" fill="#C084FC" fill-opacity="0.28"/>
+            <!-- Totem Staff -->
+            <line x1="194" y1="88" x2="194" y2="250" stroke="#4A3628" stroke-width="9" stroke-linecap="round"/>
+            <path d="M172 64 C172 44 216 44 216 64 C216 84 206 94 194 94 C182 94 172 84 172 64 Z" fill="#E2E8F0" stroke="#0B0E14" stroke-width="4"/>
+            <circle cx="185" cy="66" r="4.5" fill="#A855F7"/>
+            <circle cx="203" cy="66" r="4.5" fill="#A855F7"/>
+            <!-- Tattered Mystic Robes -->
+            <path d="M40 256 C48 188 76 154 120 154 C164 154 192 188 200 256 Z" fill="#251C36" stroke="#0B0E14" stroke-width="5"/>
+            <path d="M72 152 L120 202 L168 152" fill="none" stroke="url(#venom)" stroke-width="5"/>
+            <!-- Antlered Ritual Mask -->
+            <path d="M84 68 L62 34 M74 52 L54 54" stroke="#CBD5E1" stroke-width="5" stroke-linecap="round"/>
+            <path d="M156 68 L178 34 M166 52 L186 54" stroke="#CBD5E1" stroke-width="5" stroke-linecap="round"/>
+            <path d="M76 138 C76 74 94 48 120 48 C146 48 164 74 164 138 L146 164 L94 164 Z" fill="#2F2342" stroke="#0B0E14" stroke-width="5"/>
+            <path d="M90 88 L120 72 L150 88 L142 146 L120 160 L98 146 Z" fill="#CBD5E1" stroke="#0B0E14" stroke-width="4"/>
+            <polygon points="100,104 115,112 103,118" fill="#6BBF7A"/>
+            <polygon points="140,104 125,112 137,118" fill="#6BBF7A"/>
+            <path d="M110 134 L120 126 L130 134" fill="none" stroke="#6B21A8" stroke-width="3.5"/>
+            
+  <rect x="4" y="4" width="248" height="248" rx="14" fill="none" stroke="#0B0E14" stroke-width="6"/>
+</svg>

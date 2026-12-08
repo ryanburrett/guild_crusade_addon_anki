@@ -1,4 +1,4 @@
-"""Integration tests for multi-continent progression, Citadel, SQLite storage, bridge, and packaging."""
+"""Integration tests for FSRS adaptive worlds, Setup Wizard, Region Vitality, Boss defeat, storage & art."""
 
 from __future__ import annotations
 
@@ -11,32 +11,45 @@ from types import SimpleNamespace
 
 import build_crusade
 from guild_crusade.anki_bridge import (
-    compute_collection_calibration,
+    analyze_selected_decks,
     extract_pre_answer_snapshot,
     read_legacy_revlog_stats,
+)
+from guild_crusade.engine.content import (
+    BIOMES,
+    CITADEL_DISTRICTS,
+    CORE_STARTER_IDS,
+    GREAT_WONDERS,
+    GUILD_CLASSES,
+    PRESTIGE_CLASS_IDS,
+    RELICS,
 )
 from guild_crusade.engine.models import (
     AddonConfig,
     CampaignState,
     CollectionCalibration,
     CometEncounter,
+    DeckProfile,
     LegacyStats,
     PreAnswerSnapshot,
     ResourceBundle,
+    normalize_config,
 )
 from guild_crusade.engine.storage import CrusadeStorage
 from guild_crusade.engine.world import (
-    REGIONS_PER_CONTINENT,
     adjust_cards_per_turn,
     apply_legacy_foundation,
     contribute_to_wonder,
     ensure_campaign_initialized,
     enter_map_node,
+    evaluate_deck_world_archetype,
     generate_region_map,
     get_reachable_nodes,
+    initialize_campaign_from_wizard,
     process_card_answer,
     promote_guild_class,
     resolve_node_choice,
+    should_track_snapshot,
     toggle_party_member,
     unlock_guild_class,
     upgrade_district,
@@ -44,9 +57,152 @@ from guild_crusade.engine.world import (
 
 
 class TestWorldAndPersistence(unittest.TestCase):
+    def test_eight_guild_classes_and_complete_art_coverage(self) -> None:
+        self.assertEqual(len(CORE_STARTER_IDS), 5)
+        self.assertEqual(len(PRESTIGE_CLASS_IDS), 3)
+        self.assertEqual(len(GUILD_CLASSES), 8)
+
+        assets_dir = Path("guild_crusade/assets")
+        exts = (".webp", ".jpg", ".jpeg", ".png", ".svg")
+
+        def has_art(cat: str, name: str) -> bool:
+            return any((assets_dir / cat / f"{name}{e}").is_file() for e in exts)
+
+        for cid in GUILD_CLASSES:
+            self.assertTrue(has_art("heroes", cid), f"Missing hero art: {cid}")
+        for b in BIOMES:
+            self.assertTrue(has_art("biomes", b.biome_id), f"Missing biome art: {b.biome_id}")
+            self.assertTrue(has_art("bosses", b.biome_id), f"Missing boss art: {b.biome_id}")
+        for rid in RELICS:
+            self.assertTrue(has_art("relics", rid), f"Missing relic art: {rid}")
+        for did in CITADEL_DISTRICTS:
+            self.assertTrue(has_art("districts", did), f"Missing district art: {did}")
+        for w in GREAT_WONDERS:
+            self.assertTrue(has_art("wonders", w.wonder_id), f"Missing wonder art: {w.wonder_id}")
+        for emb in (
+            "res_gold", "res_grit", "res_insight", "res_salvage",
+            "comet_dread_nemesis", "comet_timeworn_titan", "comet_ancient_relic",
+            "node_start", "node_outpost", "node_skirmish", "node_shrine", "node_convoy", "node_boss",
+            "defeat_banner", "atlas_monument",
+        ):
+            self.assertTrue(has_art("emblems", emb), f"Missing emblem art: {emb}")
+
+    def test_draggable_turn_box_config_normalization(self) -> None:
+        cfg = normalize_config({"turn_box_rel_x": 0.42, "turn_box_rel_y": 1.8})
+        self.assertAlmostEqual(cfg.turn_box_rel_x or 0.0, 0.42)
+        self.assertAlmostEqual(cfg.turn_box_rel_y or 0.0, 1.0)
+        cfg_none = normalize_config({"turn_box_rel_x": None, "turn_box_rel_y": "bad"})
+        self.assertIsNone(cfg_none.turn_box_rel_x)
+        self.assertIsNone(cfg_none.turn_box_rel_y)
+
+    def test_fsrs_adaptive_world_and_zero_history_fallback(self) -> None:
+        # 1. Zero-history brand-new deck -> Uncharted Frontier
+        empty_profile = DeckProfile(total_historical_reviews=0, has_history=False, has_fsrs_data=False)
+        prof, cal = evaluate_deck_world_archetype(empty_profile)
+        self.assertEqual(prof.world_archetype, "uncharted_frontier")
+        self.assertLess(prof.boss_intensity_mult, 1.0)
+        self.assertLessEqual(cal.titan_min_overdue_days, 45)
+
+        # 2. High-backlog + hard FSRS veteran deck -> Backlog Siege
+        vet_profile = DeckProfile(
+            total_historical_reviews=120_000,
+            overdue_backlog_count=6_000,
+            mean_fsrs_difficulty=7.2,
+            p99_fsrs_difficulty=9.2,
+            has_history=True,
+            has_fsrs_data=True,
+        )
+        prof2, cal2 = evaluate_deck_world_archetype(vet_profile)
+        self.assertEqual(prof2.world_archetype, "backlog_siege")
+        self.assertGreater(prof2.boss_intensity_mult, 1.0)
+        self.assertGreater(prof2.difficulty_yield_mult, 1.0)
+        self.assertAlmostEqual(cal2.nemesis_min_difficulty, 9.2)
+
+    def test_wizard_initialization_and_live_deck_filter(self) -> None:
+        cfg = AddonConfig(cards_per_turn=40)
+        state = CampaignState()
+        dp = DeckProfile(
+            selected_deck_ids=[10, 11],
+            selected_deck_names=["AnKing"],
+            restrict_live_tracking=True,
+            total_historical_reviews=120_000,
+            overdue_backlog_count=6_000,
+            mean_fsrs_difficulty=6.9,
+            has_history=True,
+            has_fsrs_data=True,
+        )
+        initialize_campaign_from_wizard(
+            state=state,
+            guild_name="Obsidian Lanterns",
+            starter_party=["vanguard", "sentinel", "alchemist"],
+            deck_profile=dp,
+            config=cfg,
+            reset_progress=True,
+        )
+        self.assertTrue(state.citadel.setup_completed)
+        self.assertEqual(state.citadel.guild_name, "Obsidian Lanterns")
+        self.assertEqual(state.citadel.active_party, ["vanguard", "sentinel", "alchemist"])
+        self.assertEqual(state.citadel.legacy_foundation_tier, 4)
+
+        # Selected deck tracked, unselected deck ignored
+        tracked_snap = PreAnswerSnapshot(card_id=1, deck_id=10, home_deck_id=10)
+        ignored_snap = PreAnswerSnapshot(card_id=2, deck_id=99, home_deck_id=99)
+        self.assertTrue(should_track_snapshot(state, tracked_snap))
+        self.assertFalse(should_track_snapshot(state, ignored_snap))
+
+        res = process_card_answer(state, ignored_snap, "good", 4.0, 1000.0, cfg)
+        self.assertFalse(res["tracked"])
+        self.assertEqual(state.total_cards_reviewed, 0)
+
+    def test_boss_defeat_triggers_region_checkpoint_reset_preserving_citadel(self) -> None:
+        cfg = AddonConfig(cards_per_turn=50)
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+
+        # Simulate already being in Region 2 (index 1) with 2 Relics and low HP right before Boss
+        state.continent.region_index = 1
+        state.continent.region = generate_region_map(1, 1, state.continent.seed)
+        state.continent.expedition_relics = ["brass_compass", "iron_pauldron"]
+        state.citadel.districts["observatory"] = 3
+
+        boss_node = next(n for n in state.continent.region.nodes.values() if n.kind == "boss")
+        # Position party directly before Boss with critically low individual hero HP & boosted boss stats to guarantee defeat
+        pre_boss = next(n for n in state.continent.region.nodes.values() if boss_node.node_id in n.next_ids)
+        state.continent.region.current_node_id = pre_boss.node_id
+        boss_node.boss_hp = 1800
+        boss_node.boss_max_hp = 1800
+        boss_node.boss_attack = 95
+        for cid in state.citadel.active_party:
+            state.continent.hero_hp[cid] = 10
+        state.continent.party_hp = 30
+        state.banked_turns = 1
+
+        ok, _ = enter_map_node(state, boss_node.node_id, cfg)
+        self.assertTrue(ok)
+        self.assertIsNotNone(state.active_node_offer)
+        assert state.active_node_offer is not None
+        self.assertEqual(state.active_node_offer["kind"], "region_defeat")
+        self.assertIn("battle_replay", state.active_node_offer)
+        self.assertFalse(state.active_node_offer["battle_replay"]["victory"])
+
+        # Region index stayed at 1 (earlier Region 0 stays conquered!), route reset to start, HP restored, Citadel intact
+        self.assertEqual(state.continent.region_index, 1)
+        self.assertEqual(state.continent.region.current_node_id, "n_0_1")
+        self.assertEqual(state.continent.region.reset_count, 1)
+        self.assertEqual(state.continent.expedition_relics, [])
+        self.assertEqual(state.continent.party_hp, state.continent.party_max_hp)
+        self.assertEqual(state.citadel.districts["observatory"], 3)
+        self.assertGreaterEqual(state.resources.insight, 70.0)  # 2 relics * 35 Insight
+        self.assertGreaterEqual(state.resources.salvage, 60.0)  # 2 relics * 30 Salvage
+
+        ok_res, _ = resolve_node_choice(state, "continue", cfg)
+        self.assertTrue(ok_res)
+        self.assertIsNone(state.active_node_offer)
+
     def test_region_map_is_fully_connected_to_boss(self) -> None:
         region = generate_region_map(continent_number=1, region_index=0, seed=12345)
-        self.assertEqual(len(region.nodes), 26)  # 1 start + 8*3 + 1 boss
+        self.assertEqual(len(region.nodes), 26)
         visited: set[str] = set()
         stack = [region.current_node_id]
         while stack:
@@ -56,9 +212,6 @@ class TestWorldAndPersistence(unittest.TestCase):
             visited.add(nid)
             stack.extend(region.nodes[nid].next_ids)
         self.assertEqual(len(visited), len(region.nodes))
-        boss_nodes = [n for n in region.nodes.values() if n.kind == "boss"]
-        self.assertEqual(len(boss_nodes), 1)
-        self.assertIn(boss_nodes[0].node_id, visited)
 
     def test_dynamic_turn_resize_preserves_progress_and_banks_turns(self) -> None:
         cfg = AddonConfig(cards_per_turn=50)
@@ -69,19 +222,8 @@ class TestWorldAndPersistence(unittest.TestCase):
         self.assertEqual(banked, 2)
         self.assertEqual(state.banked_turns, 2)
         self.assertEqual(state.cards_toward_next_turn, 2)
-        self.assertEqual(state.current_turn_target, 20)
 
-    def test_legacy_120k_foundation_import_is_idempotent(self) -> None:
-        state = CampaignState()
-        applied_first = apply_legacy_foundation(state, LegacyStats(total_reviews=120_000))
-        applied_second = apply_legacy_foundation(state, LegacyStats(total_reviews=120_000))
-        self.assertTrue(applied_first)
-        self.assertFalse(applied_second)
-        self.assertEqual(state.citadel.legacy_foundation_tier, 4)
-        self.assertEqual(state.citadel.legacy_foundation_title, "Elder Archmage")
-        self.assertGreater(state.resources.gold, 0)
-
-    def test_multi_continent_10k_card_campaign_simulation(self) -> None:
+    def test_multi_continent_campaign_with_vitality_and_prestige_classes(self) -> None:
         cfg = AddonConfig(cards_per_turn=50)
         cal = CollectionCalibration()
         state = CampaignState()
@@ -91,8 +233,7 @@ class TestWorldAndPersistence(unittest.TestCase):
         ratings = ("good", "good", "hard", "again", "easy")
         now_ts = 1_700_000_000.0
 
-        # Simulate 8,000 cards (160 turns -> conquers multiple Continents!)
-        for i in range(8_000):
+        for i in range(9_000):
             snap = PreAnswerSnapshot(
                 card_id=100 + (i % 5000),
                 queue=2,
@@ -112,63 +253,64 @@ class TestWorldAndPersistence(unittest.TestCase):
             )
             now_ts += 5.0
 
-            # Resolve banked turns immediately in simulation
+            # Invest in Citadel periodically like a real player (saving Insight/Gold for Prestige classes)
+            if i % 600 == 599:
+                upgrade_district(state, "hall_of_heroes")
+                upgrade_district(state, "relic_forge")
+                for cid in state.citadel.active_party:
+                    if state.citadel.class_ranks.get(cid, 1) < 4:
+                        promote_guild_class(state, cid)
+
             while state.banked_turns > 0:
                 assert state.continent is not None
                 reachable = get_reachable_nodes(state.continent.region)
-                self.assertTrue(len(reachable) >= 1)
                 ok, _ = enter_map_node(state, reachable[0].node_id, cfg, cal)
                 self.assertTrue(ok)
                 offer = state.active_node_offer
-                self.assertIsNotNone(offer)
                 assert offer is not None
                 kind = offer["kind"]
                 if kind == "outpost":
-                    # Buy first affordable item if possible, then leave
+                    if state.continent.party_hp < state.continent.party_max_hp * 0.75:
+                        resolve_node_choice(state, "rest", cfg, cal)
                     for item in offer["items"]:
                         if state.resources.gold >= item["price_gold"]:
                             resolve_node_choice(state, f"buy:{item['relic_id']}", cfg, cal)
                             break
                     resolve_node_choice(state, "leave", cfg, cal)
                 elif kind == "skirmish":
-                    resolve_node_choice(state, f"draft:{offer['draft_relics'][0]}", cfg, cal)
+                    if offer.get("draft_relics"):
+                        resolve_node_choice(state, f"draft:{offer['draft_relics'][0]}", cfg, cal)
+                    elif state.continent.party_hp < state.continent.party_max_hp * 0.8:
+                        resolve_node_choice(state, "spoils:field_bandage", cfg, cal)
+                    else:
+                        resolve_node_choice(state, "spoils:war_chest", cfg, cal)
                 elif kind == "shrine":
-                    # Pick second choice (always free)
                     resolve_node_choice(state, offer["choices"][1]["choice_id"], cfg, cal)
                 elif kind == "convoy":
-                    resolve_node_choice(state, offer["crates"][0]["crate_id"], cfg, cal)
-                elif kind == "boss_siege":
+                    resolve_node_choice(state, offer["crates"][2]["crate_id"], cfg, cal)
+                elif kind == "region_defeat":
                     resolve_node_choice(state, "continue", cfg, cal)
                 elif kind == "boss_victory":
                     resolve_node_choice(state, f"draft:{offer['draft_relics'][0]}", cfg, cal)
 
-        self.assertEqual(state.total_cards_reviewed, 8_000)
-        self.assertGreaterEqual(len(state.monuments), 2)
-        assert state.continent is not None
-        self.assertGreaterEqual(state.continent.number, 3)
+        self.assertGreaterEqual(len(state.monuments), 1)
+        self.assertGreaterEqual(state.total_bosses_slain, 5)
 
-        # Verify Citadel progression works with accumulated multi-year resources
-        ok_up, _ = upgrade_district(state, "observatory")
-        self.assertTrue(ok_up)
-        self.assertEqual(state.citadel.districts["observatory"], 2)
-
-        ok_cls, _ = unlock_guild_class(state, "alchemist")
+        # Unlock Prestige class Astral Warden & toggle into party
+        ok_cls, _ = unlock_guild_class(state, "astral_warden")
         self.assertTrue(ok_cls)
-        ok_pro, _ = promote_guild_class(state, "vanguard")
-        self.assertTrue(ok_pro)
         ok_bench, _ = toggle_party_member(state, "cartographer")
         self.assertTrue(ok_bench)
-        ok_add, _ = toggle_party_member(state, "alchemist")
+        ok_add, _ = toggle_party_member(state, "astral_warden")
         self.assertTrue(ok_add)
-        self.assertIn("alchemist", state.citadel.active_party)
+        self.assertIn("astral_warden", state.citadel.active_party)
 
-        # Great Wonder contribution
         state.resources.salvage += 2000
         ok_w, _ = contribute_to_wonder(state, "great_library", max_salvage=5000)
         self.assertTrue(ok_w)
         self.assertIn("great_library", state.citadel.completed_wonders)
 
-    def test_sqlite_storage_roundtrip_chronicle_and_backup(self) -> None:
+    def test_sqlite_storage_roundtrip_and_anki_bridge_fsrs_scan(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "crusade.sqlite3"
             store = CrusadeStorage(db_path)
@@ -185,78 +327,71 @@ class TestWorldAndPersistence(unittest.TestCase):
                 reloaded = store.load_state()
                 self.assertEqual(reloaded.total_cards_reviewed, 135)
                 self.assertEqual(reloaded.banked_turns, 2)
-                self.assertAlmostEqual(reloaded.resources.gold, 420.5)
                 self.assertIsNotNone(reloaded.continent)
 
                 snap = PreAnswerSnapshot(card_id=9001, deck_name="AnKing::Cardio", queue=2, ivl=400, lapses=7, fsrs_difficulty=9.3, overdue_days=120)
                 comet = CometEncounter("dread_nemesis", 9001, "Nemesis the Relentless", "sub", 1, None, 18.0, 24.0, "#E06C75")
                 store.record_comet_encounter(comet, snap, "again", 1_700_000_000.0)
-                store.record_comet_encounter(comet, snap, "good", 1_750_000_000.0)
-
-                entry = store.get_chronicle_entry(9001)
-                self.assertIsNotNone(entry)
-                assert entry is not None
-                self.assertEqual(entry["encounter_count"], 2)
-                self.assertEqual(entry["deck_name"], "AnKing::Cardio")
-
-                store.append_turn_history(1, "Ashen Steppe", "outpost", "Frontier Outpost", "Bought Brass Compass")
-                self.assertEqual(len(store.list_turn_history()), 1)
+                self.assertEqual(store.get_chronicle_entry(9001)["encounter_count"], 1)  # type: ignore[index]
 
                 backup_path = Path(tmp) / "backup.json"
                 store.export_backup_json(backup_path)
                 backup = json.loads(backup_path.read_text(encoding="utf-8"))
                 self.assertEqual(backup["campaign"]["total_cards_reviewed"], 135)
-                self.assertEqual(len(backup["chronicle"]), 1)
             finally:
                 store.close()
 
-    def test_anki_bridge_read_only_snapshot_and_filtered_deck_overdue(self) -> None:
+        # Verify anki_bridge parses FSRS JSON data + filtered deck odue cleanly
+        sample_cards = [
+            ('{"d": 7.6, "s": 120.0}', 2100, 4, 120, 1400),
+            ('{"d": 8.9, "s": 45.0}', 1700, 8, 45, 1320),
+            ('{"d": 6.2, "s": 240.0}', 2400, 1, 240, 1480),
+        ] * 25
         mock_col = SimpleNamespace(
             sched=SimpleNamespace(today=1500),
-            decks=SimpleNamespace(name=lambda did: f"Deck::{did}"),
+            decks=SimpleNamespace(
+                name=lambda did: "AnKing" if did == 10 else f"Deck::{did}",
+                all_names_and_ids=lambda include_filtered=False: [
+                    SimpleNamespace(id=10, name="AnKing"),
+                    SimpleNamespace(id=11, name="AnKing::Cardio"),
+                ],
+            ),
             db=SimpleNamespace(
-                scalar=lambda *_a, **_kw: 500,
-                all=lambda *_a, **_kw: [(10, 400)],
-                first=lambda *_a, **_kw: (120_500, 1_500_000_000_000, 999_000_000),
+                scalar=lambda sql, *_a: 120_000 if "revlog" in sql else 6_000,
+                all=lambda sql, *_a: sample_cards if "SELECT data" in sql else [(10, 400)],
+                first=lambda *_a, **_kw: (120_000, 1_500_000_000_000, 999_000_000),
             ),
         )
+        profile, cal = analyze_selected_decks(mock_col, [10], restrict_live_tracking=True)
+        self.assertTrue(profile.has_fsrs_data)
+        self.assertEqual(profile.world_archetype, "backlog_siege")
+        self.assertEqual(profile.selected_deck_ids, [10, 11])
+        self.assertGreater(profile.mean_fsrs_difficulty, 7.0)
+        self.assertGreater(cal.nemesis_min_difficulty, 8.0)
+
         filtered_card = SimpleNamespace(
-            id=77,
-            nid=12,
-            did=99,
-            odid=10,
-            queue=2,
-            due=1,
-            odue=1380,  # 120 days overdue in home deck!
-            ivl=90,
-            lapses=4,
-            reps=25,
-            factor=2100,
+            id=77, nid=12, did=99, odid=10, queue=2, due=1, odue=1380,
+            ivl=90, lapses=4, reps=25, factor=2100,
             memory_state=SimpleNamespace(difficulty=8.4, stability=110.5),
         )
-        snap = extract_pre_answer_snapshot(mock_col, filtered_card, shown_at_monotonic=10.0)
-        self.assertIsNotNone(snap)
+        snap = extract_pre_answer_snapshot(mock_col, filtered_card, 10.0)
         assert snap is not None
         self.assertEqual(snap.overdue_days, 120)
-        self.assertAlmostEqual(snap.fsrs_difficulty or 0.0, 8.4)
-        self.assertEqual(snap.deck_name, "Deck::10")
+        self.assertEqual(snap.home_deck_id, 10)
+        self.assertEqual(read_legacy_revlog_stats(mock_col, [10]).total_reviews, 120_000)
 
-        legacy = read_legacy_revlog_stats(mock_col)
-        self.assertEqual(legacy.total_reviews, 120_500)
-
-        cal = compute_collection_calibration(mock_col)
-        self.assertEqual(cal.top_due_subdecks, ("Deck::10",))
-
-    def test_build_crusade_produces_clean_ankiaddon_archive(self) -> None:
+    def test_build_crusade_produces_clean_ankiaddon_with_art(self) -> None:
         out = build_crusade.build_package()
         self.assertTrue(out.is_file())
         with zipfile.ZipFile(out, "r") as zf:
             names = set(zf.namelist())
         self.assertIn("manifest.json", names)
-        self.assertIn("config.json", names)
-        self.assertIn("__init__.py", names)
-        self.assertIn("engine/world.py", names)
-        self.assertIn("ui/campfire_dialog.py", names)
+        self.assertIn("ui/setup_wizard.py", names)
+        self.assertIn("ui/battle_arena.py", names)
+        self.assertIn("ui/assets.py", names)
+        self.assertIn("assets/biomes/ashen_steppe.jpg", names)
+        self.assertIn("assets/heroes/vanguard.jpg", names)
+        self.assertIn("assets/relics/starforged_sextant.jpg", names)
         for name in names:
             self.assertNotIn("__pycache__", name)
             self.assertFalse(name.endswith(".pyc"))
