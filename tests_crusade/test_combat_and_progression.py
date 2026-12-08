@@ -1154,6 +1154,13 @@ class TestCombatAndProgression(unittest.TestCase):
         self.assertEqual([b["id"] for b in replay["active_blessings_info"]], ["bounty_charter", "vanguard_oath"])
         self.assertEqual([r["relic_id"] for r in replay["equipped_relics_info"]], ["whetstone_charm", "aether_furnace"])
         self.assertEqual(replay["equipped_relics_info"][1]["temp_polish"], 2)
+
+        from guild_crusade.engine.content import build_relic_tooltip_html
+        tip = build_relic_tooltip_html("aether_furnace", tier=2, temp_polish=1, is_equipped=True, compact_footer=True)
+        self.assertIn("Forge Lv 2/5 + 1 Temp Polish", tip)
+        self.assertIn("Rare Relic", tip)
+        tip0 = build_relic_tooltip_html("whetstone_charm", tier=0, compact_footer=True)
+        self.assertIn("Forge Lv 0/5 (Base)", tip0)
         r1_hero_skills = [e for e in replay["events"] if e["round"] == 1 and e["kind"] in ("skill", "heal")]
         self.assertGreaterEqual(len(r1_hero_skills), 2)
         self.assertTrue(any("Phoenix Ember Tonic" in e["label"] for e in replay["events"]))

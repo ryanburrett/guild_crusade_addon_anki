@@ -64,6 +64,7 @@ from ..engine.content import (
     WHEEL_BANISH_REFUND_INSIGHT,
     WHEEL_BANISH_REFUND_SALVAGE,
     aggregate_party_and_citadel_mods,
+    build_relic_tooltip_html,
     compute_hero_combat_stats,
     compute_party_combat_rating,
     district_upgrade_cost,
@@ -276,63 +277,14 @@ def _build_relic_tooltip_html(
     is_new_bp: bool = False,
     compact_footer: bool = False,
 ) -> str:
-    """Build a compact (~275px wide) rich HTML tooltip for any Relic across Shops, Belt, Forge & Reports."""
-    rdef = RELICS.get(relic_id)
-    if rdef is None:
-        return ""
-    rcol = RARITY_COLORS.get(rdef.rarity, "#CBD5E1")
-    rows = get_relic_stat_breakdown(relic_id, tier, temp_polish=temp_polish)
-    eff_tier = tier + max(0, int(temp_polish))
-    if tier > 0 and temp_polish > 0:
-        tier_txt = f"Tier {tier}/{MAX_RELIC_FORGE_TIER} + {temp_polish} Temp Polish (+{eff_tier * 15}%)"
-    elif temp_polish > 0:
-        tier_txt = f"Base + {temp_polish} Temp Polish (+{eff_tier * 15}% This Continent)"
-    elif tier > 0:
-        tier_txt = f"Tier {tier}/{MAX_RELIC_FORGE_TIER} (+{tier * 15}%)"
-    else:
-        tier_txt = "Base (Tier 0)"
-    status_bits: list[str] = [f"{rdef.rarity.title()} Relic", tier_txt]
-    if is_equipped:
-        status_bits.append("<span style='color:#F6C85F;'>Equipped</span>")
-    elif is_new_bp:
-        status_bits.append("<span style='color:#56D4E0;'>New Forge Blueprint</span>")
-
-    stat_lines: list[str] = []
-    for r in rows:
-        scope_sfx = f" <span style='color:#94A3B8;'>({_html.escape(r['scope'])})</span>" if r["scope"] else ""
-        if eff_tier > 0:
-            val_part = (
-                f"<b style='color:{r['accent_hex']};'>{_html.escape(r['cur_str'])}</b> "
-                f"<span style='color:#94A3B8;'>(base {_html.escape(r['base_str'])})</span>"
-            )
-        else:
-            val_part = f"<b style='color:{r['accent_hex']};'>{_html.escape(r['cur_str'])}</b>"
-        stat_lines.append(f"• {val_part} {_html.escape(r['label'])}{scope_sfx}")
-
-    stats_html = "<br>".join(stat_lines)
-    if compact_footer:
-        footer = (
-            "<div style='margin-top:6px; padding-top:5px; border-top:1px solid #2A3346; color:#94A3B8; font-size:10px;'>"
-            "Click to inspect • Forge Temper Tiers never reset."
-            "</div>"
-        )
-    else:
-        footer = (
-            "<div style='margin-top:6px; padding-top:5px; border-top:1px solid #2A3346; color:#94A3B8; font-size:10px;'>"
-            "• <b>Defeat:</b> Top 50% highest-rarity (min 2) kept; rest dismantle.<br>"
-            "• <b>Region 5 Clear:</b> Carry 1 owned Relic to next Continent.<br>"
-            "• <b>Forge Temper Tiers:</b> 100% permanent (never reset)."
-            "</div>"
-        )
-
-    return (
-        "<div style='width:275px; color:#E2E8F0; font-size:11px; line-height:1.35;'>"
-        f"<div style='font-size:12px; font-weight:800; color:{rcol};'>{_html.escape(rdef.name)}</div>"
-        f"<div style='color:#94A3B8; font-size:10px; margin-bottom:5px;'>{' • '.join(status_bits)}</div>"
-        f"<div style='margin-bottom:5px;'>{stats_html}</div>"
-        f"<div style='color:#CBD5E1; font-size:10.5px;'>{_html.escape(rdef.description)}</div>"
-        f"{footer}"
-        "</div>"
+    """Delegate to the shared Relic Forge rich HTML tooltip so every screen matches 100%."""
+    return build_relic_tooltip_html(
+        relic_id,
+        tier,
+        temp_polish=temp_polish,
+        is_equipped=is_equipped,
+        is_new_bp=is_new_bp,
+        compact_footer=compact_footer,
     )
 
 
@@ -2080,6 +2032,48 @@ class CampfireDialog(QDialog):
             r2.addWidget(bnone)
         r2.addStretch(1)
         self._map_buffs_layout.addLayout(r2)
+
+        # Row 3: Equipped Expedition Relics (Icon + Rarity badge, hover shows full Relic Forge tooltip!)
+        relics = [r for r in (cont.expedition_relics if cont else []) if r in RELICS]
+        temp_pol = cont.temp_relic_polish if cont else {}
+        r3 = QHBoxLayout()
+        r3.setSpacing(5)
+        rlbl = QLabel(f"◈ Relics ({len(relics)}/{MAX_EXPEDITION_RELICS}):")
+        rlbl.setStyleSheet("font-size: 10px; font-weight: 800; color: #F6C85F; border: none;")
+        r3.addWidget(rlbl)
+        if relics:
+            for rid in relics:
+                rdef = RELICS[rid]
+                rcol = RARITY_COLORS.get(rdef.rarity, "#CBD5E1")
+                rtier = int(self._state.citadel.forged_relic_levels.get(rid, 0))
+                rpol = int(temp_pol.get(rid, 0))
+                border_col = "#C084FC" if rpol > 0 else rcol
+
+                chip = QFrame()
+                chip.setStyleSheet(
+                    f"QFrame {{ background: #101520; border: 1px solid {border_col}; border-radius: 5px; }}"
+                )
+                tip_html = _build_relic_tooltip_html(rid, rtier, temp_polish=rpol, is_equipped=True, compact_footer=True)
+                chip.setToolTip(tip_html)
+                cl = QHBoxLayout(chip)
+                cl.setContentsMargins(3, 2, 5, 2)
+                cl.setSpacing(4)
+                ic = QLabel()
+                ic.setStyleSheet("border: none;")
+                ic.setPixmap(load_pixmap("relics", rid, 20, 20, border_radius=4))
+                ic.setToolTip(tip_html)
+                cl.addWidget(ic)
+                rar_lbl = QLabel(rdef.rarity.title())
+                rar_lbl.setStyleSheet(f"color: {rcol}; font-size: 9.5px; font-weight: 700; border: none;")
+                rar_lbl.setToolTip(tip_html)
+                cl.addWidget(rar_lbl)
+                r3.addWidget(chip)
+        else:
+            rnone = QLabel("None")
+            rnone.setStyleSheet("font-size: 10px; color: #64748B; border: none;")
+            r3.addWidget(rnone)
+        r3.addStretch(1)
+        self._map_buffs_layout.addLayout(r3)
 
     def _build_relic_card(
         self,

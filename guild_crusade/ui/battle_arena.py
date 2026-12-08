@@ -38,6 +38,7 @@ from aqt.qt import (
     QWidget,
 )
 
+from ..engine.content import build_relic_tooltip_html
 from .assets import load_pixmap
 
 _FRONTLINE_CLASSES = {"vanguard", "siegebreaker", "sentinel", "astral_warden"}
@@ -1130,14 +1131,15 @@ class BattleArenaWidget(QWidget):
                 ic.setPixmap(load_pixmap("relics", rid, 24, 24, border_radius=5, border_hex=r_col))
                 tier = int(r.get("tier", 0))
                 pol = int(r.get("temp_polish", 0))
-                sub_parts = [f"{str(r.get('rarity', 'common')).title()} Relic"]
-                if tier > 0:
-                    sub_parts.append(f"Forge Lv {tier}")
-                if pol > 0:
-                    sub_parts.append(f"+{pol} Temp Polish")
-                tags_txt = " • ".join(str(x) for x in r.get("tags", []))
-                body_txt = f"{tags_txt}\n{r.get('description', '')}" if tags_txt else str(r.get("description", ""))
-                ic.setToolTip(_tip(str(r.get("name", rid)), " • ".join(sub_parts), body_txt))
+                ic.setToolTip(
+                    build_relic_tooltip_html(
+                        rid,
+                        tier,
+                        temp_polish=pol,
+                        is_equipped=True,
+                        compact_footer=True,
+                    )
+                )
                 bl.addWidget(ic)
 
         return bar

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import html as _html
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -1489,3 +1490,87 @@ def format_relic_live_tags(relic_id: str, tier: int = 0, temp_polish: int = 0) -
         chips.append((f"{by_key['gold_mult']['cur_str']} All Yields", "#F6C85F"))
         return chips
     return [(f"{r['cur_str']} {r['label']}", r["accent_hex"]) for r in rows]
+
+
+RELIC_RARITY_COLORS: dict[str, str] = {
+    "common": "#CBD5E1",
+    "uncommon": "#6BBF7A",
+    "rare": "#56D4E0",
+    "mythic": "#C084FC",
+}
+
+
+def build_relic_tooltip_html(
+    relic_id: str,
+    tier: int = 0,
+    *,
+    temp_polish: int = 0,
+    is_equipped: bool = False,
+    is_new_bp: bool = False,
+    compact_footer: bool = False,
+) -> str:
+    """Shared Relic Forge rich HTML tooltip (~275px wide) showing Rarity, Forge Lv, live stats & rules."""
+    rdef = RELICS.get(relic_id)
+    if rdef is None:
+        return ""
+    rcol = RELIC_RARITY_COLORS.get(rdef.rarity, "#CBD5E1")
+    perm_t = max(0, min(MAX_RELIC_FORGE_TIER, int(tier)))
+    pol = max(0, int(temp_polish))
+    rows = get_relic_stat_breakdown(relic_id, perm_t, temp_polish=pol)
+    eff_tier = perm_t + pol
+
+    if perm_t > 0 and pol > 0:
+        forge_txt = f"Forge Lv {perm_t}/{MAX_RELIC_FORGE_TIER} + {pol} Temp Polish (+{eff_tier * 15}%)"
+    elif pol > 0:
+        forge_txt = f"Forge Lv 0/{MAX_RELIC_FORGE_TIER} + {pol} Temp Polish (+{eff_tier * 15}%)"
+    elif perm_t > 0:
+        forge_txt = f"Forge Lv {perm_t}/{MAX_RELIC_FORGE_TIER} (+{perm_t * 15}%)"
+    else:
+        forge_txt = f"Forge Lv 0/{MAX_RELIC_FORGE_TIER} (Base)"
+
+    status_bits: list[str] = [
+        f"<span style='color:{rcol}; font-weight:700;'>{rdef.rarity.title()} Relic</span>",
+        f"<span style='color:#6BBF7A; font-weight:700;'>{forge_txt}</span>" if eff_tier > 0 else forge_txt,
+    ]
+    if is_equipped:
+        status_bits.append("<span style='color:#F6C85F;'>Equipped</span>")
+    elif is_new_bp:
+        status_bits.append("<span style='color:#56D4E0;'>New Blueprint</span>")
+
+    stat_lines: list[str] = []
+    for r in rows:
+        scope_sfx = f" <span style='color:#94A3B8;'>({_html.escape(r['scope'])})</span>" if r["scope"] else ""
+        if eff_tier > 0:
+            val_part = (
+                f"<b style='color:{r['accent_hex']};'>{_html.escape(r['cur_str'])}</b> "
+                f"<span style='color:#94A3B8;'>(base {_html.escape(r['base_str'])})</span>"
+            )
+        else:
+            val_part = f"<b style='color:{r['accent_hex']};'>{_html.escape(r['cur_str'])}</b>"
+        stat_lines.append(f"• {val_part} {_html.escape(r['label'])}{scope_sfx}")
+
+    stats_html = "<br>".join(stat_lines)
+    if compact_footer:
+        footer = (
+            "<div style='margin-top:6px; padding-top:5px; border-top:1px solid #2A3346; color:#94A3B8; font-size:10px;'>"
+            "Permanent Citadel Forge levels never reset."
+            "</div>"
+        )
+    else:
+        footer = (
+            "<div style='margin-top:6px; padding-top:5px; border-top:1px solid #2A3346; color:#94A3B8; font-size:10px;'>"
+            "• <b>Defeat:</b> Top 50% highest-rarity (min 2) kept; rest dismantle.<br>"
+            "• <b>Region 5 Clear:</b> Spin Wheel to carry 1 Relic to next Continent.<br>"
+            "• <b>Citadel Forge Lv:</b> 100% permanent (never resets)."
+            "</div>"
+        )
+
+    return (
+        "<div style='width:275px; color:#E2E8F0; font-size:11px; line-height:1.35;'>"
+        f"<div style='font-size:12px; font-weight:800; color:{rcol};'>{_html.escape(rdef.name)}</div>"
+        f"<div style='color:#94A3B8; font-size:10px; margin-bottom:5px;'>{' • '.join(status_bits)}</div>"
+        f"<div style='margin-bottom:5px;'>{stats_html}</div>"
+        f"<div style='color:#CBD5E1; font-size:10.5px;'>{_html.escape(rdef.description)}</div>"
+        f"{footer}"
+        "</div>"
+    )
