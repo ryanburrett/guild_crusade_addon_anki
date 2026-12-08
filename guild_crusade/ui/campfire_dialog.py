@@ -6744,7 +6744,7 @@ class CampfireDialog(QDialog):
                     relic_id=rid,
                     rarity_hex=rcol,
                     payout_text=f"+{p_ins}I / +{p_sal}S",
-                    delay_ms=360 + idx * 240,
+                    delay_ms=600 + idx * 380,
                     animate=animate_shatter,
                 )
                 shatter_tile.setToolTip(

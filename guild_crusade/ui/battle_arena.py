@@ -1789,7 +1789,7 @@ class BattleArenaWidget(QWidget):
                 self._chest_delay_timer = QTimer(self)
                 self._chest_delay_timer.setSingleShot(True)
                 self._chest_delay_timer.timeout.connect(self._begin_defeat_blood_fill)
-                self._chest_delay_timer.start(320)
+                self._chest_delay_timer.start(180)
 
     def _restart_replay(self) -> None:
         self._beat_timer.stop()

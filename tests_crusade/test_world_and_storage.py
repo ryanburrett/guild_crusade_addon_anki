@@ -928,6 +928,37 @@ class TestWorldAndPersistence(unittest.TestCase):
         self.assertIn("def _build_battle_defeat_overlay", camp_src)
         self.assertIn("BloodFillSummaryCard", camp_src)
         self.assertIn("RelicShatterTile", camp_src)
+        self.assertIn("def _clamp01", fx_src)
+
+        # Static guard: every _-prefixed helper called in guild_crusade/ui/*.py must be defined or imported
+        import builtins
+
+        for py_path in sorted(ui_dir.glob("*.py")):
+            p_src = py_path.read_text(encoding="utf-8")
+            p_tree = ast.parse(p_src, filename=str(py_path))
+            defined = set(dir(builtins))
+            for n in ast.walk(p_tree):
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    defined.add(n.name)
+                elif isinstance(n, ast.Import):
+                    for a in n.names:
+                        defined.add(a.asname or a.name.split(".")[0])
+                elif isinstance(n, ast.ImportFrom):
+                    for a in n.names:
+                        defined.add(a.asname or a.name)
+                elif isinstance(n, ast.Assign):
+                    for t in n.targets:
+                        if isinstance(t, ast.Name):
+                            defined.add(t.id)
+                elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name):
+                    defined.add(n.target.id)
+            for n in ast.walk(p_tree):
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id.startswith("_"):
+                    self.assertIn(
+                        n.func.id,
+                        defined,
+                        f"Undefined private helper {n.func.id!r} in {py_path.name}:{n.lineno}",
+                    )
 
         fx_ids = {
             *(n.id for n in ast.walk(fx_tree) if isinstance(n, ast.Name)),

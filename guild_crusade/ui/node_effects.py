@@ -2098,6 +2098,10 @@ class BattleRewardBackdrop(QWidget):
 # ============================================================================
 
 
+def _clamp01(v: float) -> float:
+    return 0.0 if v <= 0.0 else (1.0 if v >= 1.0 else float(v))
+
+
 def _draw_blood_droplet(
     painter: QPainter,
     cx: float,
@@ -2137,8 +2141,8 @@ def _draw_blood_droplet(
 
 
 class DefeatBloodFillOverlay(QWidget):
-    """~2.2s pure-QPainter death sequence over the Battle Arena:
-    1.3s falling blood droplets + rising crimson pool -> 0.5s SLAIN linger -> 0.4s subtle fade into summary."""
+    """~3.2s pure-QPainter death sequence over the Battle Arena:
+    2.0s falling blood droplets + rising crimson pool -> 0.7s SLAIN linger -> 0.5s subtle fade into summary."""
 
     def __init__(
         self,
@@ -2150,9 +2154,9 @@ class DefeatBloodFillOverlay(QWidget):
         self._slain_by = slain_by
         self._on_finished = on_finished
         self._elapsed_ms = 0
-        self._fill_ms = 1300
-        self._linger_ms = 500
-        self._fade_ms = 400
+        self._fill_ms = 2000
+        self._linger_ms = 700
+        self._fade_ms = 500
         self._duration_ms = self._fill_ms + self._linger_ms + self._fade_ms
         self._phase = 0.0
         self._done = False
@@ -2161,16 +2165,17 @@ class DefeatBloodFillOverlay(QWidget):
         self._sync_to_parent()
 
         rng = random.Random(hash(("blood_fill", slain_by)) & 0xFFFFFFFF)
+        # Seed initial wave already mid-fall (0.02..0.42) so droplets appear immediately on frame 0!
         self._drops: list[dict[str, float]] = [
             {
                 "x": rng.uniform(0.03, 0.97),
-                "y": rng.uniform(-0.85, -0.02),
-                "vy": rng.uniform(0.024, 0.044),
-                "r": rng.uniform(3.4, 6.8),
-                "stretch": rng.uniform(2.2, 3.1),
+                "y": rng.uniform(0.02, 0.42) if idx < 18 else rng.uniform(-0.75, -0.02),
+                "vy": rng.uniform(0.017, 0.032),
+                "r": rng.uniform(3.6, 7.2),
+                "stretch": rng.uniform(2.3, 3.2),
                 "tint": rng.uniform(0.0, 1.0),
             }
-            for _ in range(36)
+            for idx in range(40)
         ]
         self._splashes: list[dict[str, float]] = []
 
@@ -2348,11 +2353,11 @@ class DefeatBloodFillOverlay(QWidget):
             painter.drawEllipse(QPointF(sx - spread, sy - lift), 2.3 * (1.0 - age * 0.4), 2.3 * (1.0 - age * 0.4))
             painter.drawEllipse(QPointF(sx + spread, sy - lift * 0.9), 2.1 * (1.0 - age * 0.4), 2.1 * (1.0 - age * 0.4))
 
-        if self._elapsed_ms >= 920:
-            crest_in = _clamp01((self._elapsed_ms - 920) / 360.0)
+        if self._elapsed_ms >= 1450:
+            crest_in = _clamp01((self._elapsed_ms - 1450) / 450.0)
             crest_out = 1.0
             if self._elapsed_ms > self._fill_ms + self._linger_ms:
-                crest_out = 1.0 - _clamp01((self._elapsed_ms - self._fill_ms - self._linger_ms) / 320.0)
+                crest_out = 1.0 - _clamp01((self._elapsed_ms - self._fill_ms - self._linger_ms) / 420.0)
             ca = crest_in * crest_out
             if ca > 0.02:
                 rg = QRadialGradient(QPointF(w * 0.5, h * 0.48), min(w, h) * 0.34)
@@ -2646,8 +2651,8 @@ class RelicShatterTile(QWidget):
         self._payout_text = payout_text
         self._delay_ms = max(0, int(delay_ms))
         self._elapsed_ms = 0
-        self._crack_ms = 220
-        self._burst_ms = 620
+        self._crack_ms = 350
+        self._burst_ms = 750
         self._total_ms = self._delay_ms + self._crack_ms + self._burst_ms
         self._done = not animate
 
