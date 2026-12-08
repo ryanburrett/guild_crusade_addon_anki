@@ -15,8 +15,11 @@ from .content import (
     GREAT_WONDERS,
     GUILD_CLASSES,
     HERO_MAX_RANK,
+    MAX_EXPEDITION_RELICS,
     MAX_RELIC_FORGE_TIER,
     MONUMENT_NAMES,
+    RELIC_DISMANTLE_INSIGHT,
+    RELIC_DISMANTLE_SALVAGE,
     RELICS,
     SHRINE_EVENTS,
     aggregate_party_and_citadel_mods,
@@ -1137,9 +1140,9 @@ def enter_map_node(
         salvage_loot = round((22.0 + ledger.overdue_cards * 0.9) * effort_bonus)
         state.resources.add(ResourceBundle(gold=gold_loot, grit=grit_loot, salvage=salvage_loot))
 
-        # Keep Expedition Relic loadouts crisp (~7-10 per Continent): Swarms & Duos grant higher Relic drop odds!
-        base_drop = 0.18 if len(state.continent.expedition_relics) < 2 else 0.10
-        relic_drop_chance = base_drop + (0.12 if enc_style == "swarm" else (0.08 if enc_style == "duo" else 0.0))
+        # Trim Skirmish Relic drops (~50% lower) so 6-slot packs stay curated and Outposts/Bosses feel special!
+        base_drop = 0.10 if len(state.continent.expedition_relics) < 2 else 0.05
+        relic_drop_chance = base_drop + (0.07 if enc_style == "swarm" else (0.04 if enc_style == "duo" else 0.0))
         bonus_relic_ids = (
             _pick_shop_relics(state, count=1, rng_seed=rng_seed)
             if rng.random() < relic_drop_chance
@@ -1358,6 +1361,59 @@ def _grant_relic(state: CampaignState, relic_id: str) -> str:
     return RELICS[relic_id].name
 
 
+def _parse_relic_action(action_id: str, prefix: str) -> tuple[str, Optional[str], bool]:
+    """Parse '<prefix>:<rid>', '<prefix>:<rid>:replace:<old_rid>', or '<prefix>:<rid>:dismantle'."""
+    rest = action_id[len(prefix) + 1 :]
+    if ":replace:" in rest:
+        rid, old_rid = rest.split(":replace:", 1)
+        return rid, old_rid, False
+    if rest.endswith(":dismantle"):
+        return rest[: -len(":dismantle")], None, True
+    return rest, None, False
+
+
+def _apply_relic_with_pack_cap(
+    state: CampaignState,
+    incoming_rid: str,
+    replace_rid: Optional[str] = None,
+    dismantle_incoming: bool = False,
+) -> tuple[bool, str]:
+    """Equip incoming Relic (enforcing MAX_EXPEDITION_RELICS=6) or swap/dismantle for Insight + Salvage."""
+    if state.continent is None or incoming_rid not in RELICS:
+        return False, "Unknown Relic."
+    cont = state.continent
+    rname = RELICS[incoming_rid].name
+    if incoming_rid not in state.citadel.discovered_relics:
+        state.citadel.discovered_relics.append(incoming_rid)
+
+    if dismantle_incoming:
+        state.resources.add(ResourceBundle(insight=float(RELIC_DISMANTLE_INSIGHT), salvage=float(RELIC_DISMANTLE_SALVAGE)))
+        return (
+            True,
+            f"Dismantled {rname} into +{RELIC_DISMANTLE_INSIGHT} Insight & +{RELIC_DISMANTLE_SALVAGE} Salvage (Blueprint kept)!",
+        )
+
+    if incoming_rid in cont.expedition_relics:
+        return True, f"{rname} is already equipped."
+
+    if len(cont.expedition_relics) < MAX_EXPEDITION_RELICS:
+        _grant_relic(state, incoming_rid)
+        return True, f"Equipped {rname}!"
+
+    if replace_rid and replace_rid in cont.expedition_relics:
+        idx = cont.expedition_relics.index(replace_rid)
+        old_name = RELICS[replace_rid].name if replace_rid in RELICS else replace_rid
+        cont.expedition_relics[idx] = incoming_rid
+        state.resources.add(ResourceBundle(insight=float(RELIC_DISMANTLE_INSIGHT), salvage=float(RELIC_DISMANTLE_SALVAGE)))
+        sync_hero_hp_map(state)
+        return (
+            True,
+            f"Swapped {old_name} → {rname} (+{RELIC_DISMANTLE_INSIGHT} Insight, +{RELIC_DISMANTLE_SALVAGE} Salvage)!",
+        )
+
+    return False, f"Active Relic pack is full ({MAX_EXPEDITION_RELICS}/{MAX_EXPEDITION_RELICS}) — choose a Relic to replace or dismantle."
+
+
 def _damage_region_boss(state: CampaignState, pct: float) -> str:
     if state.continent is None or pct <= 0:
         return ""
@@ -1555,15 +1611,22 @@ def resolve_node_choice(
             return True, msg
 
         if action_id.startswith("buy:"):
-            target_rid = action_id.split(":", 1)[1]
+            target_rid, replace_rid, dismantle_inc = _parse_relic_action(action_id, "buy")
             for item in offer.get("items", []):
                 if item["relic_id"] == target_rid and not item["bought"]:
                     cost = ResourceBundle(gold=float(item["price_gold"]))
-                    if not state.resources.spend(cost):
+                    if not state.resources.can_afford(cost):
                         return False, "Not enough Gold for this Relic."
+                    if (
+                        not dismantle_inc
+                        and len(state.continent.expedition_relics) >= MAX_EXPEDITION_RELICS
+                        and (not replace_rid or replace_rid not in state.continent.expedition_relics)
+                    ):
+                        return False, f"Relic pack full ({MAX_EXPEDITION_RELICS}/{MAX_EXPEDITION_RELICS}) — select a Relic to swap."
+                    state.resources.spend(cost)
                     item["bought"] = True
-                    rname = _grant_relic(state, target_rid)
-                    return True, f"Acquired {rname} for {int(cost.gold)} Gold!"
+                    ok_r, msg_r = _apply_relic_with_pack_cap(state, target_rid, replace_rid, dismantle_inc)
+                    return ok_r, f"{msg_r} ({int(cost.gold)}G)"
             return False, "Item unavailable or already purchased."
         return False, "Unknown Outpost action."
 
@@ -1601,14 +1664,16 @@ def resolve_node_choice(
             return True, f"Salvaged battlefield for +{int(bonus)} Salvage."
 
         if action_id.startswith("draft:"):
-            rid = action_id.split(":", 1)[1]
+            rid, replace_rid, dismantle_inc = _parse_relic_action(action_id, "draft")
             if rid not in offer.get("draft_relics", []):
                 return False, "Invalid Relic draft choice."
-            rname = _grant_relic(state, rid)
+            ok_r, msg_r = _apply_relic_with_pack_cap(state, rid, replace_rid, dismantle_inc)
+            if not ok_r:
+                return False, msg_r
             if node is not None:
                 node.cleared = True
             state.active_node_offer = None
-            return True, f"Claimed {rname}!"
+            return True, msg_r
         return False, "Unknown Skirmish action."
 
     if kind == "shrine":
@@ -1634,17 +1699,49 @@ def resolve_node_choice(
         elif choice.hp_delta < 0:
             lost = damage_all_heroes_pct(state, float(abs(choice.hp_delta)))
             extra += f" Sacrificed {lost} squad HP."
+        pending_swap_rid: Optional[str] = None
         if choice.grant_relic_rarity:
             picked = _pick_shop_relics(state, count=1, min_rarity=choice.grant_relic_rarity)
             if picked:
-                extra += f" Claimed Relic: {_grant_relic(state, picked[0])}!"
+                if len(state.continent.expedition_relics) < MAX_EXPEDITION_RELICS:
+                    extra += f" Claimed Relic: {_grant_relic(state, picked[0])}!"
+                else:
+                    pending_swap_rid = picked[0]
+                    if pending_swap_rid not in state.citadel.discovered_relics:
+                        state.citadel.discovered_relics.append(pending_swap_rid)
+                    extra += f" Discovered {RELICS[pending_swap_rid].name} — choose a Relic to swap!"
         if choice.boss_damage_pct > 0:
             extra += _damage_region_boss(state, choice.boss_damage_pct)
 
         if node is not None:
             node.cleared = True
-        state.active_node_offer = None
+        if pending_swap_rid is not None:
+            state.active_node_offer = {
+                "node_id": offer["node_id"],
+                "kind": "relic_swap",
+                "title": f"Pack Full ({MAX_EXPEDITION_RELICS}/{MAX_EXPEDITION_RELICS}) — {RELICS[pending_swap_rid].name}",
+                "subtitle": f"From {event.title}: choose an equipped Relic to dismantle & replace, or dismantle the incoming Relic.",
+                "incoming_relic_id": pending_swap_rid,
+                "source_title": event.title,
+            }
+        else:
+            state.active_node_offer = None
         return True, f"Resolved {event.title}: {choice.label}.{extra}"
+
+    if kind == "relic_swap":
+        incoming_rid = str(offer.get("incoming_relic_id", ""))
+        if action_id == "dismantle_incoming":
+            ok_r, msg_r = _apply_relic_with_pack_cap(state, incoming_rid, dismantle_incoming=True)
+            if ok_r:
+                state.active_node_offer = None
+            return ok_r, msg_r
+        if action_id.startswith("replace:"):
+            old_rid = action_id.split(":", 1)[1]
+            ok_r, msg_r = _apply_relic_with_pack_cap(state, incoming_rid, replace_rid=old_rid)
+            if ok_r:
+                state.active_node_offer = None
+            return ok_r, msg_r
+        return False, "Choose a Relic to replace or dismantle the incoming Relic."
 
     if kind == "convoy":
         crate = next((c for c in offer.get("crates", []) if c["crate_id"] == action_id), None)
@@ -1686,12 +1783,15 @@ def resolve_node_choice(
 
     if kind == "boss_victory":
         if action_id.startswith("draft:"):
-            rid = action_id.split(":", 1)[1]
-            rname = _grant_relic(state, rid) if rid in offer.get("draft_relics", []) else ""
+            rid, replace_rid, dismantle_inc = _parse_relic_action(action_id, "draft")
+            if rid not in offer.get("draft_relics", []):
+                return False, "Invalid Trophy Relic choice."
+            ok_r, msg_r = _apply_relic_with_pack_cap(state, rid, replace_rid, dismantle_inc)
+            if not ok_r:
+                return False, msg_r
             state.active_node_offer = None
             adv_msg = _advance_region_or_continent(state, config, calibration)
-            prefix = f"Claimed Trophy Relic: {rname}!" if rname else "Region Boss vanquished!"
-            return True, prefix + adv_msg
+            return True, msg_r + adv_msg
         if action_id == "continue":
             state.active_node_offer = None
             adv_msg = _advance_region_or_continent(state, config, calibration)
@@ -2002,20 +2102,27 @@ def debug_grant_sample_relics(
     config: AddonConfig,
     calibration: Optional[CollectionCalibration] = None,
 ) -> str:
-    """Sandbox helper: equip 4 mixed-rarity Relics (and unlock them in Relic Forge)."""
+    """Sandbox helper: fill up to 6 mixed-rarity Relics (and unlock them in Relic Forge)."""
     ensure_campaign_initialized(state, config, calibration)
     assert state.continent is not None
-    samples = ("starforged_sextant", "aether_furnace", "bloodfire_cleaver", "whetstone_charm", "brass_compass")
+    samples = (
+        "starforged_sextant",
+        "aether_furnace",
+        "reapers_aegis",
+        "bloodfire_cleaver",
+        "whetstone_charm",
+        "brass_compass",
+    )
     added: list[str] = []
     for rid in samples:
+        if len(state.continent.expedition_relics) >= MAX_EXPEDITION_RELICS:
+            break
         if rid not in state.continent.expedition_relics:
             _grant_relic(state, rid)
             added.append(RELICS[rid].name)
-        if len(added) >= 4:
-            break
     if not added:
-        return "All sample Relics are already equipped in your Expedition pack."
-    return f"Equipped {len(added)} sample Relics: {', '.join(added)}."
+        return f"Relic pack is already full ({len(state.continent.expedition_relics)}/{MAX_EXPEDITION_RELICS})."
+    return f"Equipped {len(added)} sample Relics ({len(state.continent.expedition_relics)}/{MAX_EXPEDITION_RELICS}): {', '.join(added)}."
 
 
 def debug_preview_continent_complete(

@@ -864,6 +864,127 @@ class TestCombatAndProgression(unittest.TestCase):
         self.assertEqual(state.continent.expedition_relics, ["aether_furnace"])
         self.assertEqual(state.citadel.forged_relic_levels["aether_furnace"], 2)
 
+    def test_six_relic_pack_cap_swap_and_dismantle_across_all_sources(self) -> None:
+        from guild_crusade.engine.content import (
+            MAX_EXPEDITION_RELICS,
+            RELIC_DISMANTLE_INSIGHT,
+            RELIC_DISMANTLE_SALVAGE,
+            SHRINE_EVENTS,
+        )
+        from guild_crusade.engine.world import debug_grant_sample_relics, resolve_node_choice
+
+        self.assertEqual(MAX_EXPEDITION_RELICS, 6)
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+
+        # 1. Sandbox sample helper fills pack cleanly to 6/6
+        debug_grant_sample_relics(state, cfg)
+        self.assertEqual(len(state.continent.expedition_relics), 6)
+        old_slot0 = state.continent.expedition_relics[0]
+        state.citadel.forged_relic_levels[old_slot0] = 3
+        unowned = [r for r in RELICS if r not in state.continent.expedition_relics]
+        inc_outpost, inc_skirmish, inc_boss = unowned[0], unowned[1], unowned[2]
+
+        # 2. Outpost at 6/6: bare buy rejected (Gold untouched), buy:replace swaps in-place + awards dismantle loot
+        state.resources.gold = 500.0
+        ins0, sal0 = state.resources.insight, state.resources.salvage
+        state.active_node_offer = {
+            "node_id": state.continent.region.current_node_id,
+            "kind": "outpost",
+            "title": "Test Outpost",
+            "items": [{"relic_id": inc_outpost, "price_gold": 80, "bought": False}],
+            "reroll_cost": 25,
+            "reroll_count": 0,
+            "rest_cost": 35,
+            "rest_heal_pct": 45,
+            "rested": False,
+        }
+        ok_bare, _ = resolve_node_choice(state, f"buy:{inc_outpost}", cfg)
+        self.assertFalse(ok_bare)
+        self.assertAlmostEqual(state.resources.gold, 500.0)
+
+        ok_swap, _ = resolve_node_choice(state, f"buy:{inc_outpost}:replace:{old_slot0}", cfg)
+        self.assertTrue(ok_swap)
+        self.assertAlmostEqual(state.resources.gold, 420.0)
+        self.assertEqual(len(state.continent.expedition_relics), 6)
+        self.assertEqual(state.continent.expedition_relics[0], inc_outpost)
+        self.assertNotIn(old_slot0, state.continent.expedition_relics)
+        self.assertIn(inc_outpost, state.citadel.discovered_relics)
+        self.assertEqual(state.citadel.forged_relic_levels[old_slot0], 3)
+        self.assertAlmostEqual(state.resources.insight, ins0 + RELIC_DISMANTLE_INSIGHT)
+        self.assertAlmostEqual(state.resources.salvage, sal0 + RELIC_DISMANTLE_SALVAGE)
+
+        # 3. Skirmish at 6/6: bare draft rejected, draft:dismantle keeps 6 pack + unlocks Forge BP + awards loot
+        ins1, sal1 = state.resources.insight, state.resources.salvage
+        pack_before = list(state.continent.expedition_relics)
+        state.active_node_offer = {
+            "node_id": state.continent.region.current_node_id,
+            "kind": "skirmish",
+            "title": "Test Skirmish",
+            "draft_relics": [inc_skirmish],
+            "spoils_choices": [],
+        }
+        ok_sk_bare, _ = resolve_node_choice(state, f"draft:{inc_skirmish}", cfg)
+        self.assertFalse(ok_sk_bare)
+        self.assertIsNotNone(state.active_node_offer)
+
+        ok_sk_dism, _ = resolve_node_choice(state, f"draft:{inc_skirmish}:dismantle", cfg)
+        self.assertTrue(ok_sk_dism)
+        self.assertIsNone(state.active_node_offer)
+        self.assertEqual(state.continent.expedition_relics, pack_before)
+        self.assertIn(inc_skirmish, state.citadel.discovered_relics)
+        self.assertAlmostEqual(state.resources.insight, ins1 + RELIC_DISMANTLE_INSIGHT)
+        self.assertAlmostEqual(state.resources.salvage, sal1 + RELIC_DISMANTLE_SALVAGE)
+
+        # 4. Boss Victory (Region 1) at 6/6: bare draft rejected, draft:replace swaps & advances to Region 2
+        old_slot1 = state.continent.expedition_relics[1]
+        state.active_node_offer = {
+            "node_id": state.continent.region.current_node_id,
+            "kind": "boss_victory",
+            "title": "Region Boss Slain",
+            "draft_relics": [inc_boss],
+        }
+        ok_b_bare, _ = resolve_node_choice(state, f"draft:{inc_boss}", cfg)
+        self.assertFalse(ok_b_bare)
+        ok_b_swap, _ = resolve_node_choice(state, f"draft:{inc_boss}:replace:{old_slot1}", cfg)
+        self.assertTrue(ok_b_swap)
+        self.assertIsNone(state.active_node_offer)
+        self.assertEqual(state.continent.region_index, 1)
+        self.assertEqual(len(state.continent.expedition_relics), 6)
+        self.assertEqual(state.continent.expedition_relics[1], inc_boss)
+
+        # 5. Shrine Relic at 6/6 transitions cleanly into kind == 'relic_swap' and resolves via replace/dismantle
+        relic_event = next(e for e in SHRINE_EVENTS if any(c.grant_relic_rarity for c in e.choices))
+        relic_choice = next(c for c in relic_event.choices if c.grant_relic_rarity)
+        state.resources.gold = 500.0
+        state.resources.grit = 500.0
+        state.resources.insight = 500.0
+        state.resources.salvage = 500.0
+        state.active_node_offer = {
+            "node_id": state.continent.region.current_node_id,
+            "kind": "shrine",
+            "event_id": relic_event.event_id,
+            "title": relic_event.title,
+        }
+        ok_sh, _ = resolve_node_choice(state, relic_choice.choice_id, cfg)
+        self.assertTrue(ok_sh)
+        assert state.active_node_offer is not None
+        self.assertEqual(state.active_node_offer["kind"], "relic_swap")
+        shrine_rid = state.active_node_offer["incoming_relic_id"]
+        self.assertIn(shrine_rid, state.citadel.discovered_relics)
+
+        ins2, sal2 = state.resources.insight, state.resources.salvage
+        old_slot2 = state.continent.expedition_relics[2]
+        ok_sh_swap, _ = resolve_node_choice(state, f"replace:{old_slot2}", cfg)
+        self.assertTrue(ok_sh_swap)
+        self.assertIsNone(state.active_node_offer)
+        self.assertEqual(len(state.continent.expedition_relics), 6)
+        self.assertEqual(state.continent.expedition_relics[2], shrine_rid)
+        self.assertAlmostEqual(state.resources.insight, ins2 + RELIC_DISMANTLE_INSIGHT)
+        self.assertAlmostEqual(state.resources.salvage, sal2 + RELIC_DISMANTLE_SALVAGE)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -21,6 +21,7 @@ from guild_crusade.engine.content import (
     CORE_STARTER_IDS,
     GREAT_WONDERS,
     GUILD_CLASSES,
+    MAX_EXPEDITION_RELICS,
     PRESTIGE_CLASS_IDS,
     RELICS,
 )
@@ -288,18 +289,29 @@ class TestWorldAndPersistence(unittest.TestCase):
                         resolve_node_choice(state, "rest", cfg, cal)
                     for item in offer["items"]:
                         if state.resources.gold >= item["price_gold"]:
-                            resolve_node_choice(state, f"buy:{item['relic_id']}", cfg, cal)
+                            if len(state.continent.expedition_relics) >= MAX_EXPEDITION_RELICS:
+                                old_r = state.continent.expedition_relics[0]
+                                resolve_node_choice(state, f"buy:{item['relic_id']}:replace:{old_r}", cfg, cal)
+                            else:
+                                resolve_node_choice(state, f"buy:{item['relic_id']}", cfg, cal)
                             break
                     resolve_node_choice(state, "leave", cfg, cal)
                 elif kind == "skirmish":
                     if offer.get("draft_relics"):
-                        resolve_node_choice(state, f"draft:{offer['draft_relics'][0]}", cfg, cal)
+                        rid = offer["draft_relics"][0]
+                        if len(state.continent.expedition_relics) >= MAX_EXPEDITION_RELICS:
+                            old_r = state.continent.expedition_relics[0]
+                            resolve_node_choice(state, f"draft:{rid}:replace:{old_r}", cfg, cal)
+                        else:
+                            resolve_node_choice(state, f"draft:{rid}", cfg, cal)
                     elif state.continent.party_hp < state.continent.party_max_hp * 0.8:
                         resolve_node_choice(state, "spoils:field_bandage", cfg, cal)
                     else:
                         resolve_node_choice(state, "spoils:war_chest", cfg, cal)
                 elif kind == "shrine":
                     resolve_node_choice(state, offer["choices"][1]["choice_id"], cfg, cal)
+                    if state.active_node_offer and state.active_node_offer.get("kind") == "relic_swap":
+                        resolve_node_choice(state, "dismantle_incoming", cfg, cal)
                 elif kind == "convoy":
                     resolve_node_choice(state, offer["crates"][2]["crate_id"], cfg, cal)
                 elif kind == "region_defeat":
@@ -311,7 +323,13 @@ class TestWorldAndPersistence(unittest.TestCase):
                     else:
                         resolve_node_choice(state, "continue", cfg, cal)
                 elif kind == "boss_victory":
-                    resolve_node_choice(state, f"draft:{offer['draft_relics'][0]}", cfg, cal)
+                    rid = offer["draft_relics"][0]
+                    if len(state.continent.expedition_relics) >= MAX_EXPEDITION_RELICS:
+                        old_r = state.continent.expedition_relics[0]
+                        resolve_node_choice(state, f"draft:{rid}:replace:{old_r}", cfg, cal)
+                    else:
+                        resolve_node_choice(state, f"draft:{rid}", cfg, cal)
+                self.assertLessEqual(len(state.continent.expedition_relics), MAX_EXPEDITION_RELICS)
 
         self.assertGreaterEqual(len(state.monuments), 1)
         self.assertGreaterEqual(state.total_bosses_slain, 5)

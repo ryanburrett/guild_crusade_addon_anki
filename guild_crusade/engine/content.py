@@ -813,6 +813,9 @@ RELIC_EPITHETS: tuple[str, ...] = (
 
 HERO_MAX_RANK = 25
 MAX_RELIC_FORGE_TIER = 5
+MAX_EXPEDITION_RELICS = 6
+RELIC_DISMANTLE_INSIGHT = 35
+RELIC_DISMANTLE_SALVAGE = 30
 
 
 def district_upgrade_cost(district_id: str, current_level: int) -> dict[str, float]:
