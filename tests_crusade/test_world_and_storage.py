@@ -671,6 +671,233 @@ class TestWorldAndPersistence(unittest.TestCase):
         self.assertNotIn('elif kind == "shrine":', camp_src)
         self.assertNotIn('elif kind == "convoy":', camp_src)
 
+    def test_convoy_contraband_odds_and_ultra_mythic_resolution(self) -> None:
+        from guild_crusade.engine.world import (
+            CONVOY_CONTRABAND_RARITY_WEIGHTS,
+            CONVOY_CONTRABAND_SPAWN_CHANCE,
+            SHRINE_CRATE_RARITY_WEIGHTS,
+            build_weighted_crate_reel_strip,
+            roll_convoy_contraband_crate,
+        )
+
+        self.assertAlmostEqual(CONVOY_CONTRABAND_SPAWN_CHANCE, 0.05, places=6)
+        self.assertAlmostEqual(sum(CONVOY_CONTRABAND_RARITY_WEIGHTS.values()), 100.0, places=6)
+        self.assertEqual(CONVOY_CONTRABAND_RARITY_WEIGHTS["common"], 60.0)
+        self.assertEqual(CONVOY_CONTRABAND_RARITY_WEIGHTS["uncommon"], 25.0)
+        self.assertEqual(CONVOY_CONTRABAND_RARITY_WEIGHTS["rare"], 10.0)
+        self.assertEqual(CONVOY_CONTRABAND_RARITY_WEIGHTS["mythic"], 4.99)
+        self.assertEqual(CONVOY_CONTRABAND_RARITY_WEIGHTS["ultra_mythic"], 0.01)
+
+        cfg = AddonConfig()
+        state = CampaignState(banked_turns=5)
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+
+        # 1. Verify ~5% spawn rate across 2,000 seeds
+        spawns = sum(1 for s in range(2000) if roll_convoy_contraband_crate(state, s) is not None)
+        self.assertGreaterEqual(spawns, 60)   # >= 3.0%
+        self.assertLessEqual(spawns, 150)     # <= 7.5%
+
+        # 2. Verify nested rarity ordering across 1,000 forced spawns
+        counts: dict[str, int] = {"common": 0, "uncommon": 0, "rare": 0, "mythic": 0, "ultra_mythic": 0}
+        for s in range(1000):
+            c = roll_convoy_contraband_crate(state, 50_000 + s, force_spawn=True)
+            assert c is not None
+            counts[str(c["winner_rarity"])] += 1
+        self.assertGreater(counts["common"], counts["uncommon"])
+        self.assertGreater(counts["uncommon"], counts["rare"])
+        self.assertGreater(counts["rare"], counts["mythic"])
+        # Non-mutating check: rolling 1,000 crates must never mutate citadel heirlooms
+        self.assertEqual(len(state.citadel.unlocked_weapons), 0)
+        self.assertEqual(len(state.citadel.awakened_skills), 0)
+
+        # 3. Verify Ultra-Mythic Contraband unlock ONLY triggers when player claims Contraband
+        sample_heirloom = {
+            "kind": "weapon",
+            "class_id": "vanguard",
+            "hero_name": "Vanguard",
+            "title": "Mythic Weapon: Dawnbreaker",
+            "detail": "Permanent Hero Weapon",
+        }
+        contraband_crate = {
+            "crate_id": "imperial_contraband",
+            "label": "Imperial Contraband Crate",
+            "is_contraband": True,
+            "winner_rarity": "ultra_mythic",
+            "winner_relic_id": "",
+            "winner_heirloom": sample_heirloom,
+            "crate_pool": list(RELICS.keys()),
+            "rarity_weights": dict(CONVOY_CONTRABAND_RARITY_WEIGHTS),
+        }
+        state.active_node_offer = {
+            "node_id": state.continent.region.current_node_id,
+            "kind": "convoy",
+            "title": "Imperial Supply Convoy",
+            "has_contraband": True,
+            "crates": [
+                {"crate_id": "gold_salvage", "label": "Treasury", "reward": {"gold": 85}},
+                contraband_crate,
+            ],
+        }
+        # Picking Core Crate must NOT unlock the Ultra-Mythic heirloom
+        ok_core, _ = resolve_node_choice(state, "gold_salvage", cfg)
+        self.assertTrue(ok_core)
+        self.assertNotIn("vanguard", state.citadel.unlocked_weapons)
+
+        # Picking Contraband unlocks heirloom and creates odds-weighted relic_crate spin offer
+        state.active_node_offer = {
+            "node_id": state.continent.region.current_node_id,
+            "kind": "convoy",
+            "title": "Imperial Supply Convoy",
+            "has_contraband": True,
+            "crates": [contraband_crate],
+        }
+        ok_um, _ = resolve_node_choice(state, "imperial_contraband", cfg)
+        self.assertTrue(ok_um)
+        self.assertIn("vanguard", state.citadel.unlocked_weapons)
+        assert state.active_node_offer is not None
+        self.assertEqual(state.active_node_offer["kind"], "relic_crate")
+        self.assertTrue(state.active_node_offer.get("is_ultra_mythic"))
+        self.assertEqual(state.active_node_offer.get("rarity_weights"), CONVOY_CONTRABAND_RARITY_WEIGHTS)
+        ok_claim, _ = resolve_node_choice(state, "claim", cfg)
+        self.assertTrue(ok_claim)
+        self.assertIsNone(state.active_node_offer)
+
+        # 4. Pack-full (6/6) Contraband Relic Crate hands off to relic_swap preserving rarity_weights
+        all_rids = list(RELICS.keys())
+        state.continent.expedition_relics = all_rids[:MAX_EXPEDITION_RELICS]
+        incoming = all_rids[MAX_EXPEDITION_RELICS]
+        state.active_node_offer = {
+            "node_id": state.continent.region.current_node_id,
+            "kind": "convoy",
+            "title": "Imperial Supply Convoy",
+            "has_contraband": True,
+            "crates": [
+                {
+                    "crate_id": "imperial_contraband",
+                    "label": "Imperial Contraband Crate",
+                    "is_contraband": True,
+                    "winner_rarity": RELICS[incoming].rarity,
+                    "winner_relic_id": incoming,
+                    "winner_heirloom": None,
+                    "crate_pool": all_rids,
+                    "rarity_weights": dict(CONVOY_CONTRABAND_RARITY_WEIGHTS),
+                }
+            ],
+        }
+        ok_full, _ = resolve_node_choice(state, "imperial_contraband", cfg)
+        self.assertTrue(ok_full)
+        assert state.active_node_offer is not None
+        self.assertEqual(state.active_node_offer["kind"], "relic_swap")
+        self.assertEqual(state.active_node_offer["incoming_relic_id"], incoming)
+        self.assertEqual(state.active_node_offer.get("rarity_weights"), CONVOY_CONTRABAND_RARITY_WEIGHTS)
+
+        # 5. Odds-weighted reel strip dynamically matches Convoy 5-tier & Shrine Rare+ odds
+        convoy_strip = build_weighted_crate_reel_strip(
+            pool_ids=all_rids,
+            winner_relic_id=incoming,
+            rarity_weights=CONVOY_CONTRABAND_RARITY_WEIGHTS,
+            length=40,
+            winner_idx=31,
+            rng_seed=12345,
+        )
+        self.assertEqual(convoy_strip[31]["relic_id"], incoming)
+        low_tier = sum(1 for t in convoy_strip if t["rarity"] in ("common", "uncommon"))
+        self.assertGreaterEqual(low_tier, 24)  # Majority Common/Uncommon on 60/25/10/4.99/0.01 reel
+
+        um_strip = build_weighted_crate_reel_strip(
+            pool_ids=all_rids,
+            winner_relic_id="",
+            rarity_weights=CONVOY_CONTRABAND_RARITY_WEIGHTS,
+            winner_heirloom=sample_heirloom,
+            length=40,
+            winner_idx=31,
+            rng_seed=999,
+        )
+        self.assertEqual(um_strip[31]["kind"], "ultra_mythic")
+        self.assertEqual(um_strip[31]["rarity"], "ultra_mythic")
+
+        rare_plus_pool = [r for r in all_rids if RELICS[r].rarity in ("rare", "mythic")]
+        shrine_strip = build_weighted_crate_reel_strip(
+            pool_ids=rare_plus_pool,
+            winner_relic_id=rare_plus_pool[0],
+            rarity_weights=SHRINE_CRATE_RARITY_WEIGHTS,
+            length=40,
+            winner_idx=31,
+            rng_seed=54321,
+        )
+        self.assertTrue(all(t["rarity"] in ("rare", "mythic") for t in shrine_strip))
+
+    def test_shrine_and_convoy_anti_save_scum_and_animation_structure(self) -> None:
+        import ast
+        import copy
+
+        cfg = AddonConfig()
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "shrine_convoy_persist.sqlite3"
+            state = CampaignState(banked_turns=5)
+            ensure_campaign_initialized(state, cfg)
+            assert state.continent is not None
+
+            # Lock Convoy offer with Contraband crate across SQLite close & reopen
+            from guild_crusade.engine.world import roll_convoy_contraband_crate
+
+            contra = roll_convoy_contraband_crate(state, 7777, force_spawn=True)
+            assert contra is not None
+            state.active_node_offer = {
+                "node_id": "convoy_1",
+                "kind": "convoy",
+                "title": "Imperial Supply Convoy",
+                "has_contraband": True,
+                "convoy_seen": True,
+                "crates": [
+                    {"crate_id": "gold_salvage", "label": "Treasury", "reward": {"gold": 85}},
+                    contra,
+                ],
+            }
+            orig_convoy = copy.deepcopy(state.active_node_offer)
+            store = CrusadeStorage(db_path)
+            try:
+                store.save_state(state)
+            finally:
+                store.close()
+
+            store2 = CrusadeStorage(db_path)
+            try:
+                reloaded = store2.load_state()
+                self.assertEqual(reloaded.active_node_offer, orig_convoy)
+                self.assertTrue(reloaded.active_node_offer.get("convoy_seen"))  # type: ignore[union-attr]
+            finally:
+                store2.close()
+
+        # Verify pure-QPainter Shrine & Convoy animation architecture (zero QGraphics effects)
+        ui_dir = Path(__file__).resolve().parents[1] / "guild_crusade" / "ui"
+        fx_src = (ui_dir / "node_effects.py").read_text(encoding="utf-8")
+        camp_src = (ui_dir / "campfire_dialog.py").read_text(encoding="utf-8")
+
+        fx_tree = ast.parse(fx_src, filename=str(ui_dir / "node_effects.py"))
+        fx_classes = {n.name for n in fx_tree.body if isinstance(n, ast.ClassDef)}
+        self.assertTrue(
+            {
+                "ShrineStageBackdrop",
+                "ShrineEntranceOverlay",
+                "ShrineResolveOverlay",
+                "ConvoyStageBackdrop",
+                "ConvoyCrateDropCover",
+                "ConvoyResolveOverlay",
+            }.issubset(fx_classes)
+        )
+        fx_ids = {
+            *(n.id for n in ast.walk(fx_tree) if isinstance(n, ast.Name)),
+            *(alias.name for n in ast.walk(fx_tree) if isinstance(n, ast.ImportFrom) for alias in n.names),
+        }
+        self.assertNotIn("QGraphicsOpacityEffect", fx_ids)
+        self.assertNotIn("QGraphicsBlurEffect", fx_ids)
+        self.assertIn("ShrineStageBackdrop", camp_src)
+        self.assertIn("ConvoyStageBackdrop", camp_src)
+        self.assertIn("rarity_weights", camp_src)
+        self.assertIn("winner_heirloom", camp_src)
+
 
 if __name__ == "__main__":
     unittest.main()

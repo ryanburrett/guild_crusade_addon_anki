@@ -775,9 +775,22 @@ def get_reachable_nodes(region: RegionMap) -> list[MapNode]:
 # --- Ultra-Rare Permanent World Finds (~1 every ~3 Continents) ---
 
 
-def grant_ultra_rare_heirloom(state: CampaignState, rng: Optional[random.Random] = None) -> Optional[dict[str, str]]:
-    """Unlock 1 permanent Mythic Hero Weapon or Skill Awakening, preferring active/unlocked heroes."""
-    r = rng or random.Random(int(time.time() * 1000) ^ state.total_bosses_slain)
+CONVOY_CONTRABAND_SPAWN_CHANCE: float = 0.05
+CONVOY_CONTRABAND_RARITY_WEIGHTS: dict[str, float] = {
+    "common": 60.0,
+    "uncommon": 25.0,
+    "rare": 10.0,
+    "mythic": 4.99,
+    "ultra_mythic": 0.01,
+}
+SHRINE_CRATE_RARITY_WEIGHTS: dict[str, float] = {
+    "rare": 74.0,
+    "mythic": 26.0,
+}
+
+
+def _peek_ultra_rare_heirloom(state: CampaignState, rng: random.Random) -> Optional[dict[str, str]]:
+    """Deterministically preview 1 unlockable Mythic Hero Weapon or Skill Awakening without mutating state."""
     cit = state.citadel
 
     def _candidates(class_pool: list[str]) -> list[tuple[str, str]]:
@@ -799,12 +812,9 @@ def grant_ultra_rare_heirloom(state: CampaignState, rng: Optional[random.Random]
     if not pool:
         return None
 
-    kind, cid = r.choice(pool)
+    kind, cid = rng.choice(pool)
     cdef = GUILD_CLASSES[cid]
-    cit.heirloom_pity = 0
     if kind == "weapon":
-        cit.unlocked_weapons.append(cid)
-        sync_hero_hp_map(state)
         return {
             "kind": "weapon",
             "class_id": cid,
@@ -812,7 +822,6 @@ def grant_ultra_rare_heirloom(state: CampaignState, rng: Optional[random.Random]
             "title": f"Mythic Weapon: {cdef.mythic_weapon_name}",
             "detail": cdef.mythic_weapon_desc,
         }
-    cit.awakened_skills.append(cid)
     return {
         "kind": "awakening",
         "class_id": cid,
@@ -820,6 +829,197 @@ def grant_ultra_rare_heirloom(state: CampaignState, rng: Optional[random.Random]
         "title": f"Skill Awakening: {cdef.awakened_skill_name}",
         "detail": cdef.awakened_skill_desc,
     }
+
+
+def _unlock_heirloom_record(state: CampaignState, heirloom: dict[str, str]) -> None:
+    """Apply a previously rolled Ultra-Mythic Hero Heirloom unlock to Citadel state."""
+    cit = state.citadel
+    cid = str(heirloom.get("class_id", ""))
+    kind = str(heirloom.get("kind", ""))
+    if cid not in GUILD_CLASSES:
+        return
+    cit.heirloom_pity = 0
+    if kind == "weapon":
+        if cid not in cit.unlocked_weapons:
+            cit.unlocked_weapons.append(cid)
+        sync_hero_hp_map(state)
+    elif kind == "awakening":
+        if cid not in cit.awakened_skills:
+            cit.awakened_skills.append(cid)
+
+
+def grant_ultra_rare_heirloom(state: CampaignState, rng: Optional[random.Random] = None) -> Optional[dict[str, str]]:
+    """Unlock 1 permanent Mythic Hero Weapon or Skill Awakening, preferring active/unlocked heroes."""
+    r = rng or random.Random(int(time.time() * 1000) ^ state.total_bosses_slain)
+    heirloom = _peek_ultra_rare_heirloom(state, r)
+    if heirloom is None:
+        return None
+    _unlock_heirloom_record(state, heirloom)
+    return heirloom
+
+
+def roll_convoy_contraband_crate(
+    state: CampaignState,
+    rng_seed: int,
+    force_spawn: bool = False,
+) -> Optional[dict[str, Any]]:
+    """Roll for the rare 5% free Imperial Contraband Jackpot Crate on Supply Convoys.
+
+    Nested rarity odds when spawned:
+    60.00% Common, 25.00% Uncommon, 10.00% Rare, 4.99% Mythic, 0.01% Ultra-Mythic Heirloom.
+    Deterministic from rng_seed and non-mutating so the offer freezes safely in SQLite.
+    """
+    rng = random.Random(rng_seed ^ 0xC0470B)
+    if (not force_spawn) and (rng.random() >= CONVOY_CONTRABAND_SPAWN_CHANCE):
+        return None
+
+    tiers = list(CONVOY_CONTRABAND_RARITY_WEIGHTS.keys())
+    weights = [CONVOY_CONTRABAND_RARITY_WEIGHTS[t] for t in tiers]
+    rolled_rarity = rng.choices(tiers, weights=weights, k=1)[0]
+
+    winner_heirloom: Optional[dict[str, str]] = None
+    winner_rid = ""
+    if rolled_rarity == "ultra_mythic":
+        winner_heirloom = _peek_ultra_rare_heirloom(state, rng)
+        if winner_heirloom is None:
+            rolled_rarity = "mythic"
+
+    if rolled_rarity != "ultra_mythic":
+        owned = set(state.continent.expedition_relics) if state.continent else set()
+        tier_unowned = [rid for rid, rdef in RELICS.items() if rdef.rarity == rolled_rarity and rid not in owned]
+        tier_all = [rid for rid, rdef in RELICS.items() if rdef.rarity == rolled_rarity]
+        pool = tier_unowned or tier_all or list(RELICS.keys())
+        winner_rid = rng.choice(pool)
+
+    return {
+        "crate_id": "imperial_contraband",
+        "label": "Imperial Contraband Crate",
+        "is_contraband": True,
+        "stat_tags": ["Sealed Relic Spin", "5-Tier Odds Box"],
+        "description": (
+            "Rare 5% Citadel contraband delivery! Crack the seal to spin an odds-weighted Relic reel "
+            "(60% Common • 25% Uncommon • 10% Rare • 4.99% Mythic • 0.01% Ultra-Mythic)."
+        ),
+        "reward": {},
+        "winner_rarity": rolled_rarity,
+        "winner_relic_id": winner_rid,
+        "winner_heirloom": winner_heirloom,
+        "crate_pool": list(RELICS.keys()),
+        "rarity_weights": dict(CONVOY_CONTRABAND_RARITY_WEIGHTS),
+    }
+
+
+def build_weighted_crate_reel_strip(
+    pool_ids: list[str],
+    winner_relic_id: str = "",
+    rarity_weights: Optional[dict[str, float]] = None,
+    winner_heirloom: Optional[dict[str, str]] = None,
+    length: int = 40,
+    winner_idx: int = 31,
+    rng_seed: Optional[int] = None,
+) -> list[dict[str, Any]]:
+    """Build an odds-weighted reel strip for RelicCrateSpinDialog.
+
+    Tiles fly past proportionally to `rarity_weights` (e.g., 60% Common / 25% Uncommon /
+    10% Rare / 4.99% Mythic / 0.01% Ultra-Mythic for Imperial Contraband, or 74% Rare /
+    26% Mythic for Shrine crates), landing deterministically on `winner_idx`.
+    """
+    valid_pool = [r for r in pool_ids if r in RELICS] or list(RELICS.keys())
+    if winner_relic_id and winner_relic_id in RELICS and winner_relic_id not in valid_pool:
+        valid_pool.append(winner_relic_id)
+
+    seed_val = (
+        rng_seed
+        if rng_seed is not None
+        else (hash((winner_relic_id, str(winner_heirloom), tuple(sorted(valid_pool[:12])))) & 0xFFFFFFFF)
+    )
+    rng = random.Random(seed_val)
+
+    by_rarity: dict[str, list[str]] = {"common": [], "uncommon": [], "rare": [], "mythic": []}
+    for rid in valid_pool:
+        rar = RELICS[rid].rarity
+        by_rarity.setdefault(rar, []).append(rid)
+
+    active_tiers: list[str] = []
+    active_weights: list[float] = []
+    if rarity_weights:
+        for tier, w in rarity_weights.items():
+            wf = float(w)
+            if wf <= 0.0:
+                continue
+            if tier == "ultra_mythic":
+                active_tiers.append("ultra_mythic")
+                active_weights.append(wf)
+            elif by_rarity.get(tier):
+                active_tiers.append(tier)
+                active_weights.append(wf)
+
+    # Occasional fast-blur Ultra-Mythic teaser tile (never adjacent to winner) when box contains Ultra-Mythic odds
+    teaser_idx = -1
+    if (
+        rarity_weights
+        and float(rarity_weights.get("ultra_mythic", 0.0)) > 0.0
+        and winner_heirloom is None
+        and rng.random() < 0.18
+    ):
+        teaser_idx = rng.randint(6, max(7, min(20, winner_idx - 6)))
+
+    def _make_heirloom_tile(h: Optional[dict[str, str]] = None) -> dict[str, Any]:
+        if h is not None:
+            return {
+                "kind": "ultra_mythic",
+                "class_id": str(h.get("class_id", "vanguard")),
+                "rarity": "ultra_mythic",
+                "name": str(h.get("title", "Mythic Heirloom")),
+                "heirloom": dict(h),
+            }
+        cid = rng.choice(list(GUILD_CLASSES.keys()))
+        cdef = GUILD_CLASSES[cid]
+        return {
+            "kind": "ultra_mythic",
+            "class_id": cid,
+            "rarity": "ultra_mythic",
+            "name": cdef.mythic_weapon_name,
+            "heirloom": None,
+        }
+
+    def _make_relic_tile(rid: str) -> dict[str, Any]:
+        rdef = RELICS[rid]
+        return {
+            "kind": "relic",
+            "relic_id": rid,
+            "rarity": rdef.rarity,
+            "name": rdef.name,
+        }
+
+    strip: list[dict[str, Any]] = []
+    for idx in range(max(length, winner_idx + 5)):
+        if idx == winner_idx:
+            if winner_heirloom is not None:
+                strip.append(_make_heirloom_tile(winner_heirloom))
+            else:
+                win_r = winner_relic_id if winner_relic_id in RELICS else valid_pool[0]
+                strip.append(_make_relic_tile(win_r))
+            continue
+
+        if idx == teaser_idx:
+            strip.append(_make_heirloom_tile(None))
+            continue
+
+        prev_rid = strip[-1].get("relic_id") if strip else None
+        if active_tiers:
+            tier = rng.choices(active_tiers, weights=active_weights, k=1)[0]
+            if tier == "ultra_mythic":
+                strip.append(_make_heirloom_tile(None))
+                continue
+            tier_pool = by_rarity.get(tier) or valid_pool
+            cands = [r for r in tier_pool if r != prev_rid] or tier_pool
+            strip.append(_make_relic_tile(rng.choice(cands)))
+        else:
+            cands = [r for r in valid_pool if r != prev_rid] or valid_pool
+            strip.append(_make_relic_tile(rng.choice(cands)))
+
+    return strip
 
 
 def roll_ultra_rare_heirloom(
@@ -1528,36 +1728,45 @@ def enter_map_node(
 
     if node.kind == "convoy":
         scale = 1.0 + 0.12 * state.continent.ascension + 0.06 * state.continent.region_index
+        crates: list[dict[str, Any]] = [
+            {
+                "crate_id": "gold_salvage",
+                "label": "Treasury & Salvage Crate",
+                "stat_tags": [f"+{round(85 * scale)} Gold", f"+{round(55 * scale)} Salvage"],
+                "description": "High-value expedition currency & reclamation dust.",
+                "reward": {"gold": round(85 * scale), "salvage": round(55 * scale)},
+            },
+            {
+                "crate_id": "insight_pack",
+                "label": "Observatory Folio",
+                "stat_tags": [f"+{round(95 * scale)} Insight", f"+{round(35 * scale)} Gold"],
+                "description": "Accelerates Citadel research & Prestige class unlocks.",
+                "reward": {"insight": round(95 * scale), "gold": round(35 * scale)},
+            },
+            {
+                "crate_id": "provisions_siege",
+                "label": "Field Provisions & Siege",
+                "stat_tags": ["+55% Squad HP", f"+{round(65 * scale)} Grit", "-15% Boss HP"],
+                "description": "Heals all 3 Heroes and softens the Region Boss.",
+                "reward": {"grit": round(65 * scale)},
+                "hp_delta": 55,
+                "boss_damage_pct": 0.15,
+            },
+        ]
+        contraband = roll_convoy_contraband_crate(state, rng_seed)
+        if contraband is not None:
+            crates.append(contraband)
         state.active_node_offer = {
             "node_id": node_id,
             "kind": "convoy",
             "title": node.title,
-            "subtitle": "Citadel supply caravan arrived. Claim 1 crate:",
-            "crates": [
-                {
-                    "crate_id": "gold_salvage",
-                    "label": "Treasury & Salvage Crate",
-                    "stat_tags": [f"+{round(85 * scale)} Gold", f"+{round(55 * scale)} Salvage"],
-                    "description": "High-value expedition currency & reclamation dust.",
-                    "reward": {"gold": round(85 * scale), "salvage": round(55 * scale)},
-                },
-                {
-                    "crate_id": "insight_pack",
-                    "label": "Observatory Folio",
-                    "stat_tags": [f"+{round(95 * scale)} Insight", f"+{round(35 * scale)} Gold"],
-                    "description": "Accelerates Citadel research & Prestige class unlocks.",
-                    "reward": {"insight": round(95 * scale), "gold": round(35 * scale)},
-                },
-                {
-                    "crate_id": "provisions_siege",
-                    "label": "Field Provisions & Siege",
-                    "stat_tags": ["+55% Squad HP", f"+{round(65 * scale)} Grit", "-15% Boss HP"],
-                    "description": "Heals all 3 Heroes and softens the Region Boss.",
-                    "reward": {"grit": round(65 * scale)},
-                    "hp_delta": 55,
-                    "boss_damage_pct": 0.15,
-                },
-            ],
+            "subtitle": (
+                "Rare Contraband Manifesto detected! Claim 1 Supply Crate or unseal the Imperial Contraband:"
+                if contraband is not None
+                else "Citadel supply caravan arrived. Claim 1 crate:"
+            ),
+            "has_contraband": contraband is not None,
+            "crates": crates,
             "ledger": ledger.to_dict(),
         }
         return True, f"Rendezvous with {node.title}."
@@ -2175,6 +2384,7 @@ def resolve_node_choice(
                 "incoming_relic_id": pending_swap_rid,
                 "source_title": event.title,
                 "crate_pool": crate_pool,
+                "rarity_weights": dict(SHRINE_CRATE_RARITY_WEIGHTS),
                 "crate_spun": False,
             }
         elif crate_winner_rid is not None:
@@ -2185,6 +2395,7 @@ def resolve_node_choice(
                 "subtitle": f"From {event.title}: your sealed Relic has been unsealed and equipped!",
                 "winner_relic_id": crate_winner_rid,
                 "crate_pool": crate_pool,
+                "rarity_weights": dict(SHRINE_CRATE_RARITY_WEIGHTS),
                 "source_title": event.title,
                 "crate_spun": False,
             }
@@ -2194,9 +2405,12 @@ def resolve_node_choice(
 
     if kind == "relic_crate":
         winner_rid = str(offer.get("winner_relic_id", ""))
-        rname = RELICS[winner_rid].name if winner_rid in RELICS else "Relic"
+        winner_heirloom = offer.get("winner_heirloom")
         if action_id == "claim":
             state.active_node_offer = None
+            if isinstance(winner_heirloom, dict) and winner_heirloom.get("title"):
+                return True, f"Claimed Ultra-Mythic {winner_heirloom['title']} from Sealed Crate!"
+            rname = RELICS[winner_rid].name if winner_rid in RELICS else "Relic"
             return True, f"Equipped {rname} from Sealed Relic Crate!"
         return False, "Unseal and claim your Relic to continue."
 
@@ -2219,6 +2433,62 @@ def resolve_node_choice(
         crate = next((c for c in offer.get("crates", []) if c["crate_id"] == action_id), None)
         if crate is None:
             return False, "Unknown convoy crate."
+        if crate.get("is_contraband"):
+            if node is not None:
+                node.cleared = True
+            pool = [str(r) for r in crate.get("crate_pool", []) if str(r) in RELICS] or list(RELICS.keys())
+            r_weights = dict(crate.get("rarity_weights") or CONVOY_CONTRABAND_RARITY_WEIGHTS)
+            w_heirloom = crate.get("winner_heirloom")
+            if crate.get("winner_rarity") == "ultra_mythic" and isinstance(w_heirloom, dict):
+                _unlock_heirloom_record(state, w_heirloom)
+                state.active_node_offer = {
+                    "node_id": offer["node_id"],
+                    "kind": "relic_crate",
+                    "title": f"Imperial Contraband — {w_heirloom.get('title', 'Ultra-Mythic Heirloom')}",
+                    "subtitle": "Unsealed a 0.01% ULTRA-MYTHIC permanent Hero Heirloom!",
+                    "winner_relic_id": "",
+                    "winner_heirloom": dict(w_heirloom),
+                    "is_ultra_mythic": True,
+                    "crate_pool": pool,
+                    "rarity_weights": r_weights,
+                    "source_title": "Imperial Contraband Crate",
+                    "crate_spun": False,
+                }
+                return True, f"Unsealed ULTRA-MYTHIC {w_heirloom.get('title', 'Heirloom')} from Imperial Contraband!"
+
+            winner_rid = str(crate.get("winner_relic_id", ""))
+            if winner_rid not in RELICS:
+                winner_rid = pool[0]
+            if len(state.continent.expedition_relics) < MAX_EXPEDITION_RELICS:
+                rname = _grant_relic(state, winner_rid)
+                state.active_node_offer = {
+                    "node_id": offer["node_id"],
+                    "kind": "relic_crate",
+                    "title": f"Imperial Contraband — {rname}",
+                    "subtitle": "From Supply Convoy: your sealed Contraband Relic has been unsealed!",
+                    "winner_relic_id": winner_rid,
+                    "crate_pool": pool,
+                    "rarity_weights": r_weights,
+                    "source_title": "Imperial Contraband Crate",
+                    "crate_spun": False,
+                }
+                return True, f"Unsealed {rname} from Imperial Contraband Crate!"
+
+            if winner_rid not in state.citadel.discovered_relics:
+                state.citadel.discovered_relics.append(winner_rid)
+            state.active_node_offer = {
+                "node_id": offer["node_id"],
+                "kind": "relic_swap",
+                "title": f"Pack Full ({MAX_EXPEDITION_RELICS}/{MAX_EXPEDITION_RELICS}) — {RELICS[winner_rid].name}",
+                "subtitle": "From Imperial Contraband Crate: choose an equipped Relic to swap, or dismantle the incoming Relic.",
+                "incoming_relic_id": winner_rid,
+                "source_title": "Imperial Contraband Crate",
+                "crate_pool": pool,
+                "rarity_weights": r_weights,
+                "crate_spun": False,
+            }
+            return True, f"Unsealed {RELICS[winner_rid].name} — choose a Relic to swap!"
+
         state.resources.add(ResourceBundle.from_dict(crate.get("reward")))
         extra = ""
         hp_delta = int(crate.get("hp_delta", 0))
@@ -3021,41 +3291,52 @@ def debug_preview_convoy(
     state: CampaignState,
     config: AddonConfig,
     calibration: Optional[CollectionCalibration] = None,
+    include_contraband: bool = True,
 ) -> str:
-    """Sandbox helper: open a 3-Crate Supply Convoy screen immediately."""
+    """Sandbox helper: open a Supply Convoy screen (with optional 5% Imperial Contraband Crate preview)."""
     ensure_campaign_initialized(state, config, calibration)
     assert state.continent is not None
     scale = 1.0 + 0.12 * state.continent.ascension + 0.06 * state.continent.region_index
+    crates: list[dict[str, Any]] = [
+        {
+            "crate_id": "gold_salvage",
+            "label": "Treasury & Salvage Crate",
+            "stat_tags": [f"+{round(85 * scale)} Gold", f"+{round(55 * scale)} Salvage"],
+            "description": "High-value expedition currency & reclamation dust.",
+            "reward": {"gold": round(85 * scale), "salvage": round(55 * scale)},
+        },
+        {
+            "crate_id": "insight_pack",
+            "label": "Observatory Folio",
+            "stat_tags": [f"+{round(95 * scale)} Insight", f"+{round(35 * scale)} Gold"],
+            "description": "Accelerates Citadel research & Prestige class unlocks.",
+            "reward": {"insight": round(95 * scale), "gold": round(35 * scale)},
+        },
+        {
+            "crate_id": "provisions_siege",
+            "label": "Field Provisions & Siege",
+            "stat_tags": ["+55% Squad HP", f"+{round(65 * scale)} Grit", "-15% Boss HP"],
+            "description": "Heals all 3 Heroes and softens the Region Boss.",
+            "reward": {"grit": round(65 * scale)},
+            "hp_delta": 55,
+            "boss_damage_pct": 0.15,
+        },
+    ]
+    if include_contraband:
+        contra = roll_convoy_contraband_crate(state, int(time.time() * 1000) & 0xFFFFFFFF, force_spawn=True)
+        if contra is not None:
+            crates.append(contra)
     state.active_node_offer = {
         "node_id": state.continent.region.current_node_id,
         "kind": "convoy",
         "title": "[Sandbox] Imperial Supply Convoy",
-        "subtitle": "Citadel supply caravan arrived. Claim 1 crate:",
-        "crates": [
-            {
-                "crate_id": "gold_salvage",
-                "label": "Treasury & Salvage Crate",
-                "stat_tags": [f"+{round(85 * scale)} Gold", f"+{round(55 * scale)} Salvage"],
-                "description": "High-value expedition currency & reclamation dust.",
-                "reward": {"gold": round(85 * scale), "salvage": round(55 * scale)},
-            },
-            {
-                "crate_id": "insight_pack",
-                "label": "Arcane Insight Satchel",
-                "stat_tags": [f"+{round(75 * scale)} Insight", f"+{round(40 * scale)} Grit"],
-                "description": "Refined study essence for Hero Promotions & Citadel upgrades.",
-                "reward": {"insight": round(75 * scale), "grit": round(40 * scale)},
-            },
-            {
-                "crate_id": "provisions_siege",
-                "label": "Field Rations & Siege Charges",
-                "stat_tags": ["+45% Squad HP", "-15% Region Boss HP"],
-                "description": "Restores battered Heroes and weakens the Region Boss's outer wards.",
-                "reward": {},
-                "hp_delta": 45,
-                "boss_damage_pct": 0.15,
-            },
-        ],
+        "subtitle": (
+            "Rare Contraband Manifesto detected! Claim 1 Supply Crate or unseal the Imperial Contraband:"
+            if include_contraband
+            else "Citadel supply caravan arrived. Claim 1 crate:"
+        ),
+        "has_contraband": include_contraband,
+        "crates": crates,
         "ledger": {},
     }
-    return "Opened Sandbox Supply Convoy."
+    return "Opened Sandbox Supply Convoy (with 5% Contraband Crate preview)." if include_contraband else "Opened Sandbox Supply Convoy."
