@@ -1298,30 +1298,69 @@ def enter_map_node(
             salvage=round(120 * reward_scale),
         )
         state.resources.add(boss_reward)
-        trophy_min_rarity = "rare" if state.continent.region_index >= 2 else "uncommon"
-        mythic_or_rare = _pick_shop_relics(state, count=3, rng_seed=rng_seed, min_rarity=trophy_min_rarity)
-
         is_cont_boss = state.continent.region_index + 1 >= state.continent.total_regions
         heirloom = roll_ultra_rare_heirloom(
             state, "continent_boss" if is_cont_boss else "boss", rng_seed
         )
 
-        state.active_node_offer = {
-            "node_id": node_id,
-            "kind": "boss_victory",
-            "biome_id": region.biome_id,
-            "boss_name": region.boss_name,
-            "title": f"{region.boss_name} Vanquished!",
-            "subtitle": (
-                f"Squad healed to 100% • Looted +{int(boss_reward.gold)}G "
-                f"+{int(boss_reward.grit)}Gr +{int(boss_reward.insight)}I +{int(boss_reward.salvage)}S. "
-                f"Claim 1 Trophy Relic to advance!"
-            ),
-            "battle_replay": replay,
-            "heirloom_found": heirloom,
-            "draft_relics": mythic_or_rare,
-            "ledger": ledger.to_dict(),
-        }
+        if is_cont_boss:
+            # Region 5 Continent Boss: let the player choose 1 Relic they ALREADY have to carry into Continent N+1!
+            rarity_order = {"mythic": 3, "rare": 2, "uncommon": 1, "common": 0}
+            forged = state.citadel.forged_relic_levels
+            carry_candidates = [rid for rid in state.continent.expedition_relics if rid in RELICS]
+            carry_candidates.sort(
+                key=lambda rid: (
+                    -rarity_order.get(RELICS[rid].rarity, 0),
+                    -int(forged.get(rid, 0)),
+                    RELICS[rid].name,
+                )
+            )
+            next_c = state.continent.number + 1
+            carry_prompt = (
+                f"Choose 1 of your carried Relics to bring into Continent {next_c} (all others reset cleanly)!"
+                if carry_candidates
+                else f"Continent {state.continent.number} conquered! Advance to Continent {next_c}!"
+            )
+            state.active_node_offer = {
+                "node_id": node_id,
+                "kind": "boss_victory",
+                "is_continent_boss": True,
+                "next_continent_number": next_c,
+                "biome_id": region.biome_id,
+                "boss_name": region.boss_name,
+                "title": f"{region.boss_name} Vanquished — Continent {state.continent.number} Cleared!",
+                "subtitle": (
+                    f"Squad healed to 100% • Looted +{int(boss_reward.gold)}G "
+                    f"+{int(boss_reward.grit)}Gr +{int(boss_reward.insight)}I +{int(boss_reward.salvage)}S. "
+                    f"{carry_prompt}"
+                ),
+                "battle_replay": replay,
+                "heirloom_found": heirloom,
+                "draft_relics": [],
+                "carry_relics": carry_candidates,
+                "ledger": ledger.to_dict(),
+            }
+        else:
+            trophy_min_rarity = "rare" if state.continent.region_index >= 2 else "uncommon"
+            mythic_or_rare = _pick_shop_relics(state, count=3, rng_seed=rng_seed, min_rarity=trophy_min_rarity)
+            state.active_node_offer = {
+                "node_id": node_id,
+                "kind": "boss_victory",
+                "is_continent_boss": False,
+                "biome_id": region.biome_id,
+                "boss_name": region.boss_name,
+                "title": f"{region.boss_name} Vanquished!",
+                "subtitle": (
+                    f"Squad healed to 100% • Looted +{int(boss_reward.gold)}G "
+                    f"+{int(boss_reward.grit)}Gr +{int(boss_reward.insight)}I +{int(boss_reward.salvage)}S. "
+                    f"Claim 1 Trophy Relic to advance!"
+                ),
+                "battle_replay": replay,
+                "heirloom_found": heirloom,
+                "draft_relics": mythic_or_rare,
+                "carry_relics": [],
+                "ledger": ledger.to_dict(),
+            }
         return True, f"Defeated {region.boss_name}!"
 
     _trigger_region_checkpoint_reset(state, config, calibration, region.boss_name, replay)
@@ -1357,6 +1396,7 @@ def _advance_region_or_continent(
     state: CampaignState,
     config: AddonConfig,
     calibration: Optional[CollectionCalibration] = None,
+    carried_relic_id: Optional[str] = None,
 ) -> str:
     assert state.continent is not None
     cont = state.continent
@@ -1377,7 +1417,8 @@ def _advance_region_or_continent(
         sync_hero_hp_map(state, full_heal=True)
         return f" Advanced to Region {cont.region_index + 1}/{cont.total_regions}: {cont.region.name}!"
 
-    retired_relics = [rid for rid in cont.expedition_relics if rid in RELICS]
+    carried_valid = carried_relic_id if (carried_relic_id and carried_relic_id in RELICS) else None
+    retired_relics = [rid for rid in cont.expedition_relics if rid in RELICS and rid != carried_valid]
     prev_num = cont.number
     prev_name = cont.name
     prev_scale = cont.difficulty_scale
@@ -1411,7 +1452,15 @@ def _advance_region_or_continent(
         difficulty_scale=next_scale,
         difficulty_eval_note=eval_note,
     )
+    if carried_valid is not None:
+        _grant_relic(state, carried_valid)
     sync_hero_hp_map(state, full_heal=True)
+
+    carry_note = (
+        f"Carried {RELICS[carried_valid].name} forward into Continent {next_num}; all other Expedition Relics reset."
+        if carried_valid is not None
+        else f"Expedition Relics reset for your fresh voyage to Continent {next_num}."
+    )
 
     # Present dedicated End-of-Continent Chronicle & Relic Reset Transition Report
     state.active_node_offer = {
@@ -1419,8 +1468,7 @@ def _advance_region_or_continent(
         "kind": "continent_complete",
         "title": f"Continent {prev_num} Reclaimed — {prev_name}",
         "subtitle": (
-            f"Monument '{mon_name}' erected! Expedition Relics reset for your fresh voyage to "
-            f"Continent {next_num}: {state.continent.name} (Forge Temper Tiers stay 100% permanent)."
+            f"Monument '{mon_name}' erected! {carry_note} (Forge Temper Tiers stay 100% permanent)."
         ),
         "prev_continent_number": prev_num,
         "prev_continent_name": prev_name,
@@ -1430,6 +1478,7 @@ def _advance_region_or_continent(
         "overdue_cleared": prev_overdue,
         "turns_taken": prev_turns,
         "resets_in_continent": prev_resets,
+        "carried_relic": carried_valid,
         "retired_relics": retired_relics,
         "next_continent_number": next_num,
         "next_continent_name": state.continent.name,
@@ -1637,6 +1686,15 @@ def resolve_node_choice(
         return True, f"Set sail for Continent {state.continent.number}: {state.continent.name}!"
 
     if kind == "boss_victory":
+        if action_id.startswith("carry:"):
+            rid = action_id.split(":", 1)[1]
+            valid_pool = offer.get("carry_relics", [])
+            if rid not in valid_pool or rid not in RELICS:
+                return False, "Choose one of your carried Relics to bring into the next Continent."
+            rname = RELICS[rid].name
+            state.active_node_offer = None
+            adv_msg = _advance_region_or_continent(state, config, calibration, carried_relic_id=rid)
+            return True, f"Carried {rname} into the next Continent!" + adv_msg
         if action_id.startswith("draft:"):
             rid = action_id.split(":", 1)[1]
             rname = _grant_relic(state, rid) if rid in offer.get("draft_relics", []) else ""
@@ -1648,7 +1706,7 @@ def resolve_node_choice(
             state.active_node_offer = None
             adv_msg = _advance_region_or_continent(state, config, calibration)
             return True, "Region Boss vanquished!" + adv_msg
-        return False, "Choose a Trophy Relic to advance."
+        return False, "Choose a Relic to advance."
 
     return False, "Unhandled node type."
 
@@ -1848,16 +1906,30 @@ def debug_launch_test_battle(
             enemies_spec=boss_specs, encounter_label=b_label,
         )
         if replay["victory"]:
+            is_cont_boss = state.continent.region_index + 1 >= state.continent.total_regions
+            carry_candidates = [rid for rid in state.continent.expedition_relics if rid in RELICS] if is_cont_boss else []
+            next_c = state.continent.number + 1
             state.active_node_offer = {
                 "node_id": region.current_node_id,
                 "kind": "boss_victory",
+                "is_continent_boss": is_cont_boss,
+                "next_continent_number": next_c,
                 "biome_id": region.biome_id,
                 "boss_name": region.boss_name,
                 "title": f"[Sandbox] {region.boss_name} ({b_label}) Vanquished!",
-                "subtitle": "Sandbox Boss Victory — Claim a Trophy Relic to advance.",
+                "subtitle": (
+                    f"Sandbox Continent Boss Victory — Choose 1 carried Relic to bring into Continent {next_c}."
+                    if is_cont_boss and carry_candidates
+                    else (
+                        f"Sandbox Continent Boss Victory — Advance to Continent {next_c}."
+                        if is_cont_boss
+                        else "Sandbox Boss Victory — Claim a Trophy Relic to advance."
+                    )
+                ),
                 "battle_replay": replay,
                 "heirloom_found": None,
-                "draft_relics": _pick_shop_relics(state, 3, seed, "rare"),
+                "draft_relics": [] if is_cont_boss else _pick_shop_relics(state, 3, seed, "rare"),
+                "carry_relics": carry_candidates,
             }
             return f"Launched Sandbox {b_label} Battle (Victory)."
         _trigger_region_checkpoint_reset(state, config, calibration, region.boss_name, replay)

@@ -1383,10 +1383,21 @@ class CampfireDialog(QDialog):
         kind = offer.get("kind")
 
         # High-visibility Choice Required Ribbon drawing the eye straight to the pending action
+        is_cont_boss = bool(offer.get("is_continent_boss", False))
+        next_c_num = int(offer.get("next_continent_number", (cont.number + 1) if cont else 2))
+        boss_prompt = (
+            f"✦ CONTINENT CLEARED — Choose 1 of YOUR Relics below to carry into Continent {next_c_num} →"
+            if is_cont_boss and offer.get("carry_relics")
+            else (
+                f"✦ CONTINENT CLEARED — Click below to launch Continent {next_c_num} →"
+                if is_cont_boss
+                else "✦ TROPHY CHOICE REQUIRED — Draft a Trophy Relic below to advance →"
+            )
+        )
         action_prompts = {
             "skirmish": "✦ CHOICE REQUIRED — Claim a Relic or Battlefield Spoils below to unlock the Map →",
-            "boss_victory": "✦ TROPHY CHOICE REQUIRED — Draft a Trophy Relic below to advance →",
-            "outpost": "✦ OUTPOST OPEN — Buy a Relic, Campfire Rest, or click 'Depart Outpost' to continue →",
+            "boss_victory": boss_prompt,
+            "outpost": "✦ OUTPOST OPEN — Buy Relics, Campfire Rest, or click 'Depart Outpost' to continue →",
             "shrine": "✦ SHRINE DILEMMA — Pick one of the two choices below to continue →",
             "convoy": "✦ CONVOY ARRIVED — Claim a Supply Crate below to unlock the Map →",
             "region_defeat": "✦ REPORT READY — Review Post-Defeat Report and click a button below to continue →",
@@ -1507,14 +1518,39 @@ class CampfireDialog(QDialog):
             self._decision_layout.addLayout(act_row)
 
         elif kind in ("skirmish", "boss_victory"):
-            for rid in offer.get("draft_relics", []):
-                self._decision_layout.addWidget(
-                    self._build_relic_card(
-                        rid, "Claim Relic", enabled=True,
-                        on_click=lambda r=rid: self._on_node_action(f"draft:{r}"),
-                        primary=True,
+            if kind == "boss_victory" and offer.get("is_continent_boss"):
+                carry_ids = [r for r in offer.get("carry_relics", []) if r in RELICS]
+                next_c = int(offer.get("next_continent_number", (cont.number + 1) if cont else 2))
+                if carry_ids:
+                    c_hdr = QLabel(
+                        f"CHOOSE 1 CARRIED RELIC TO BRING INTO CONTINENT {next_c} "
+                        f"(All other Continent Relics retire; Forge Temper Tiers stay 100% permanent):"
                     )
-                )
+                    c_hdr.setWordWrap(True)
+                    c_hdr.setStyleSheet("font-size: 11px; font-weight: 800; color: #F6C85F; margin-top: 2px;")
+                    self._decision_layout.addWidget(c_hdr)
+                    for rid in carry_ids:
+                        self._decision_layout.addWidget(
+                            self._build_relic_card(
+                                rid, f"Carry → C{next_c}", enabled=True,
+                                on_click=lambda r=rid: self._on_node_action(f"carry:{r}"),
+                                primary=True,
+                            )
+                        )
+                else:
+                    adv_btn = QPushButton(f"⛵ Reclaim Continent && Advance to Continent {next_c} →")
+                    adv_btn.setObjectName("primaryBtn")
+                    adv_btn.clicked.connect(lambda _c=False: self._on_node_action("continue"))
+                    self._decision_layout.addWidget(adv_btn)
+            else:
+                for rid in offer.get("draft_relics", []):
+                    self._decision_layout.addWidget(
+                        self._build_relic_card(
+                            rid, "Claim Relic", enabled=True,
+                            on_click=lambda r=rid: self._on_node_action(f"draft:{r}"),
+                            primary=True,
+                        )
+                    )
             if kind == "skirmish":
                 spoils = offer.get("spoils_choices", [])
                 if spoils:
@@ -1777,9 +1813,43 @@ class CampfireDialog(QDialog):
             mon_lbl.setStyleSheet("font-size: 11px; font-weight: 700; color: #FDE68A;")
             clay.addWidget(mon_lbl)
 
-            # 2. Explicit Between-Continent Expedition Relic Reset Section
+            # 2. Carried Forward Relic + Retired Continent Relics Section
+            carried_id = offer.get("carried_relic")
+            if carried_id and carried_id in RELICS:
+                cdef = RELICS[carried_id]
+                ccol = RARITY_COLORS.get(cdef.rarity, "#F6C85F")
+                ctier = int(st.citadel.forged_relic_levels.get(carried_id, 0))
+                carry_hdr = QLabel(f"★ CARRIED FORWARD INTO CONTINENT {next_num} (Starting Relic):")
+                carry_hdr.setStyleSheet("font-size: 11px; font-weight: 800; color: #6BBF7A; margin-top: 2px;")
+                clay.addWidget(carry_hdr)
+
+                ccard = QFrame()
+                ccard.setStyleSheet(f"background: #14221C; border: 1.5px solid {ccol}; border-radius: 7px;")
+                chl = QHBoxLayout(ccard)
+                chl.setContentsMargins(7, 5, 8, 5)
+                chl.setSpacing(8)
+                cic = QLabel()
+                cic.setPixmap(load_pixmap("relics", carried_id, 32, 32, border_radius=5))
+                chl.addWidget(cic)
+                cmid = QVBoxLayout()
+                cmid.setSpacing(2)
+                ct_sfx = f" (Tier {ctier}, +{ctier * 15}%)" if ctier > 0 else ""
+                cnm = QLabel(f"{cdef.name}{ct_sfx}")
+                cnm.setStyleSheet(f"font-size: 11.5px; font-weight: 800; color: {ccol};")
+                cmid.addWidget(cnm)
+                ctags = QHBoxLayout()
+                ctags.setSpacing(4)
+                for t_txt, t_col in format_relic_live_tags(carried_id, ctier)[:3]:
+                    ctags.addWidget(_make_pill(t_txt, t_col))
+                ctags.addStretch(1)
+                cmid.addLayout(ctags)
+                chl.addLayout(cmid, 1)
+                clay.addWidget(ccard)
+
             ret_hdr = QLabel(
-                f"🎒 EXPEDITION RELICS RESET FOR CONTINENT {next_num} ({len(retired_ids)} Retired from Pack):"
+                f"🎒 OTHER EXPEDITION RELICS RESET FOR CONTINENT {next_num} ({len(retired_ids)} Retired from Pack):"
+                if carried_id
+                else f"🎒 EXPEDITION RELICS RESET FOR CONTINENT {next_num} ({len(retired_ids)} Retired from Pack):"
             )
             ret_hdr.setWordWrap(True)
             ret_hdr.setStyleSheet("font-size: 11px; font-weight: 800; color: #FF8A4C; margin-top: 2px;")
@@ -1807,14 +1877,25 @@ class CampfireDialog(QDialog):
                     rgrid.addWidget(chip, idx // 2, idx % 2)
                 clay.addLayout(rgrid)
             else:
-                r_none = QLabel("No carried Expedition Relics were retired on this Continent.")
+                r_none = QLabel(
+                    "No other carried Expedition Relics were retired on this Continent."
+                    if carried_id
+                    else "No carried Expedition Relics were retired on this Continent."
+                )
                 r_none.setStyleSheet("font-size: 11px; color: #94A3B8;")
                 clay.addWidget(r_none)
 
             ret_note = QLabel(
-                f"Carried Expedition Relics reset automatically between Continents so Continent {next_num} begins "
-                f"with a fresh pack (0 Relics). All Discovered Blueprints & Relic Forge Temper Tiers (T0–T5) "
-                f"stay 100% permanent — whenever you draft or buy them again, they equip at their full Temper Tier."
+                (
+                    f"Your chosen Relic carries into Continent {next_num} as your starting Relic; all other Expedition Relics "
+                    f"reset between Continents. All Discovered Blueprints & Relic Forge Temper Tiers (T0–T5) stay 100% permanent."
+                )
+                if carried_id
+                else (
+                    f"Carried Expedition Relics reset automatically between Continents so Continent {next_num} begins "
+                    f"with a fresh pack (0 Relics). All Discovered Blueprints & Relic Forge Temper Tiers (T0–T5) "
+                    f"stay 100% permanent — whenever you draft or buy them again, they equip at their full Temper Tier."
+                )
             )
             ret_note.setWordWrap(True)
             ret_note.setStyleSheet("font-size: 10.5px; color: #CBD5E1;")

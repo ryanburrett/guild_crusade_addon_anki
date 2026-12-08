@@ -818,6 +818,46 @@ class TestCombatAndProgression(unittest.TestCase):
         self.assertIn("already been purchased", msg3)
         self.assertAlmostEqual(state.resources.gold, g2)
 
+    def test_region5_continent_boss_carries_chosen_owned_relic_to_next_continent(self) -> None:
+        from guild_crusade.engine.world import resolve_node_choice
+
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+
+        # Place party at Region 5 (index 4) with 3 owned Relics and strong stats to beat Region 5 Boss
+        state.continent.region_index = 4
+        for cid in state.citadel.active_party:
+            state.citadel.class_ranks[cid] = 10
+        state.continent.expedition_relics = ["whetstone_charm", "aether_furnace", "brass_compass"]
+        state.citadel.discovered_relics = list(state.continent.expedition_relics)
+        state.citadel.forged_relic_levels = {"aether_furnace": 2}
+        sync_hero_hp_map(state, full_heal=True)
+
+        debug_launch_test_battle(state, cfg, is_boss=True, force_defeat=False)
+        assert state.active_node_offer is not None
+        self.assertEqual(state.active_node_offer["kind"], "boss_victory")
+        self.assertTrue(state.active_node_offer["is_continent_boss"])
+        # No random unusable new Relic drafts on Region 5! Only player's own carried Relics!
+        self.assertEqual(state.active_node_offer["draft_relics"], [])
+        self.assertEqual(set(state.active_node_offer["carry_relics"]), {"whetstone_charm", "aether_furnace", "brass_compass"})
+
+        # Cannot carry a relic the player does not own
+        ok_bad, _ = resolve_node_choice(state, "carry:starforged_sextant", cfg)
+        self.assertFalse(ok_bad)
+
+        # Carry aether_furnace forward into Continent 2
+        ok_c, msg_c = resolve_node_choice(state, "carry:aether_furnace", cfg)
+        self.assertTrue(ok_c, msg_c)
+        self.assertEqual(state.continent.number, 2)
+        self.assertEqual(state.continent.expedition_relics, ["aether_furnace"])
+        assert state.active_node_offer is not None
+        self.assertEqual(state.active_node_offer["kind"], "continent_complete")
+        self.assertEqual(state.active_node_offer["carried_relic"], "aether_furnace")
+        self.assertEqual(set(state.active_node_offer["retired_relics"]), {"whetstone_charm", "brass_compass"})
+        self.assertEqual(state.citadel.forged_relic_levels["aether_furnace"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()
