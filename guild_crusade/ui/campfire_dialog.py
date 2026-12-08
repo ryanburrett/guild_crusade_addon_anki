@@ -826,7 +826,7 @@ class _DustDissolveWidget(QWidget):
 
             f_sub = painter.font()
             f_sub.setBold(False)
-            f_sub.setPointSize(9.5)
+            f_sub.setPointSize(10)
             painter.setFont(f_sub)
             painter.setPen(QColor("#6BBF7A"))
             painter.drawText(
@@ -842,7 +842,7 @@ class _DustDissolveWidget(QWidget):
             painter.save()
             painter.setOpacity(skip_fade * 0.72)
             f_hint = painter.font()
-            f_hint.setPointSize(8.5)
+            f_hint.setPointSize(9)
             painter.setFont(f_hint)
             painter.setPen(QColor("#94A3B8"))
             painter.drawText(
