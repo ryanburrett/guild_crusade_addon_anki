@@ -394,6 +394,155 @@ JOBS: list[tuple[str, str, str, list[tuple[str, float, float, float, float, int,
         "moody dark indigo atmospheric haze across the center so foreground UI cards remain effortlessly legible.",
         [("scenes/ancient_shrine.jpg", 0.0, 0.0, 1.0, 1.0, 960, 540)],
     ),
+    # --- 8 War Tonics (Rarity-Harmonized Lighting) ---
+    (
+        "tonics_a",
+        "1:1",
+        STYLE_ICON
+        + "\nGenerate 4 dark painted fantasy RPG alchemical war tonic potion bottles in a 2x2 grid (no text, no labels):\n"
+        "- Top-Left (Common Slate-Iron lighting): Ironbark Draught — sturdy squat dark-glass apothecary flask wrapped in leather straps and riveted iron bands filled with thick metallic iron-grey bark brew.\n"
+        "- Top-Right (Common Warm-Iron lighting): Whetstone Oil — honed steel oil cruet and dripping amber-grey sharpening oil flask resting beside a dark whetstone shard.\n"
+        "- Bottom-Left (Uncommon Emerald lighting): Purifying Phial — faceted green-tinted glass alchemical phial corked with silver filigree, glowing softly with emerald herbal cleansing mist.\n"
+        "- Bottom-Right (Uncommon Emerald-Amber lighting): Sparkpowder Flask — brass-collared glass bomb-flask filled with crackling emerald-gold alchemical spark powder and glowing embers.",
+        [
+            ("tonics/ironbark_draught.jpg", 0.065, 0.065, 0.405, 0.405, 192, 192),
+            ("tonics/whetstone_oil.jpg", 0.530, 0.065, 0.405, 0.405, 192, 192),
+            ("tonics/purifying_phial.jpg", 0.065, 0.530, 0.405, 0.405, 192, 192),
+            ("tonics/sparkpowder_flask.jpg", 0.530, 0.530, 0.405, 0.405, 192, 192),
+        ],
+    ),
+    (
+        "tonics_b",
+        "1:1",
+        STYLE_ICON
+        + "\nGenerate 4 dramatic dark painted fantasy RPG rare & mythic elixir bottles in a 2x2 grid (no text, no labels):\n"
+        "- Top-Left (Rare Sky-Cyan lighting): Boss-Bane Elixir — ornate gilded crystal decanter glowing with fierce glacial cyan (#56D4E0) titan-slaying venom and frost-gold filigree.\n"
+        "- Top-Right (Rare Sky-Cyan lighting): Phantom Smoke — dark faceted glass sphere bottle swirling with luminous spectral cyan mist and silver shadow wisps.\n"
+        "- Bottom-Left (Mythic Royal-Purple & Gold lighting): Phoenix Ember Tonic — majestic ornate purple-and-gold chalice-vial swirling with luminous royal violet (#C084FC) arcane fire and golden phoenix plumes.\n"
+        "- Bottom-Right (Mythic Royal-Purple lighting): Aether Overdrive — levitating rune-etched crystal ampoule crackling with intense royal violet (#C084FC) and starlight lightning arcs.",
+        [
+            ("tonics/boss_bane_elixir.jpg", 0.065, 0.055, 0.385, 0.380, 192, 192),
+            ("tonics/phantom_smoke.jpg", 0.550, 0.055, 0.385, 0.380, 192, 192),
+            ("tonics/phoenix_ember_tonic.jpg", 0.065, 0.550, 0.385, 0.380, 192, 192),
+            ("tonics/aether_overdrive.jpg", 0.550, 0.550, 0.385, 0.380, 192, 192),
+        ],
+    ),
+    # --- 8 Region Blessings (Rarity-Harmonized Lighting) ---
+    (
+        "blessings_a",
+        "1:1",
+        STYLE_ICON
+        + "\nGenerate 4 dark painted fantasy RPG expedition blessing emblems in a 2x2 grid (no text, no letters):\n"
+        "- Top-Left (Common Slate-Warm lighting): Marching Rations — waxed canvas travel bundle, iron canteen, and warm hearth bread tied with hemp cord on dark slate.\n"
+        "- Top-Right (Common Steel-Slate lighting): Sharpened Banner — weathered iron-tipped cloth guild pennant crossed with a honed steel spearhead.\n"
+        "- Bottom-Left (Uncommon Emerald lighting): Wayfarer's Ward — carved oak and bronze trail talisman charm emitting a protective emerald-green (#6BBF7A) warding ring.\n"
+        "- Bottom-Right (Uncommon Emerald-Amber lighting): Scholar's Candle — antique brass chamberstick holding a tall wax candle burning with a bright emerald-gold flame and swirling knowledge sparks.",
+        [
+            ("blessings/marching_rations.jpg", 0.075, 0.060, 0.380, 0.375, 192, 192),
+            ("blessings/sharpened_banner.jpg", 0.540, 0.060, 0.380, 0.375, 192, 192),
+            ("blessings/wayfarers_ward.jpg", 0.075, 0.520, 0.380, 0.375, 192, 192),
+            ("blessings/scholars_candle.jpg", 0.540, 0.520, 0.380, 0.375, 192, 192),
+        ],
+    ),
+    (
+        "blessings_b",
+        "1:1",
+        STYLE_ICON
+        + "\nGenerate 4 majestic dark painted fantasy RPG rare & mythic blessing artifacts in a 2x2 grid (no text, no letters):\n"
+        "- Top-Left (Rare Sky-Cyan lighting): Bounty Charter — rolled dark parchment scroll sealed with a luminous sky-cyan (#56D4E0) wax crest and braided golden ribbon.\n"
+        "- Top-Right (Rare Sky-Cyan lighting): Vanguard Oath — ceremonial knight's iron-and-silver vow shield medallion blazing with crisp cyan (#56D4E0) battle runes.\n"
+        "- Bottom-Left (Mythic Royal-Purple & Gold lighting): Sovereign Warhorn — massive curved gilded battle horn inlaid with glowing royal-purple (#C084FC) runes emitting arcane shockwaves.\n"
+        "- Bottom-Right (Mythic Royal-Purple & Gold lighting): Atlas Benediction — radiant celestial astrolabe halo and golden sunburst sigil wreathed in royal-violet (#C084FC) starlight.",
+        [
+            ("blessings/bounty_charter.jpg", 0.035, 0.025, 0.415, 0.405, 192, 192),
+            ("blessings/vanguard_oath.jpg", 0.545, 0.025, 0.415, 0.405, 192, 192),
+            ("blessings/sovereign_warhorn.jpg", 0.035, 0.525, 0.415, 0.405, 192, 192),
+            ("blessings/atlas_benediction.jpg", 0.545, 0.525, 0.415, 0.405, 192, 192),
+        ],
+    ),
+    # --- 4 Forgemaster Polishes (Rarity-Harmonized Lighting) ---
+    (
+        "polishes_a",
+        "1:1",
+        STYLE_ICON
+        + "\nGenerate 4 dark painted fantasy RPG blacksmith tempering & polish tools in a 2x2 grid (no text, no letters):\n"
+        "- Top-Left (Common Slate lighting): Field Polish — rugged dark slate whetstone block and oiled leather buffing cloth with faint iron sparks.\n"
+        "- Top-Right (Uncommon Emerald lighting): Dual Field Polish — twin crossed artisan burnishing files resting on an emerald-lit oilstone with green-gold sharpening sparks.\n"
+        "- Bottom-Left (Rare Sky-Cyan lighting): Masterwork Polish — gleaming silver-and-cyan (#56D4E0) runic tempering hammer striking a glowing arcane gem anvil.\n"
+        "- Bottom-Right (Mythic Royal-Purple & Gold lighting): Grand Anointing — ornate ceremonial golden censer and royal-violet (#C084FC) glowing anointing oil flask radiating mythic forge aura.",
+        [
+            ("polishes/field_whetstone.jpg", 0.015, 0.015, 0.470, 0.470, 192, 192),
+            ("polishes/dual_temper.jpg", 0.515, 0.015, 0.470, 0.470, 192, 192),
+            ("polishes/masterwork_burnish.jpg", 0.015, 0.515, 0.470, 0.470, 192, 192),
+            ("polishes/guild_anointing.jpg", 0.515, 0.515, 0.470, 0.470, 192, 192),
+        ],
+    ),
+    # --- 8 Caravan Trades (Common -> Uncommon -> Rare) ---
+    (
+        "caravan_a",
+        "1:1",
+        STYLE_ICON
+        + "\nGenerate 4 dark painted fantasy RPG supply crates & satchels in a 2x2 grid (no text, no letters):\n"
+        "- Top-Left (Common Slate lighting): Ironbark Grit Crate — humble sturdy iron-banded wooden crate cracked open showing rough dark forged ore ingots and ember dust.\n"
+        "- Top-Right (Common Slate lighting): Lantern Insight Satchel — weathered stitched leather courier satchel bulging with rolled parchment notes and a tiny glowing lantern charm.\n"
+        "- Bottom-Left (Common Slate lighting): Reclaimer Salvage Pack — rugged canvas field backpack packed with brass gears, salvaged relic fragments, and grappling hooks.\n"
+        "- Bottom-Right (Uncommon Emerald lighting): Tempered Grit Shipment — reinforced heavy iron-bound supply trunk stacked with glowing tempered red-amber forge bars and emerald guild seals.",
+        [
+            ("caravan/grit_crate.jpg", 0.050, 0.050, 0.425, 0.425, 192, 192),
+            ("caravan/insight_crate.jpg", 0.525, 0.050, 0.425, 0.425, 192, 192),
+            ("caravan/salvage_crate.jpg", 0.050, 0.525, 0.425, 0.425, 192, 192),
+            ("caravan/grit_wagon.jpg", 0.525, 0.525, 0.425, 0.425, 192, 192),
+        ],
+    ),
+    (
+        "caravan_b",
+        "1:1",
+        STYLE_ICON
+        + "\nGenerate 4 dark painted fantasy RPG high-tier caravan chests & manifests in a 2x2 grid (no text, no letters):\n"
+        "- Top-Left (Uncommon Emerald lighting): Archivist Scroll Chest — dark mahogany scholar's coffer filled with luminous emerald-trimmed vellum scrolls and brass astrolabe lenses.\n"
+        "- Top-Right (Uncommon Emerald lighting): Relic Salvage Cache — riveted copper-and-iron salvage strongbox overflowing with glowing antique clockwork relics and emerald dust.\n"
+        "- Bottom-Left (Rare Sky-Cyan lighting): Forgemaster's Manifest — gilded heavy iron-and-cyan (#56D4E0) masterwork supply coffer brimming with glowing forge ingots and salvage crystals.\n"
+        "- Bottom-Right (Rare Sky-Cyan lighting): Scholar's Tithe Chest — ornate sapphire-and-gold observatory reliquary chest radiating crisp cyan (#56D4E0) arcane light and scrolls.",
+        [
+            ("caravan/insight_wagon.jpg", 0.075, 0.105, 0.370, 0.365, 192, 192),
+            ("caravan/salvage_wagon.jpg", 0.550, 0.105, 0.370, 0.365, 192, 192),
+            ("caravan/forge_manifest.jpg", 0.075, 0.585, 0.370, 0.365, 192, 192),
+            ("caravan/citadel_manifest.jpg", 0.550, 0.585, 0.370, 0.365, 192, 192),
+        ],
+    ),
+    # --- Specialty Items, Mythic Vault, Sealed Crates & Spoils ---
+    (
+        "specialty_a",
+        "1:1",
+        STYLE_ICON
+        + "\nGenerate 4 iconic dark painted fantasy RPG treasure & seal artifacts in a 2x2 grid (no text, no letters):\n"
+        "- Top-Left (Mythic Royal-Purple & Gold lighting): Imperial Supply Vault — grand ornate imperial gilded vault chest bursting with glowing royal-purple (#C084FC) arcane gems, golden ingots, and ancient scrolls.\n"
+        "- Top-Right (Rare Sky-Cyan lighting): Wheel Banish Seal — mystical dark iron and cyan (#56D4E0) wax signet medallion with a glowing slashed-wheel rune banishing curse energy.\n"
+        "- Bottom-Left (Rare-to-Mythic Cyan & Purple lighting): Sealed Rare+ Relic Box — ornate obsidian lockbox bound in glowing sky-cyan (#56D4E0) and royal-purple (#C084FC) rune chains radiating prismatic light from its seam.\n"
+        "- Bottom-Right (Mythic Royal-Purple & Gold lighting): Imperial Contraband Crate — mysterious gilded black-iron smuggler's strongbox wrapped in glowing royal-violet (#C084FC) and amber wax seals leaking arcane mist.",
+        [
+            ("caravan/imperial_vault.jpg", 0.015, 0.015, 0.470, 0.470, 192, 192),
+            ("items/wheel_banish_seal.jpg", 0.515, 0.015, 0.470, 0.470, 192, 192),
+            ("items/sealed_relic_crate.jpg", 0.015, 0.515, 0.470, 0.470, 192, 192),
+            ("items/imperial_contraband.jpg", 0.515, 0.515, 0.470, 0.470, 192, 192),
+        ],
+    ),
+    (
+        "specialty_b",
+        "1:1",
+        STYLE_ICON
+        + "\nGenerate 4 dark painted fantasy RPG battlefield spoils & shrine items in a 2x2 grid (no text, no letters):\n"
+        "- Top-Left (Gold & Cyan lighting): War Chest — heavy iron-strapped military treasury chest propped open revealing gleaming gold crowns and salvaged battle gear.\n"
+        "- Top-Right (Emerald healing lighting): Field Bandage and Trophies — clean linen battlefield bandage rolls beside a glowing emerald herbal healing salve jar and knight's medal.\n"
+        "- Bottom-Left (Rare-to-Mythic Cyan & Purple lighting): Obsidian Obelisk Chalice — ancient carved dark-obsidian ritual goblet glowing with twin cyan (#56D4E0) and royal-purple (#C084FC) arcane essence.\n"
+        "- Bottom-Right (Emerald & Amber Siege lighting): Field Provisions and Siege Charges — bundled frontier rations crate beside iron-banded glowing amber siege mortar powder kegs.",
+        [
+            ("items/war_chest.jpg", 0.045, 0.045, 0.430, 0.430, 192, 192),
+            ("items/field_bandage.jpg", 0.520, 0.045, 0.430, 0.430, 192, 192),
+            ("items/blood_oath_chalice.jpg", 0.045, 0.520, 0.430, 0.430, 192, 192),
+            ("items/siege_provisions.jpg", 0.520, 0.520, 0.430, 0.430, 192, 192),
+        ],
+    ),
 ]
 
 

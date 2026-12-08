@@ -3132,6 +3132,22 @@ class CampfireDialog(QDialog):
         offer_title = str((self._state.active_node_offer or {}).get("title", ""))
 
         ok, msg = resolve_node_choice(self._state, action_id, self._config, self._calibration)
+        new_offer = self._state.active_node_offer
+        new_kind = str(new_offer.get("kind", "")) if isinstance(new_offer, dict) else ""
+
+        # Keep Shrine / Convoy stage open underneath the Relic Crate Spin (and Swap) modal, then close everything once claimed!
+        if ok and offer_kind in ("shrine", "convoy") and new_kind in ("relic_crate", "relic_swap"):
+            self._status_message = msg
+            self._storage.save_state(self._state)
+            self._on_state_changed()
+            if new_kind == "relic_crate":
+                self._open_pending_relic_crate()
+            else:
+                self._open_pending_relic_swap()
+            if self._state.active_node_offer is not None:
+                self.refresh_all()
+            return
+
         if ok and self._state.active_node_offer is None:
             self._battle_revealed_id = None
             self._force_rewatch_token = None
@@ -3624,26 +3640,20 @@ class CampfireDialog(QDialog):
         lay.setSpacing(10)
 
         icon = QLabel()
-        if stype == "forgemaster" and not slot.get("target_all") and slot.get("target_relic_ids"):
-            t_rid = str(slot["target_relic_ids"][0])
-            if t_rid in RELICS:
-                icon.setPixmap(load_pixmap("relics", t_rid, 52, 52, border_radius=8, border_hex=rcol))
-            else:
-                icon.setPixmap(load_pixmap("districts", "relic_forge", 52, 52, border_radius=8, border_hex=rcol))
-        elif stype == "forgemaster":
-            icon.setPixmap(load_pixmap("districts", "relic_forge", 52, 52, border_radius=8, border_hex=rcol))
+        if stype == "forgemaster":
+            pid = str(slot.get("polish_id", "field_whetstone"))
+            icon.setPixmap(load_pixmap("polishes", pid, 52, 52, border_radius=8, border_hex=rcol))
         elif stype == "caravan":
-            rew = slot.get("rewards") or {}
-            em_k = "res_salvage" if "salvage" in rew and len(rew) == 1 else (
-                "res_insight" if "insight" in rew and len(rew) == 1 else (
-                    "res_grit" if "grit" in rew and len(rew) == 1 else "res_gold"
-                )
-            )
-            icon.setPixmap(load_pixmap("emblems", em_k, 52, 52, border_radius=8, border_hex=rcol))
+            tid = str(slot.get("trade_id", "grit_crate"))
+            icon.setPixmap(load_pixmap("caravan", tid, 52, 52, border_radius=8, border_hex=rcol))
         elif stype == "tonic":
-            icon.setPixmap(load_pixmap("emblems", "res_insight", 52, 52, border_radius=8, border_hex=rcol))
+            eid = str(slot.get("effect_id", "ironbark_draught"))
+            icon.setPixmap(load_pixmap("tonics", eid, 52, 52, border_radius=8, border_hex=rcol))
+        elif stype == "banish":
+            icon.setPixmap(load_pixmap("items", "wheel_banish_seal", 52, 52, border_radius=8, border_hex=rcol))
         else:
-            icon.setPixmap(load_pixmap("emblems", "node_shrine", 52, 52, border_radius=8, border_hex=rcol))
+            eid = str(slot.get("effect_id", "marching_rations"))
+            icon.setPixmap(load_pixmap("blessings", eid, 52, 52, border_radius=8, border_hex=rcol))
         lay.addWidget(icon)
 
         mid = QVBoxLayout()
@@ -3965,7 +3975,7 @@ class CampfireDialog(QDialog):
 
                 sart = QLabel()
                 sart.setStyleSheet("border: none; background: transparent;")
-                sart.setPixmap(load_pixmap("emblems", "res_salvage", 64, 64, border_radius=9, border_hex="#64748B"))
+                sart.setPixmap(load_pixmap("caravan", "salvage_wagon", 64, 64, border_radius=9, border_hex="#64748B"))
                 sl.addWidget(sart, alignment=Qt.AlignmentFlag.AlignCenter)
 
                 snm = QLabel("Salvage Cache")
@@ -4005,7 +4015,7 @@ class CampfireDialog(QDialog):
             for sp_item in spoils:
                 sid = str(sp_item.get("spoils_id", ""))
                 is_heal = sid != "war_chest"
-                em_k = "res_grit" if is_heal else "res_gold"
+                art_k = "field_bandage" if is_heal else "war_chest"
                 acc = "#6BBF7A" if is_heal else "#56D4E0"
                 cat_txt = "♥ FIELD PROVISIONS • SQUAD HEAL" if is_heal else "🪙 WAR SPOILS • INSTANT LOOT"
                 tags = [str(t) for t in sp_item.get("stat_tags", [])]
@@ -4037,7 +4047,7 @@ class CampfireDialog(QDialog):
 
                 art = QLabel()
                 art.setStyleSheet("border: none; background: transparent;")
-                art.setPixmap(load_pixmap("emblems", em_k, 64, 64, border_radius=9, border_hex=acc))
+                art.setPixmap(load_pixmap("items", art_k, 64, 64, border_radius=9, border_hex=acc))
                 cl.addWidget(art, alignment=Qt.AlignmentFlag.AlignCenter)
 
                 nm = QLabel(str(sp_item.get("label", "Spoils")))
@@ -4639,29 +4649,21 @@ class CampfireDialog(QDialog):
                 desc = str(item.get("description", ""))
                 tags = [str(t) for t in item.get("stat_tags", [])[:3]]
                 extra_badge = None
-                if stype == "forgemaster" and not item.get("target_all") and item.get("target_relic_ids"):
-                    t_rid = str(item["target_relic_ids"][0])
-                    pix = (
-                        load_pixmap("relics", t_rid, 76, 76, border_radius=10, border_hex="#475569" if bought else rcol)
-                        if t_rid in RELICS
-                        else load_pixmap("districts", "relic_forge", 76, 76, border_radius=10, border_hex=rcol)
-                    )
-                elif stype == "forgemaster":
-                    pix = load_pixmap("districts", "relic_forge", 76, 76, border_radius=10, border_hex="#475569" if bought else rcol)
+                bdr_hex = "#475569" if bought else rcol
+                if stype == "forgemaster":
+                    pid = str(item.get("polish_id", "field_whetstone"))
+                    pix = load_pixmap("polishes", pid, 76, 76, border_radius=10, border_hex=bdr_hex)
                 elif stype == "caravan":
-                    rew = item.get("rewards") or {}
-                    em_k = "res_salvage" if "salvage" in rew and len(rew) == 1 else (
-                        "res_insight" if "insight" in rew and len(rew) == 1 else (
-                            "res_grit" if "grit" in rew and len(rew) == 1 else "res_gold"
-                        )
-                    )
-                    pix = load_pixmap("emblems", em_k, 76, 76, border_radius=10, border_hex="#475569" if bought else rcol)
+                    tid = str(item.get("trade_id", "grit_crate"))
+                    pix = load_pixmap("caravan", tid, 76, 76, border_radius=10, border_hex=bdr_hex)
                 elif stype == "tonic":
-                    pix = load_pixmap("emblems", "res_insight", 76, 76, border_radius=10, border_hex="#475569" if bought else rcol)
+                    eid = str(item.get("effect_id", "ironbark_draught"))
+                    pix = load_pixmap("tonics", eid, 76, 76, border_radius=10, border_hex=bdr_hex)
                 elif stype == "banish":
-                    pix = load_pixmap("emblems", "atlas_monument", 76, 76, border_radius=10, border_hex="#475569" if bought else rcol)
+                    pix = load_pixmap("items", "wheel_banish_seal", 76, 76, border_radius=10, border_hex=bdr_hex)
                 else:
-                    pix = load_pixmap("emblems", "node_shrine", 76, 76, border_radius=10, border_hex="#475569" if bought else rcol)
+                    eid = str(item.get("effect_id", "marching_rations"))
+                    pix = load_pixmap("blessings", eid, 76, 76, border_radius=10, border_hex=bdr_hex)
 
                 tip_html = build_rich_tooltip_html(
                     name,
@@ -5187,16 +5189,18 @@ class CampfireDialog(QDialog):
         choices_row.addStretch(1)
 
         choice_art_map = {
-            "blood_oath": ("districts", "relic_forge", "#8B9CF6", "◈ RARE+ RELIC BOX  •  74% RARE / 26% MYTHIC", "rare_box"),
-            "buy_crate": ("districts", "relic_forge", "#8B9CF6", "◈ RARE+ RELIC BOX  •  74% RARE / 26% MYTHIC", "rare_box"),
-            "harvest_dust": ("emblems", "res_salvage", "#6BBF7A", "✦ SAFE HARVEST  •  INSTANT RESOURCES", "blessing"),
-            "escort_free": ("emblems", "res_gold", "#6BBF7A", "♥ SAFE AID  •  GOLD & HEAL", "heal"),
-            "light_beacon": ("emblems", "res_salvage", "#6BBF7A", "✦ SIGNAL DROP  •  SALVAGE & GOLD", "blessing"),
-            "study_charts": ("emblems", "node_boss", "#56D4E0", "⚔ TACTICAL INTEL  •  WEAKEN BOSS WARDS", "boss_ward"),
-            "pay_temper": ("emblems", "node_boss", "#56D4E0", "⚔ FORGE TEMPER  •  WEAKEN BOSS WARDS", "boss_ward"),
-            "rest_hearth": ("emblems", "res_insight", "#6BBF7A", "♥ HEARTH REST  •  HEAL & INSIGHT", "heal"),
-            "amber_pedestal": ("emblems", "res_insight", "#6BBF7A", "♥ AMBER CHALICE  •  HEAL & INSIGHT", "heal"),
-            "iron_pedestal": ("emblems", "node_boss", "#56D4E0", "⚔ SIEGE STANDARD  •  WEAKEN BOSS WARDS", "boss_ward"),
+            "blood_oath": ("items", "blood_oath_chalice", "#8B9CF6", "◈ MYSTERY RARE+ RELIC BOX", "rare_box"),
+            "buy_crate": ("items", "sealed_relic_crate", "#8B9CF6", "◈ MYSTERY RARE+ RELIC BOX", "rare_box"),
+            "harvest_dust": ("caravan", "salvage_crate", "#6BBF7A", "✦ SAFE HARVEST  •  INSTANT RESOURCES", "blessing"),
+            "escort_free": ("items", "field_bandage", "#6BBF7A", "♥ SAFE AID  •  GOLD & HEAL", "heal"),
+            "light_beacon": ("caravan", "salvage_wagon", "#6BBF7A", "✦ SIGNAL DROP  •  SALVAGE & GOLD", "blessing"),
+            "study_charts": ("blessings", "bounty_charter", "#56D4E0", "⚔ TACTICAL INTEL  •  WEAKEN BOSS WARDS", "boss_ward"),
+            "pay_temper": ("polishes", "masterwork_burnish", "#56D4E0", "⚔ FORGE TEMPER  •  WEAKEN BOSS WARDS", "boss_ward"),
+            "rest_hearth": ("blessings", "marching_rations", "#6BBF7A", "♥ HEARTH REST  •  HEAL & INSIGHT", "heal"),
+            "amber_pedestal": ("tonics", "purifying_phial", "#6BBF7A", "♥ AMBER CHALICE  •  HEAL & INSIGHT", "heal"),
+            "iron_pedestal": ("blessings", "sharpened_banner", "#56D4E0", "⚔ SIEGE STANDARD  •  WEAKEN BOSS WARDS", "boss_ward"),
+            "decode_scrolls": ("caravan", "insight_wagon", "#56D4E0", "✦ ARCANE RESEARCH  •  INSIGHT", "blessing"),
+            "salvage_brass": ("caravan", "salvage_crate", "#6BBF7A", "✦ RELIC SALVAGE  •  MATERIALS", "blessing"),
         }
 
         shrine_cards: list[QFrame] = []
@@ -5419,7 +5423,7 @@ class CampfireDialog(QDialog):
         tcol = QVBoxLayout()
         tcol.setSpacing(3)
         eyebrow_txt = (
-            "✦ CITADEL SUPPLY CONVOY  •  RARE 5% CONTRABAND MANIFEST!"
+            "✦ CITADEL SUPPLY CONVOY  •  RARE CONTRABAND MANIFEST!"
             if has_contraband
             else "📦 CITADEL SUPPLY CONVOY  •  CLAIM 1 CRATE"
         )
@@ -5452,10 +5456,10 @@ class CampfireDialog(QDialog):
         crates_row.setSpacing(14 if len(crates_list) >= 4 else 18)
         crates_row.addStretch(1)
         crate_meta = {
-            "gold_salvage": ("emblems", "res_gold", "#F6C85F", "📦 TREASURY & FORGE SUPPLY", "treasury"),
-            "insight_pack": ("emblems", "res_insight", "#56D4E0", "📦 ARCANE STUDY SUPPLY", "insight"),
-            "provisions_siege": ("emblems", "res_grit", "#6BBF7A", "♥ FIELD RATIONS & SIEGE", "provisions"),
-            "imperial_contraband": ("districts", "relic_forge", "#C084FC", "✦ RARE 5% CONTRABAND • FREE SPIN", "contraband"),
+            "gold_salvage": ("items", "war_chest", "#F6C85F", "📦 TREASURY & FORGE SUPPLY", "treasury"),
+            "insight_pack": ("caravan", "insight_wagon", "#56D4E0", "📦 ARCANE STUDY SUPPLY", "insight"),
+            "provisions_siege": ("items", "siege_provisions", "#6BBF7A", "♥ FIELD RATIONS & SIEGE", "provisions"),
+            "imperial_contraband": ("items", "imperial_contraband", "#C084FC", "✦ RARE CONTRABAND • FREE SPIN", "contraband"),
         }
 
         convoy_cards: list[QFrame] = []
@@ -5580,11 +5584,14 @@ class CampfireDialog(QDialog):
             prow.setSpacing(4)
             prow.addStretch(1)
             if is_contra:
-                for pt, pc in (("60% C", "#CBD5E1"), ("25% U", "#6BBF7A"), ("10% R", "#56D4E0"), ("5% M", "#C084FC"), (".01% UM", "#FF5A36")):
+                for pt, pc, pbg in (
+                    ("Sealed Relic", "#9CEBFF", "#132532"),
+                    ("Ultra-Mythic?", "#FF8A4C", "#2F1517"),
+                ):
                     plbl = QLabel(pt)
                     plbl.setStyleSheet(
-                        f"color: {pc}; background: #111622; border: 1px solid {pc}; "
-                        "border-radius: 5px; padding: 2px 4px; font-size: 9px; font-weight: 800;"
+                        f"color: {pc}; background: {pbg}; border: 1px solid {pc}; "
+                        "border-radius: 5px; padding: 3px 7px; font-size: 9.5px; font-weight: 800;"
                     )
                     prow.addWidget(plbl)
             else:

@@ -895,10 +895,10 @@ def roll_convoy_contraband_crate(
         "crate_id": "imperial_contraband",
         "label": "Imperial Contraband Crate",
         "is_contraband": True,
-        "stat_tags": ["Sealed Relic Spin", "5-Tier Odds Box"],
+        "stat_tags": ["Sealed Relic Spin", "Ultra-Mythic Chance"],
         "description": (
-            "Rare 5% Citadel contraband delivery! Crack the seal to spin an odds-weighted Relic reel "
-            "(60% Common • 25% Uncommon • 10% Rare • 4.99% Mythic • 0.01% Ultra-Mythic)."
+            "Rare smuggler's strongbox! Crack the seal to spin an odds-weighted Relic reel "
+            "with a chance at a permanent Ultra-Mythic Hero Heirloom."
         ),
         "reward": {},
         "winner_rarity": rolled_rarity,

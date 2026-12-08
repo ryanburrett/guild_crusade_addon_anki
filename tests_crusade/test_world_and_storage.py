@@ -918,6 +918,41 @@ class TestWorldAndPersistence(unittest.TestCase):
         self.assertTrue((scenes_dir / "convoy_caravan.jpg").is_file())
         self.assertTrue((scenes_dir / "ancient_shrine.jpg").is_file())
 
+    def test_complete_painted_item_and_enemy_art_coverage(self) -> None:
+        from guild_crusade.engine.content import (
+            CARAVAN_TRADES,
+            FORGEMASTER_POLISHES,
+            REGION_BLESSINGS,
+            WAR_TONICS,
+        )
+
+        assets_dir = Path(__file__).resolve().parents[1] / "guild_crusade" / "assets"
+        # Every Relic, Enemy, War Tonic, Region Blessing, Forgemaster Polish, Caravan Trade & Specialty Item has painted JPEG art
+        for rid in RELICS:
+            self.assertTrue((assets_dir / "relics" / f"{rid}.jpg").is_file(), f"Missing painted relic: {rid}")
+        for eid in ("raider", "brute", "marksman", "hex_shaman", "stalker", "boss_guard"):
+            self.assertTrue((assets_dir / "enemies" / f"{eid}.jpg").is_file(), f"Missing painted enemy: {eid}")
+        for tid in WAR_TONICS:
+            self.assertTrue((assets_dir / "tonics" / f"{tid}.jpg").is_file(), f"Missing painted tonic: {tid}")
+        for bid in REGION_BLESSINGS:
+            self.assertTrue((assets_dir / "blessings" / f"{bid}.jpg").is_file(), f"Missing painted blessing: {bid}")
+        for pid in FORGEMASTER_POLISHES:
+            self.assertTrue((assets_dir / "polishes" / f"{pid}.jpg").is_file(), f"Missing painted polish: {pid}")
+        for cid in CARAVAN_TRADES:
+            self.assertTrue((assets_dir / "caravan" / f"{cid}.jpg").is_file(), f"Missing painted caravan trade: {cid}")
+        for item_id in (
+            "wheel_banish_seal",
+            "sealed_relic_crate",
+            "imperial_contraband",
+            "war_chest",
+            "field_bandage",
+            "blood_oath_chalice",
+            "siege_provisions",
+        ):
+            self.assertTrue((assets_dir / "items" / f"{item_id}.jpg").is_file(), f"Missing painted item: {item_id}")
+        # Superseded SVGs are cleanly removed
+        self.assertEqual(list(assets_dir.rglob("*.svg")), [])
+
 
 if __name__ == "__main__":
     unittest.main()
