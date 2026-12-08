@@ -1,0 +1,16 @@
+{
+  "enabled": true,
+  "cards_per_turn": 50,
+  "dynamic_stride": false,
+  "use_subdeck_region_names": false,
+  "show_flow_bar": true,
+  "flow_bar_edge": "top",
+  "hud_corner": "bottom_right",
+  "margin_x": 24,
+  "margin_y": 72,
+  "hotkey": "Ctrl+Shift+G",
+  "comet_enabled": true,
+  "comet_min_cooldown": 90,
+  "comet_max_rate_pct": 1.0,
+  "comet_duration_ms": 1600
+}
