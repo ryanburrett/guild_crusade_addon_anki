@@ -1,0 +1,10 @@
+{
+  "enabled": true,
+  "duration_ms": 1000,
+  "fade_ms": 220,
+  "max_size_px": 140,
+  "corner": "bottom_right",
+  "margin_x": 24,
+  "margin_y": 76,
+  "border_radius_px": 14
+}
