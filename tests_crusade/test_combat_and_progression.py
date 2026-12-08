@@ -1290,6 +1290,113 @@ class TestCombatAndProgression(unittest.TestCase):
         self.assertTrue(ok_go)
         self.assertEqual(state.continent.expedition_relics, [winner])
 
+    def test_sealed_relic_crate_party_swap_and_unified_rarity_design(self) -> None:
+        import ast
+        from pathlib import Path
+
+        from guild_crusade.engine.content import RARITY_COLORS, RELICS, SHRINE_EVENTS
+        from guild_crusade.engine.world import (
+            debug_grant_sample_relics,
+            debug_trigger_relic_crate,
+            reorder_party_member,
+            resolve_node_choice,
+            swap_party_member,
+            unlock_guild_class,
+        )
+
+        # 1. Canonical 5-tier rarity palette with Ultra-Mythic red/orange and Mythic purple
+        self.assertEqual(RARITY_COLORS["common"], "#CBD5E1")
+        self.assertEqual(RARITY_COLORS["uncommon"], "#6BBF7A")
+        self.assertEqual(RARITY_COLORS["rare"], "#56D4E0")
+        self.assertEqual(RARITY_COLORS["mythic"], "#C084FC")
+        self.assertEqual(RARITY_COLORS["ultra_mythic"], "#FF5A36")
+
+        # 2. Sealed Relic Crate base cost balanced to 135G (no misleading "Free Rare Relic" label)
+        caravan = next(e for e in SHRINE_EVENTS if e.event_id == "merchant_caravan")
+        crate_choice = next(c for c in caravan.choices if c.choice_id == "buy_crate")
+        self.assertEqual(crate_choice.cost.get("gold"), 135)
+        self.assertFalse(any("Free" in t for t in crate_choice.stat_tags))
+
+        # 3. Shrine Sealed Relic Crate (<6 pack) grants immediately & emits kind == "relic_crate" with spin pool
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+        state.resources.gold = 500.0
+        state.continent.expedition_relics = ["whetstone_charm"]
+        state.active_node_offer = {
+            "node_id": state.continent.region.current_node_id,
+            "kind": "shrine",
+            "event_id": "merchant_caravan",
+            "title": caravan.title,
+            "choices": [{"choice_id": "buy_crate", "cost": {"gold": 150}}],
+        }
+        ok_c, _ = resolve_node_choice(state, "buy_crate", cfg)
+        self.assertTrue(ok_c)
+        self.assertAlmostEqual(state.resources.gold, 350.0)
+        assert state.active_node_offer is not None
+        self.assertEqual(state.active_node_offer["kind"], "relic_crate")
+        win_rid = state.active_node_offer["winner_relic_id"]
+        self.assertIn(win_rid, state.continent.expedition_relics)
+        self.assertIn(win_rid, state.active_node_offer["crate_pool"])
+        self.assertIn(RELICS[win_rid].rarity, ("rare", "mythic"))
+        self.assertTrue(resolve_node_choice(state, "claim", cfg)[0])
+        self.assertIsNone(state.active_node_offer)
+
+        # 4. Sandbox Relic Crate launcher handles both <6 and 6/6 pack states
+        debug_trigger_relic_crate(state, cfg)
+        assert state.active_node_offer is not None
+        self.assertEqual(state.active_node_offer["kind"], "relic_crate")
+        self.assertTrue(resolve_node_choice(state, "claim", cfg)[0])
+
+        debug_grant_sample_relics(state, cfg)
+        debug_trigger_relic_crate(state, cfg)
+        assert state.active_node_offer is not None
+        self.assertEqual(state.active_node_offer["kind"], "relic_swap")
+        self.assertTrue(len(state.active_node_offer.get("crate_pool", [])) >= 4)
+        self.assertTrue(resolve_node_choice(state, "dismantle_incoming", cfg)[0])
+
+        # 5. Party drag-drop auto-swap & Active reorder preserve wounded HP (no free heal)
+        state.resources.gold = 2000.0
+        state.resources.insight = 2000.0
+        ok_u, _ = unlock_guild_class(state, "alchemist")
+        self.assertTrue(ok_u)
+        self.assertEqual(len(state.citadel.active_party), 3)
+        orig_slot1 = state.citadel.active_party[1]
+        state.continent.hero_hp[orig_slot1] = 27
+        ok_sw, _ = swap_party_member(state, "alchemist", orig_slot1)
+        self.assertTrue(ok_sw)
+        self.assertEqual(state.citadel.active_party[1], "alchemist")
+        self.assertNotIn(orig_slot1, state.citadel.active_party)
+        self.assertEqual(state.continent.hero_hp[orig_slot1], 27)
+
+        slot0, slot2 = state.citadel.active_party[0], state.citadel.active_party[2]
+        ok_ro, _ = reorder_party_member(state, slot0, slot2)
+        self.assertTrue(ok_ro)
+        self.assertEqual(state.citadel.active_party[0], slot2)
+        self.assertEqual(state.citadel.active_party[2], slot0)
+
+        # 6. UI hygiene: no float setPointSize calls & no purple Temp Polish border hijacks
+        root = Path(__file__).resolve().parents[1] / "guild_crusade" / "ui"
+        for py_path in root.glob("*.py"):
+            src = py_path.read_text(encoding="utf-8")
+            tree = ast.parse(src, filename=str(py_path))
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "setPointSize"
+                    and node.args
+                    and isinstance(node.args[0], ast.Constant)
+                ):
+                    self.assertIsInstance(
+                        node.args[0].value,
+                        int,
+                        f"Float setPointSize in {py_path.name}:{node.lineno}",
+                    )
+            self.assertNotIn('"#C084FC" if rpol > 0', src)
+            self.assertNotIn('"#C084FC" if int(r.get("temp_polish", 0)) > 0', src)
+
 
 if __name__ == "__main__":
     unittest.main()

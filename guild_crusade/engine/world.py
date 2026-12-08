@@ -1474,6 +1474,28 @@ def enter_map_node(
         rng = random.Random(rng_seed)
         event = rng.choice(SHRINE_EVENTS)
         heirloom = roll_ultra_rare_heirloom(state, "shrine", rng_seed)
+        shrine_gold_scale = 1.0 + 0.12 * state.continent.ascension
+        choices_payload: list[dict[str, Any]] = []
+        for c in event.choices:
+            scaled_cost = dict(c.cost)
+            scaled_tags = list(c.stat_tags)
+            if "gold" in scaled_cost and scaled_cost["gold"] > 0:
+                scaled_g = max(25, int(round((scaled_cost["gold"] * shrine_gold_scale) / 5.0) * 5))
+                scaled_cost["gold"] = scaled_g
+                scaled_tags = [
+                    f"-{scaled_g} Gold" if t.startswith("-") and "Gold" in t else t
+                    for t in scaled_tags
+                ]
+            choices_payload.append(
+                {
+                    "choice_id": c.choice_id,
+                    "label": c.label,
+                    "stat_tags": scaled_tags,
+                    "description": c.description,
+                    "cost": scaled_cost,
+                    "hp_delta": c.hp_delta,
+                }
+            )
         state.active_node_offer = {
             "node_id": node_id,
             "kind": "shrine",
@@ -1481,17 +1503,7 @@ def enter_map_node(
             "title": event.title,
             "subtitle": event.prompt,
             "heirloom_found": heirloom,
-            "choices": [
-                {
-                    "choice_id": c.choice_id,
-                    "label": c.label,
-                    "stat_tags": list(c.stat_tags),
-                    "description": c.description,
-                    "cost": dict(c.cost),
-                    "hp_delta": c.hp_delta,
-                }
-                for c in event.choices
-            ],
+            "choices": choices_payload,
             "ledger": ledger.to_dict(),
         }
         return True, f"Discovered {event.title}."
@@ -2082,7 +2094,13 @@ def resolve_node_choice(
         if choice is None:
             return False, "Unknown shrine choice."
 
-        cost = ResourceBundle.from_dict(choice.cost)
+        # Prefer dynamically Continent-scaled cost stored on the Shrine offer when present
+        offer_choice = next(
+            (oc for oc in offer.get("choices", []) if oc.get("choice_id") == action_id),
+            None,
+        )
+        raw_cost = offer_choice.get("cost") if isinstance(offer_choice, dict) and offer_choice.get("cost") is not None else choice.cost
+        cost = ResourceBundle.from_dict(raw_cost)
         if not state.resources.spend(cost):
             return False, "Not enough resources for that choice."
 
@@ -2095,13 +2113,31 @@ def resolve_node_choice(
             lost = damage_all_heroes_pct(state, float(abs(choice.hp_delta)))
             extra += f" Sacrificed {lost} squad HP."
         pending_swap_rid: Optional[str] = None
+        crate_winner_rid: Optional[str] = None
+        crate_pool: list[str] = []
         if choice.grant_relic_rarity:
+            rarity_order = ("common", "uncommon", "rare", "mythic")
+            min_idx = rarity_order.index(choice.grant_relic_rarity) if choice.grant_relic_rarity in rarity_order else 2
+            owned_set = set(state.continent.expedition_relics)
+            unowned_elig = [
+                rid for rid, rdef in RELICS.items()
+                if rid not in owned_set and rarity_order.index(rdef.rarity) >= min_idx
+            ]
+            all_elig = [
+                rid for rid, rdef in RELICS.items()
+                if rarity_order.index(rdef.rarity) >= min_idx
+            ]
+            crate_pool = unowned_elig if len(unowned_elig) >= 4 else all_elig
             picked = _pick_shop_relics(state, count=1, min_rarity=choice.grant_relic_rarity)
             if picked:
+                winner_rid = picked[0]
+                if winner_rid not in crate_pool:
+                    crate_pool.append(winner_rid)
                 if len(state.continent.expedition_relics) < MAX_EXPEDITION_RELICS:
-                    extra += f" Claimed Relic: {_grant_relic(state, picked[0])}!"
+                    extra += f" Claimed Relic: {_grant_relic(state, winner_rid)}!"
+                    crate_winner_rid = winner_rid
                 else:
-                    pending_swap_rid = picked[0]
+                    pending_swap_rid = winner_rid
                     if pending_swap_rid not in state.citadel.discovered_relics:
                         state.citadel.discovered_relics.append(pending_swap_rid)
                     extra += f" Discovered {RELICS[pending_swap_rid].name} — choose a Relic to swap!"
@@ -2118,10 +2154,31 @@ def resolve_node_choice(
                 "subtitle": f"From {event.title}: choose an equipped Relic to dismantle & replace, or dismantle the incoming Relic.",
                 "incoming_relic_id": pending_swap_rid,
                 "source_title": event.title,
+                "crate_pool": crate_pool,
+                "crate_spun": False,
+            }
+        elif crate_winner_rid is not None:
+            state.active_node_offer = {
+                "node_id": offer["node_id"],
+                "kind": "relic_crate",
+                "title": f"Sealed Relic Crate — {RELICS[crate_winner_rid].name}",
+                "subtitle": f"From {event.title}: your sealed Relic has been unsealed and equipped!",
+                "winner_relic_id": crate_winner_rid,
+                "crate_pool": crate_pool,
+                "source_title": event.title,
+                "crate_spun": False,
             }
         else:
             state.active_node_offer = None
         return True, f"Resolved {event.title}: {choice.label}.{extra}"
+
+    if kind == "relic_crate":
+        winner_rid = str(offer.get("winner_relic_id", ""))
+        rname = RELICS[winner_rid].name if winner_rid in RELICS else "Relic"
+        if action_id == "claim":
+            state.active_node_offer = None
+            return True, f"Equipped {rname} from Sealed Relic Crate!"
+        return False, "Unseal and claim your Relic to continue."
 
     if kind == "relic_swap":
         incoming_rid = str(offer.get("incoming_relic_id", ""))
@@ -2336,6 +2393,43 @@ def toggle_party_member(state: CampaignState, class_id: str) -> tuple[bool, str]
     party.append(class_id)
     sync_hero_hp_map(state)
     return True, f"Added {GUILD_CLASSES[class_id].name} to your active party!"
+
+
+def swap_party_member(
+    state: CampaignState,
+    incoming_class_id: str,
+    outgoing_class_id: str,
+) -> tuple[bool, str]:
+    """Swap an unlocked Reserve hero into the exact slot of an Active party hero (preserving wounded HP)."""
+    if incoming_class_id not in state.citadel.unlocked_classes:
+        return False, "Unlock this hero before adding them to your squad."
+    if outgoing_class_id not in GUILD_CLASSES or incoming_class_id not in GUILD_CLASSES:
+        return False, "Unknown hero class."
+    party = state.citadel.active_party
+    if outgoing_class_id not in party:
+        return False, f"{GUILD_CLASSES[outgoing_class_id].name} is not in your active party."
+    if incoming_class_id in party:
+        return reorder_party_member(state, incoming_class_id, outgoing_class_id)
+    idx = party.index(outgoing_class_id)
+    party[idx] = incoming_class_id
+    sync_hero_hp_map(state)
+    return True, f"Swapped {GUILD_CLASSES[incoming_class_id].name} in for {GUILD_CLASSES[outgoing_class_id].name}!"
+
+
+def reorder_party_member(
+    state: CampaignState,
+    src_class_id: str,
+    dst_class_id: str,
+) -> tuple[bool, str]:
+    """Swap two Active party members' slot positions cleanly."""
+    party = state.citadel.active_party
+    if src_class_id == dst_class_id:
+        return False, "Same hero slot."
+    if src_class_id not in party or dst_class_id not in party:
+        return False, "Both heroes must be in your active party to reorder."
+    i, j = party.index(src_class_id), party.index(dst_class_id)
+    party[i], party[j] = party[j], party[i]
+    return True, f"Reordered {GUILD_CLASSES[src_class_id].name} and {GUILD_CLASSES[dst_class_id].name}."
 
 
 def contribute_to_wonder(state: CampaignState, wonder_id: str, max_salvage: int = 100) -> tuple[bool, str]:
@@ -2810,3 +2904,49 @@ def debug_trigger_relic_swap(
         "source_title": "Sandbox Swap Preview",
     }
     return f"Triggered 6/6 Relic Swap popup for {RELICS[incoming].name}."
+
+
+def debug_trigger_relic_crate(
+    state: CampaignState,
+    config: AddonConfig,
+    calibration: Optional[CollectionCalibration] = None,
+) -> str:
+    """Sandbox helper: launch the Sealed Relic Crate spinning reel immediately."""
+    ensure_campaign_initialized(state, config, calibration)
+    assert state.continent is not None
+    rarity_order = ("common", "uncommon", "rare", "mythic")
+    owned = set(state.continent.expedition_relics)
+    unowned = [rid for rid, rdef in RELICS.items() if rid not in owned and rarity_order.index(rdef.rarity) >= 2]
+    all_elig = [rid for rid, rdef in RELICS.items() if rarity_order.index(rdef.rarity) >= 2]
+    pool = unowned if len(unowned) >= 4 else all_elig
+    picked = _pick_shop_relics(state, count=1, min_rarity="rare")
+    winner_rid = picked[0] if picked else (pool[0] if pool else "starforged_sextant")
+    if winner_rid not in pool:
+        pool.append(winner_rid)
+
+    if len(state.continent.expedition_relics) < MAX_EXPEDITION_RELICS:
+        _grant_relic(state, winner_rid)
+        state.active_node_offer = {
+            "node_id": state.continent.region.current_node_id,
+            "kind": "relic_crate",
+            "title": f"Sealed Relic Crate — {RELICS[winner_rid].name}",
+            "subtitle": "Sandbox Relic Crate: spin the reel to reveal your Rare+ Relic!",
+            "winner_relic_id": winner_rid,
+            "crate_pool": pool,
+            "source_title": "Sealed Relic Crate (Sandbox)",
+            "crate_spun": False,
+        }
+    else:
+        if winner_rid not in state.citadel.discovered_relics:
+            state.citadel.discovered_relics.append(winner_rid)
+        state.active_node_offer = {
+            "node_id": state.continent.region.current_node_id,
+            "kind": "relic_swap",
+            "title": f"Pack Full ({MAX_EXPEDITION_RELICS}/{MAX_EXPEDITION_RELICS}) — {RELICS[winner_rid].name}",
+            "subtitle": "Sandbox Relic Crate (6/6 Pack): spin to reveal, then choose a slot to swap!",
+            "incoming_relic_id": winner_rid,
+            "source_title": "Sealed Relic Crate (Sandbox)",
+            "crate_pool": pool,
+            "crate_spun": False,
+        }
+    return f"Triggered Sealed Relic Crate spin ({RELICS[winner_rid].name})."

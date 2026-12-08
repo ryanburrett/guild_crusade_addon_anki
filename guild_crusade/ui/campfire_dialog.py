@@ -20,17 +20,22 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from aqt.qt import (
+    QApplication,
     QCheckBox,
     QColor,
     QDialog,
+    QDrag,
     QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLinearGradient,
+    QMimeData,
     QPainter,
     QPainterPath,
     QPen,
+    QPoint,
     QPointF,
     QProgressBar,
     QPushButton,
@@ -56,6 +61,7 @@ from ..engine.content import (
     MAX_OUTPOST_PURCHASES,
     MAX_RELIC_FORGE_TIER,
     MAX_WHEEL_BANISHES,
+    RARITY_COLORS,
     REGION_BLESSINGS,
     RELIC_DISMANTLE_INSIGHT,
     RELIC_DISMANTLE_SALVAGE,
@@ -89,11 +95,14 @@ from ..engine.world import (
     debug_preview_continent_complete,
     debug_preview_outpost,
     debug_preview_outpost_showcase,
+    debug_trigger_relic_crate,
     debug_trigger_relic_swap,
     enter_map_node,
     grant_ultra_rare_heirloom,
     promote_guild_class,
+    reorder_party_member,
     resolve_node_choice,
+    swap_party_member,
     sync_hero_hp_map,
     temper_relic,
     toggle_party_member,
@@ -153,9 +162,14 @@ QFrame.gameCardGold {
     border-radius: 9px;
 }
 QFrame.gameCardMythic {
-    background-color: #261B33;
+    background-color: #221732;
     border: 2px solid #C084FC;
     border-radius: 9px;
+}
+QFrame.gameCardUltraMythic {
+    background-color: #2A1414;
+    border: 2px solid #FF5A36;
+    border-radius: 10px;
 }
 QFrame.gameCardDanger {
     background-color: #28181D;
@@ -163,29 +177,46 @@ QFrame.gameCardDanger {
     border-radius: 9px;
 }
 QPushButton {
-    background-color: #263147;
+    background-color: #232D42;
     color: #E2E8F0;
-    border: 1px solid #3D4C6B;
+    border: 1px solid #3A4966;
     border-radius: 6px;
     padding: 6px 11px;
     font-weight: 700;
 }
 QPushButton:hover {
-    background-color: #32415E;
-    border-color: #F6C85F;
+    background-color: #2E3C57;
+    border-color: #64748B;
 }
 QPushButton:disabled {
-    background-color: #181D28;
+    background-color: #161B26;
     color: #5C6B82;
-    border-color: #232B3B;
+    border-color: #222A3A;
+}
+QPushButton#shopBuyBtn {
+    background-color: #1E293D;
+    color: #F8FAFC;
+    border: 1px solid #44587A;
+    border-radius: 7px;
+    padding: 6px 12px;
+    font-weight: 800;
+}
+QPushButton#shopBuyBtn:hover {
+    background-color: #283854;
+    border-color: #94A3B8;
+}
+QPushButton#shopBuyBtn:disabled {
+    background-color: #141923;
+    color: #5C6B82;
+    border-color: #222A3A;
 }
 QPushButton#primaryBtn {
-    background-color: #423318;
+    background-color: #3D3018;
     color: #FFE8A3;
-    border: 1px solid #F6C85F;
+    border: 1px solid #E5B94C;
 }
 QPushButton#primaryBtn:hover {
-    background-color: #59441E;
+    background-color: #52401E;
 }
 QPushButton#subTabActive {
     background-color: #3C3018;
@@ -224,12 +255,23 @@ QScrollArea {
 }
 """
 
-RARITY_COLORS: dict[str, str] = {
-    "common": "#CBD5E1",
-    "uncommon": "#6BBF7A",
-    "rare": "#56D4E0",
-    "mythic": "#F6C85F",
-}
+def _stop_descendant_timers(widget: QWidget) -> None:
+    """Recursively stop animation QTimers on widgets before layout teardown."""
+    if isinstance(widget, BattleArenaWidget):
+        widget.stop_timers()
+    elif hasattr(widget, "stop") and callable(getattr(widget, "stop")):
+        try:
+            widget.stop()
+        except Exception:
+            pass
+    for child in widget.findChildren(QWidget):
+        if isinstance(child, BattleArenaWidget):
+            child.stop_timers()
+        elif hasattr(child, "stop") and callable(getattr(child, "stop")):
+            try:
+                child.stop()
+            except Exception:
+                pass
 
 
 def _clear_layout(layout: Any) -> None:
@@ -237,8 +279,7 @@ def _clear_layout(layout: Any) -> None:
         item = layout.takeAt(0)
         widget = item.widget()
         if widget is not None:
-            if isinstance(widget, BattleArenaWidget):
-                widget.stop_timers()
+            _stop_descendant_timers(widget)
             widget.deleteLater()
         elif item.layout() is not None:
             _clear_layout(item.layout())
@@ -326,6 +367,985 @@ class _ClickableCard(QFrame):
             event.accept()
             return
         super().mousePressEvent(event)
+
+
+class _ParticleAuraFrame(QFrame):
+    """QFrame with pure-QPainter animated particle aura for Mythic (purple) & Ultra-Mythic (fiery red-orange)."""
+
+    def __init__(
+        self,
+        tier: str = "mythic",
+        active: bool = True,
+        radius: int = 10,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._tier = tier  # "mythic" | "ultra_mythic"
+        self._radius = int(radius)
+        self._active = bool(active) and tier in ("mythic", "ultra_mythic")
+        self._phase: float = 0.0
+        rng = random.Random(hash((tier, id(self))) & 0xFFFFFFFF)
+        count = 24 if tier == "ultra_mythic" else 14
+        self._particles: list[list[float]] = [
+            [
+                rng.uniform(0.04, 0.96),  # x_frac
+                rng.uniform(0.05, 0.98),  # y_frac
+                rng.uniform(0.004, 0.011) if tier == "ultra_mythic" else rng.uniform(0.0025, 0.006),  # vy
+                rng.uniform(1.6, 3.6) if tier == "ultra_mythic" else rng.uniform(1.4, 2.8),  # size
+                rng.uniform(0.0, math.tau),  # sway phase
+                float(i % 3),  # palette idx
+            ]
+            for i in range(count)
+        ]
+        self._timer = QTimer(self)
+        self._timer.setInterval(33)
+        self._timer.timeout.connect(self._tick)
+        if self._active:
+            self._timer.start()
+
+    def stop(self) -> None:
+        if self._timer.isActive():
+            self._timer.stop()
+
+    def hideEvent(self, event: Any) -> None:
+        self.stop()
+        super().hideEvent(event)
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        if self._active and not self._timer.isActive():
+            self._timer.start()
+
+    def closeEvent(self, event: Any) -> None:
+        self.stop()
+        super().closeEvent(event)
+
+    def _tick(self) -> None:
+        self._phase += 0.09
+        for p in self._particles:
+            p[1] -= p[2]
+            if p[1] < 0.03:
+                p[1] = 0.98
+                p[0] = (p[0] + 0.37) % 0.92 + 0.04
+        self.update()
+
+    def paintEvent(self, event: Any) -> None:
+        super().paintEvent(event)
+        if not self._active:
+            return
+        w = float(self.width())
+        h = float(self.height())
+        if w < 16 or h < 16:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        clip = QPainterPath()
+        clip.addRoundedRect(QRectF(1.0, 1.0, w - 2.0, h - 2.0), float(self._radius), float(self._radius))
+        painter.setClipPath(clip)
+
+        pulse = 0.5 + 0.5 * math.sin(self._phase)
+        is_ultra = self._tier == "ultra_mythic"
+
+        # Soft atmospheric interior radial glow
+        g_center = QPointF(w * 0.5, h * (0.28 if is_ultra else 0.22))
+        grad = QRadialGradient(g_center, max(w, h) * (0.72 if is_ultra else 0.60))
+        if is_ultra:
+            c0 = QColor("#FF5A36")
+            c0.setAlpha(int(42 + 28 * pulse))
+            c1 = QColor("#FF2E4C")
+            c1.setAlpha(int(20 + 14 * pulse))
+            grad.setColorAt(0.0, c0)
+            grad.setColorAt(0.55, c1)
+            grad.setColorAt(1.0, QColor(0, 0, 0, 0))
+        else:
+            c0 = QColor("#C084FC")
+            c0.setAlpha(int(28 + 22 * pulse))
+            c1 = QColor("#7C3AED")
+            c1.setAlpha(int(12 + 10 * pulse))
+            grad.setColorAt(0.0, c0)
+            grad.setColorAt(0.55, c1)
+            grad.setColorAt(1.0, QColor(0, 0, 0, 0))
+        painter.fillRect(QRectF(0.0, 0.0, w, h), grad)
+
+        # Rising arcane motes (Mythic) or fiery embers (Ultra-Mythic)
+        palette = (
+            ("#FF2E4C", "#FF5A36", "#FFB347")
+            if is_ultra
+            else ("#C084FC", "#E9D5FF", "#818CF8")
+        )
+        painter.setPen(Qt.PenStyle.NoPen)
+        for x_f, y_f, _vy, sz, ph, pidx in self._particles:
+            sway = math.sin(self._phase * 1.4 + ph) * (6.0 if is_ultra else 4.5)
+            px = x_f * w + sway
+            py = y_f * h
+            edge_fade = min(1.0, y_f * 3.5) * min(1.0, (1.0 - y_f) * 3.5)
+            alpha = int(max(0.0, min(230.0, edge_fade * (185.0 if is_ultra else 155.0))))
+            if alpha <= 4:
+                continue
+            col = QColor(palette[int(pidx) % len(palette)])
+            col.setAlpha(alpha)
+            painter.setBrush(col)
+            if is_ultra:
+                painter.drawEllipse(QPointF(px, py), sz, sz * 1.25)
+            else:
+                # 4-point arcane diamond sparkle for Mythic
+                d = QPainterPath()
+                d.moveTo(px, py - sz * 1.35)
+                d.lineTo(px + sz * 0.85, py)
+                d.lineTo(px, py + sz * 1.35)
+                d.lineTo(px - sz * 0.85, py)
+                d.closeSubpath()
+                painter.drawPath(d)
+
+        # Outer pulsing shimmer border
+        painter.setClipping(False)
+        bcol = QColor("#FF5A36" if is_ultra else "#C084FC")
+        bcol.setAlpha(int(165 + 85 * pulse))
+        painter.setPen(QPen(bcol, 2.2 if is_ultra else 1.8))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(QRectF(1.2, 1.2, w - 2.4, h - 2.4), float(self._radius), float(self._radius))
+        painter.end()
+
+
+class _CardDealCover(QWidget):
+    """Pure-QPainter staggered card-draw flip/reveal cover placed over each Outpost card on open/reroll."""
+
+    def __init__(
+        self,
+        parent_card: QWidget,
+        delay_ms: int,
+        rarity_hex: str,
+        on_skip_all: Callable[[], None],
+    ) -> None:
+        super().__init__(parent_card)
+        self._delay_ms = max(0, int(delay_ms))
+        self._duration_ms = 420
+        self._elapsed_ms = 0
+        self._rarity_col = QColor(rarity_hex)
+        self._on_skip_all = on_skip_all
+        self._finished = False
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setGeometry(parent_card.rect())
+        self.raise_()
+        self.show()
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(20)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+
+    def stop(self) -> None:
+        self._finished = True
+        if self._timer.isActive():
+            self._timer.stop()
+
+    def skip_now(self) -> None:
+        if self._finished:
+            return
+        self.stop()
+        self.hide()
+        self.deleteLater()
+
+    def mousePressEvent(self, event: Any) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._on_skip_all()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def _tick(self) -> None:
+        p = self.parentWidget()
+        if p is not None and self.geometry() != p.rect():
+            self.setGeometry(p.rect())
+        self._elapsed_ms += 20
+        if self._elapsed_ms >= self._delay_ms + self._duration_ms:
+            self.skip_now()
+            return
+        self.update()
+
+    def paintEvent(self, _event: Any) -> None:
+        w = float(self.width())
+        h = float(self.height())
+        if w < 10 or h < 10:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        if self._elapsed_ms < self._delay_ms:
+            t = 0.0
+        else:
+            t = min(1.0, (self._elapsed_ms - self._delay_ms) / float(self._duration_ms))
+
+        # Phase 1 (0..0.52): Card back flips inward horizontally; Phase 2 (0.52..1.0): Rarity glint sweeps open
+        if t < 0.55:
+            p1 = t / 0.55
+            scale_x = max(0.06, 1.0 - (p1 ** 1.6))
+            slide_y = (1.0 - p1) * 14.0
+            card_w = w * scale_x
+            cx = w * 0.5
+            rect = QRectF(cx - card_w * 0.5, slide_y, card_w, h - slide_y)
+
+            bg = QLinearGradient(rect.topLeft(), rect.bottomRight())
+            bg.setColorAt(0.0, QColor("#182132"))
+            bg.setColorAt(1.0, QColor("#0F1521"))
+            painter.setBrush(bg)
+            painter.setPen(QPen(QColor("#3A4B6B"), 1.8))
+            painter.drawRoundedRect(rect.adjusted(1.5, 1.5, -1.5, -1.5), 11.0, 11.0)
+
+            inner = rect.adjusted(10.0, 10.0, -10.0, -10.0)
+            if inner.width() > 24.0:
+                painter.setPen(QPen(QColor("#E5B94C"), 1.0, Qt.PenStyle.DashLine))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRoundedRect(inner, 7.0, 7.0)
+                f = painter.font()
+                f.setBold(True)
+                f.setPointSize(11)
+                painter.setFont(f)
+                painter.setPen(QColor("#E5B94C"))
+                painter.drawText(inner, Qt.AlignmentFlag.AlignCenter, "◈\nOUTPOST\nOFFERING")
+        else:
+            p2 = (t - 0.55) / 0.45
+            fade = max(0.0, 1.0 - p2)
+            # Crisp rarity flash frame fading smoothly to reveal the real card underneath
+            rc = QColor(self._rarity_col)
+            rc.setAlpha(int(fade * 195))
+            painter.setPen(QPen(rc, 2.5))
+            fill = QColor(self._rarity_col)
+            fill.setAlpha(int(fade * 55))
+            painter.setBrush(fill)
+            painter.drawRoundedRect(QRectF(1.5, 1.5, w - 3.0, h - 3.0), 11.0, 11.0)
+
+            # Diagonal sheen sweep across the card
+            sweep_x = -w * 0.3 + (w * 1.6) * p2
+            sheen = QColor("#FFFFFF")
+            sheen.setAlpha(int(fade * 95))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(sheen)
+            band = QPainterPath()
+            band.moveTo(sweep_x, 0.0)
+            band.lineTo(sweep_x + 36.0, 0.0)
+            band.lineTo(sweep_x - 24.0, h)
+            band.lineTo(sweep_x - 60.0, h)
+            band.closeSubpath()
+            clip = QPainterPath()
+            clip.addRoundedRect(QRectF(1.0, 1.0, w - 2.0, h - 2.0), 11.0, 11.0)
+            painter.setClipPath(clip)
+            painter.drawPath(band)
+        painter.end()
+
+
+_HERO_MIME_TYPE = "application/x-guild-crusade-hero"
+
+
+class _DraggableHeroCard(QFrame):
+    """Clickable + Draggable Hero card supporting Reserve <-> Active auto-swap and Active <-> Active reorder."""
+
+    def __init__(
+        self,
+        class_id: str,
+        on_click: Callable[[], None],
+        on_drop_hero: Optional[Callable[[str, str], None]] = None,
+        draggable: bool = True,
+        drag_pixmap: Optional[Any] = None,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._class_id = class_id
+        self._on_click = on_click
+        self._on_drop_hero = on_drop_hero
+        self._draggable = bool(draggable)
+        self._drag_pixmap = drag_pixmap
+        self._press_pos: Optional[QPoint] = None
+        self._did_drag: bool = False
+        self._drop_hover: bool = False
+        self.setCursor(Qt.CursorShape.OpenHandCursor if draggable else Qt.CursorShape.PointingHandCursor)
+        if on_drop_hero is not None:
+            self.setAcceptDrops(True)
+
+    def mousePressEvent(self, event: Any) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._press_pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
+            self._did_drag = False
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: Any) -> None:
+        if (
+            self._draggable
+            and self._press_pos is not None
+            and (event.buttons() & Qt.MouseButton.LeftButton)
+        ):
+            cur_pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
+            if (cur_pos - self._press_pos).manhattanLength() >= QApplication.startDragDistance():
+                self._did_drag = True
+                drag = QDrag(self)
+                mime = QMimeData()
+                mime.setData(_HERO_MIME_TYPE, self._class_id.encode("utf-8"))
+                drag.setMimeData(mime)
+                if self._drag_pixmap is not None and not self._drag_pixmap.isNull():
+                    drag.setPixmap(self._drag_pixmap)
+                    drag.setHotSpot(QPoint(self._drag_pixmap.width() // 2, self._drag_pixmap.height() // 2))
+                drag.exec(Qt.DropAction.MoveAction)
+                self._press_pos = None
+                return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: Any) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self._press_pos is not None:
+            was_drag = self._did_drag
+            self._press_pos = None
+            self._did_drag = False
+            if not was_drag:
+                self._on_click()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def dragEnterEvent(self, event: Any) -> None:
+        mime = event.mimeData()
+        if self._on_drop_hero is not None and mime is not None and mime.hasFormat(_HERO_MIME_TYPE):
+            src = bytes(mime.data(_HERO_MIME_TYPE)).decode("utf-8", errors="ignore")
+            if src and src != self._class_id:
+                self._drop_hover = True
+                self.update()
+                event.acceptProposedAction()
+                return
+        event.ignore()
+
+    def dragLeaveEvent(self, event: Any) -> None:
+        if self._drop_hover:
+            self._drop_hover = False
+            self.update()
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event: Any) -> None:
+        self._drop_hover = False
+        self.update()
+        mime = event.mimeData()
+        if self._on_drop_hero is not None and mime is not None and mime.hasFormat(_HERO_MIME_TYPE):
+            src = bytes(mime.data(_HERO_MIME_TYPE)).decode("utf-8", errors="ignore")
+            if src and src != self._class_id:
+                event.acceptProposedAction()
+                self._on_drop_hero(src, self._class_id)
+                return
+        event.ignore()
+
+    def paintEvent(self, event: Any) -> None:
+        super().paintEvent(event)
+        if self._drop_hover:
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            fill = QColor("#56D4E0")
+            fill.setAlpha(28)
+            painter.setBrush(fill)
+            painter.setPen(QPen(QColor("#56D4E0"), 2.4, Qt.PenStyle.DashLine))
+            painter.drawRoundedRect(QRectF(1.5, 1.5, self.width() - 3.0, self.height() - 3.0), 9.0, 9.0)
+            painter.end()
+
+
+class _RelicCrateReelWidget(QWidget):
+    """Horizontal QPainter spinning roulette reel for Shrine Sealed Relic Crates & Blood-Oath grants."""
+
+    def __init__(
+        self,
+        pool_ids: list[str],
+        winner_relic_id: str,
+        on_finished: Callable[[], None],
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setFixedHeight(138)
+        self._winner_rid = winner_relic_id
+        self._on_finished = on_finished
+        self._tile_w = 104
+        self._tile_gap = 10
+        self._stride = self._tile_w + self._tile_gap
+        self._winner_idx = 28
+        self._elapsed_ms = 0
+        self._duration_ms = 2850
+        self._skip_unlock_ms = 900
+        self._done = False
+        self._needle_kick = 0.0
+        self._last_slot = -1
+
+        valid_pool = [r for r in pool_ids if r in RELICS] or [winner_relic_id]
+        rng = random.Random(hash((winner_relic_id, tuple(valid_pool))) & 0xFFFFFFFF)
+        self._strip: list[str] = []
+        for i in range(36):
+            if i == self._winner_idx:
+                self._strip.append(winner_relic_id)
+            else:
+                # Avoid repeating the exact same tile back-to-back
+                prev = self._strip[-1] if self._strip else None
+                choices = [r for r in valid_pool if r != prev] or valid_pool
+                self._strip.append(rng.choice(choices))
+
+        self._pixmaps: dict[str, Any] = {
+            rid: load_pixmap(
+                "relics",
+                rid,
+                56,
+                56,
+                border_radius=8,
+                border_hex=RARITY_COLORS.get(RELICS[rid].rarity, "#CBD5E1"),
+            )
+            for rid in set(self._strip)
+            if rid in RELICS
+        }
+        # Small subtle landing jitter inside the winning tile (+/- 14px) for organic casino feel
+        self._landing_jitter = rng.uniform(-14.0, 14.0)
+        self._scroll_px = 0.0
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(20)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+
+    def stop(self) -> None:
+        self._done = True
+        if self._timer.isActive():
+            self._timer.stop()
+
+    def skip_now(self) -> None:
+        if self._done:
+            return
+        self._elapsed_ms = self._duration_ms
+        self._scroll_px = float(self._winner_idx * self._stride)
+        self._done = True
+        self.stop()
+        self.update()
+        self._on_finished()
+
+    def mousePressEvent(self, event: Any) -> None:
+        if self._elapsed_ms >= self._skip_unlock_ms and not self._done:
+            self.skip_now()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def _tick(self) -> None:
+        self._elapsed_ms += 20
+        t = min(1.0, self._elapsed_ms / float(self._duration_ms))
+        ease = 1.0 - ((1.0 - t) ** 4.2)
+        target_px = float(self._winner_idx * self._stride) + self._landing_jitter * (1.0 - max(0.0, (t - 0.85) / 0.15))
+        self._scroll_px = target_px * ease
+
+        cur_slot = int(round(self._scroll_px / float(self._stride)))
+        if cur_slot != self._last_slot:
+            self._last_slot = cur_slot
+            self._needle_kick = 1.0
+        else:
+            self._needle_kick = max(0.0, self._needle_kick - 0.14)
+
+        if t >= 1.0:
+            self._scroll_px = float(self._winner_idx * self._stride)
+            self._needle_kick = 0.0
+            self.update()
+            if not self._done:
+                self._done = True
+                self.stop()
+                QTimer.singleShot(80, self._on_finished)
+            return
+        self.update()
+
+    def paintEvent(self, _event: Any) -> None:
+        w = float(self.width())
+        h = float(self.height())
+        if w < 20 or h < 20:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        # Dark recessed reel track
+        track = QRectF(2.0, 12.0, w - 4.0, h - 24.0)
+        painter.setBrush(QColor("#0D121C"))
+        painter.setPen(QPen(QColor("#2A354D"), 1.5))
+        painter.drawRoundedRect(track, 10.0, 10.0)
+
+        clip = QPainterPath()
+        clip.addRoundedRect(track.adjusted(2.0, 2.0, -2.0, -2.0), 8.0, 8.0)
+        painter.setClipPath(clip)
+
+        cx = w * 0.5
+        tile_h = track.height() - 16.0
+        ty = track.top() + 8.0
+
+        for idx, rid in enumerate(self._strip):
+            tile_cx = cx + (idx * self._stride) - self._scroll_px
+            if tile_cx + self._tile_w * 0.6 < 0 or tile_cx - self._tile_w * 0.6 > w:
+                continue
+            rdef = RELICS[rid]
+            rcol = QColor(RARITY_COLORS.get(rdef.rarity, "#CBD5E1"))
+            is_center = abs(tile_cx - cx) <= self._tile_w * 0.45
+            rect = QRectF(tile_cx - self._tile_w * 0.5, ty, float(self._tile_w), tile_h)
+
+            bg = QColor("#221732" if rdef.rarity == "mythic" else "#161E2E")
+            painter.setBrush(bg)
+            painter.setPen(QPen(rcol, 2.2 if (is_center and self._done) else 1.4))
+            painter.drawRoundedRect(rect, 8.0, 8.0)
+
+            pix = self._pixmaps.get(rid)
+            if pix is not None and not pix.isNull():
+                px = tile_cx - pix.width() * 0.5
+                py = rect.top() + 8.0
+                painter.drawPixmap(QPointF(px, py), pix)
+
+            f = painter.font()
+            f.setBold(True)
+            f.setPointSize(8)
+            painter.setFont(f)
+            painter.setPen(rcol)
+            short_nm = rdef.name if len(rdef.name) <= 15 else rdef.name[:14] + "…"
+            painter.drawText(
+                QRectF(rect.left() + 3.0, rect.bottom() - 28.0, rect.width() - 6.0, 24.0),
+                Qt.AlignmentFlag.AlignCenter,
+                f"{short_nm}\n{rdef.rarity.upper()}",
+            )
+
+        # Left & right vignette shadows
+        for is_left in (True, False):
+            vg = QLinearGradient(0.0 if is_left else w, 0.0, 90.0 if is_left else w - 90.0, 0.0)
+            vg.setColorAt(0.0, QColor(13, 18, 28, 225))
+            vg.setColorAt(1.0, QColor(13, 18, 28, 0))
+            painter.fillRect(QRectF(0.0 if is_left else w - 90.0, track.top(), 90.0, track.height()), vg)
+
+        painter.setClipping(False)
+
+        # Center golden pointer needle (top + bottom triangles)
+        kick_y = self._needle_kick * 3.0
+        painter.setPen(QPen(QColor("#F6C85F"), 1.5))
+        painter.setBrush(QColor("#F6C85F"))
+        top_tri = QPainterPath()
+        top_tri.moveTo(cx - 8.0, 2.0 + kick_y)
+        top_tri.lineTo(cx + 8.0, 2.0 + kick_y)
+        top_tri.lineTo(cx, 15.0 + kick_y)
+        top_tri.closeSubpath()
+        painter.drawPath(top_tri)
+
+        bot_tri = QPainterPath()
+        bot_tri.moveTo(cx - 8.0, h - 2.0 - kick_y)
+        bot_tri.lineTo(cx + 8.0, h - 2.0 - kick_y)
+        bot_tri.lineTo(cx, h - 15.0 - kick_y)
+        bot_tri.closeSubpath()
+        painter.drawPath(bot_tri)
+        painter.end()
+
+
+class RelicCrateSpinDialog(QDialog):
+    """Spinning Sealed Relic Crate reveal modal for Shrine Relic grants (Rare & Mythic pool)."""
+
+    def __init__(
+        self,
+        parent: Optional[QWidget],
+        state: CampaignState,
+        pool_ids: list[str],
+        winner_relic_id: str,
+        source_title: str = "Sealed Relic Crate",
+        needs_swap: bool = False,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("GuildCrusadeCampfire")
+        self.setWindowTitle(f"{source_title} — Opening Relic Crate")
+        self.setModal(True)
+        self.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
+        self.resize(670, 420)
+        self.setStyleSheet(DIALOG_QSS)
+
+        self._state = state
+        self._pool_ids = list(pool_ids)
+        self._winner_rid = winner_relic_id
+        self._source_title = source_title
+        self._needs_swap = bool(needs_swap)
+        self._revealed = False
+        self._reel: Optional[_RelicCrateReelWidget] = None
+
+        self._root = QVBoxLayout(self)
+        self._root.setContentsMargins(18, 16, 18, 16)
+        self._root.setSpacing(12)
+
+        hdr = QLabel(f"◈ {source_title.upper()}")
+        hdr.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hdr.setStyleSheet("font-size: 15px; font-weight: 800; color: #F6C85F; letter-spacing: 0.7px;")
+        self._root.addWidget(hdr)
+
+        sub = QLabel(f"Unsealing from {len(self._pool_ids)} available Rare & Mythic Relics…  (Click reel after 1s to skip)")
+        sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        sub.setStyleSheet("font-size: 11px; color: #94A3B8;")
+        self._sub_lbl = sub
+        self._root.addWidget(sub)
+
+        self._reel = _RelicCrateReelWidget(
+            pool_ids=self._pool_ids,
+            winner_relic_id=self._winner_rid,
+            on_finished=self._on_spin_revealed,
+            parent=self,
+        )
+        self._root.addWidget(self._reel)
+
+        self._reveal_box = QVBoxLayout()
+        self._reveal_box.setSpacing(8)
+        self._root.addLayout(self._reveal_box, 1)
+
+        self._cta_btn = QPushButton("Spinning Crate…")
+        self._cta_btn.setMinimumHeight(38)
+        self._cta_btn.setEnabled(False)
+        self._cta_btn.clicked.connect(self.accept)
+        self._root.addWidget(self._cta_btn)
+
+    def _on_spin_revealed(self) -> None:
+        if self._revealed:
+            return
+        self._revealed = True
+        _clear_layout(self._reveal_box)
+        rdef = RELICS[self._winner_rid]
+        rcol = RARITY_COLORS.get(rdef.rarity, "#CBD5E1")
+        tier = int(self._state.citadel.forged_relic_levels.get(self._winner_rid, 0))
+        live_tags = format_relic_live_tags(self._winner_rid, tier)
+
+        self._sub_lbl.setText(
+            f"★ UNSEALED MYTHIC RELIC: {rdef.name}!"
+            if rdef.rarity == "mythic"
+            else f"✦ Unsealed {rdef.rarity.title()} Relic: {rdef.name}!"
+        )
+        self._sub_lbl.setStyleSheet(f"font-size: 12px; font-weight: 800; color: {rcol};")
+
+        card: QFrame
+        if rdef.rarity == "mythic":
+            card = _ParticleAuraFrame("mythic", active=True, radius=10)
+            card.setStyleSheet("QFrame { background-color: #201530; border: 2px solid #C084FC; border-radius: 10px; }")
+        else:
+            card = QFrame()
+            card.setStyleSheet(f"QFrame {{ background-color: #161E2E; border: 1.5px solid {rcol}; border-radius: 10px; }}")
+        cl = QHBoxLayout(card)
+        cl.setContentsMargins(14, 12, 14, 12)
+        cl.setSpacing(12)
+
+        ic = QLabel()
+        ic.setStyleSheet("border: none; background: transparent;")
+        ic.setPixmap(load_pixmap("relics", self._winner_rid, 64, 64, border_radius=9, border_hex=rcol))
+        cl.addWidget(ic)
+
+        mid = QVBoxLayout()
+        mid.setSpacing(4)
+        top = QHBoxLayout()
+        top.setSpacing(6)
+        nm = QLabel(rdef.name)
+        nm.setStyleSheet(f"font-size: 14px; font-weight: 800; color: {rcol}; border: none; background: transparent;")
+        top.addWidget(nm)
+        top.addWidget(_make_pill(rdef.rarity.upper(), rcol))
+        if tier > 0:
+            top.addWidget(_make_pill(f"Forge Lv {tier}", "#6BBF7A"))
+        top.addStretch(1)
+        mid.addLayout(top)
+
+        trow = QHBoxLayout()
+        trow.setSpacing(5)
+        for t_txt, t_col in live_tags:
+            trow.addWidget(_make_pill(t_txt, t_col))
+        trow.addStretch(1)
+        mid.addLayout(trow)
+
+        fl = QLabel(rdef.description)
+        fl.setWordWrap(True)
+        fl.setStyleSheet("font-size: 11px; font-style: italic; color: #94A3B8; border: none; background: transparent;")
+        mid.addWidget(fl)
+        cl.addLayout(mid, 1)
+        self._reveal_box.addWidget(card)
+
+        self._cta_btn.setObjectName("primaryBtn")
+        self._cta_btn.style().unpolish(self._cta_btn)
+        self._cta_btn.style().polish(self._cta_btn)
+        self._cta_btn.setText(
+            f"⚒ Pack Full ({MAX_EXPEDITION_RELICS}/{MAX_EXPEDITION_RELICS}) — Choose Slot to Swap →"
+            if self._needs_swap
+            else f"✓ Equip {rdef.name}"
+        )
+        self._cta_btn.setEnabled(True)
+
+    def reject(self) -> None:
+        if not self._revealed and self._reel is not None:
+            self._reel.skip_now()
+            return
+        self.accept()
+
+    def closeEvent(self, event: Any) -> None:
+        if self._reel is not None:
+            self._reel.stop()
+        _stop_descendant_timers(self)
+        if not self._revealed:
+            self._revealed = True
+        if self.result() != QDialog.DialogCode.Accepted:
+            self.accept()
+        super().closeEvent(event)
+
+
+class UltraMythicFindDialog(QDialog):
+    """Celebratory Fiery Red-Orange Ultra-Mythic World Heirloom discovery modal."""
+
+    def __init__(self, parent: Optional[QWidget], heirloom: dict[str, str]) -> None:
+        super().__init__(parent)
+        self.setObjectName("GuildCrusadeCampfire")
+        self.setWindowTitle("Ultra-Mythic World Discovery!")
+        self.setModal(True)
+        self.resize(520, 350)
+        self.setStyleSheet(DIALOG_QSS)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 16, 16, 16)
+        root.setSpacing(12)
+
+        aura = _ParticleAuraFrame("ultra_mythic", active=True, radius=12)
+        aura.setStyleSheet(
+            "QFrame { background-color: #231113; border: 2px solid #FF5A36; border-radius: 12px; }"
+        )
+        al = QVBoxLayout(aura)
+        al.setContentsMargins(18, 18, 18, 18)
+        al.setSpacing(10)
+
+        eyebrow = QLabel("🔥 ULTRA-MYTHIC WORLD DISCOVERY 🔥")
+        eyebrow.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        eyebrow.setStyleSheet(
+            "font-size: 13px; font-weight: 900; color: #FF5A36; letter-spacing: 1.1px; border: none; background: transparent;"
+        )
+        al.addWidget(eyebrow)
+
+        port = QLabel()
+        port.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        port.setStyleSheet("border: none; background: transparent;")
+        port.setPixmap(load_pixmap("heroes", heirloom.get("class_id", "vanguard"), 84, 84, border_radius=12, border_hex="#FF5A36"))
+        al.addWidget(port, alignment=Qt.AlignmentFlag.AlignCenter)
+
+        title = QLabel(str(heirloom.get("title", "Mythic Heirloom")))
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title.setWordWrap(True)
+        title.setStyleSheet("font-size: 16px; font-weight: 800; color: #FFE4D6; border: none; background: transparent;")
+        al.addWidget(title)
+
+        sub = QLabel(f"Permanent World Heirloom for {heirloom.get('hero_name', 'Hero')}")
+        sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        sub.setStyleSheet("font-size: 11.5px; font-weight: 700; color: #FF8A4C; border: none; background: transparent;")
+        al.addWidget(sub)
+
+        det = QLabel(str(heirloom.get("detail", "")))
+        det.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        det.setWordWrap(True)
+        det.setStyleSheet("font-size: 12px; color: #F8FAFC; border: none; background: transparent;")
+        al.addWidget(det)
+
+        perm = QLabel("100% Permanent across all Continents — never lost on defeat.")
+        perm.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        perm.setStyleSheet("font-size: 10.5px; color: #94A3B8; border: none; background: transparent;")
+        al.addWidget(perm)
+        root.addWidget(aura, 1)
+
+        btn = QPushButton("★ Claim Ultra-Mythic Heirloom")
+        btn.setMinimumHeight(38)
+        btn.setStyleSheet(
+            "QPushButton { background-color: #4A1C19; color: #FFE4D6; border: 1.5px solid #FF5A36; "
+            "border-radius: 7px; font-weight: 800; padding: 6px 14px; } "
+            "QPushButton:hover { background-color: #63241F; border-color: #FF8A4C; }"
+        )
+        btn.clicked.connect(self.accept)
+        root.addWidget(btn)
+
+    def closeEvent(self, event: Any) -> None:
+        _stop_descendant_timers(self)
+        super().closeEvent(event)
+
+
+class PartySwapDialog(QDialog):
+    """Stat-comparison modal when adding a Reserve Hero while the 3/3 Active Squad is full."""
+
+    def __init__(
+        self,
+        parent: Optional[QWidget],
+        state: CampaignState,
+        incoming_class_id: str,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("GuildCrusadeCampfire")
+        self.setWindowTitle("Active Squad Full (3/3) — Choose Hero to Bench")
+        self.setModal(True)
+        self.resize(700, 500)
+        self.setStyleSheet(DIALOG_QSS)
+
+        self._state = state
+        self._incoming_cid = incoming_class_id
+        self._selected_outgoing_cid: Optional[str] = None
+        self.selected_bench_id: Optional[str] = None
+
+        self._root = QVBoxLayout(self)
+        self._root.setContentsMargins(18, 16, 18, 14)
+        self._root.setSpacing(12)
+        self._render()
+
+    def _pick_outgoing(self, class_id: str) -> None:
+        self._selected_outgoing_cid = class_id
+        self._render()
+
+    def _confirm_swap(self) -> None:
+        if not self._selected_outgoing_cid:
+            return
+        self.selected_bench_id = self._selected_outgoing_cid
+        self.accept()
+
+    def _render(self) -> None:
+        _clear_layout(self._root)
+        st = self._state
+        cont = st.continent
+        inc_stats = compute_hero_combat_stats(st, self._incoming_cid)
+        inc_max = max(1, int(inc_stats["max_hp"]))
+        inc_hp = max(0, min(inc_max, int(cont.hero_hp.get(self._incoming_cid, inc_max)) if cont else inc_max))
+
+        hdr = QLabel("ACTIVE SQUAD FULL (3/3) — CHOOSE WHO TO BENCH")
+        hdr.setStyleSheet("font-size: 14px; font-weight: 800; color: #F6C85F; letter-spacing: 0.6px;")
+        self._root.addWidget(hdr)
+
+        # Incoming Reserve Hero Banner
+        inc_card = QFrame()
+        inc_card.setProperty("class", "gameCardSelected")
+        il = QHBoxLayout(inc_card)
+        il.setContentsMargins(12, 9, 12, 9)
+        il.setSpacing(12)
+
+        pic = QLabel()
+        iborder = RARITY_COLORS["ultra_mythic"] if (inc_stats["has_weapon"] or inc_stats["awakened"]) else "#56D4E0"
+        pic.setPixmap(load_pixmap("heroes", self._incoming_cid, 58, 58, border_radius=9, border_hex=iborder))
+        il.addWidget(pic)
+
+        mid = QVBoxLayout()
+        mid.setSpacing(3)
+        top = QHBoxLayout()
+        top.setSpacing(6)
+        top.addWidget(_make_pill("JOINING", "#56D4E0", "#102833"))
+        nm = QLabel(f"{inc_stats['name']}  (Rank {inc_stats['rank']} • {inc_stats['role']})")
+        nm.setStyleSheet("font-size: 13px; font-weight: 800; color: #F8FAFC;")
+        top.addWidget(nm)
+        if inc_stats["awakened"] or inc_stats["has_weapon"]:
+            top.addWidget(_make_pill("🔥 Heirloom", RARITY_COLORS["ultra_mythic"], "#2A1414"))
+        top.addStretch(1)
+        mid.addLayout(top)
+
+        st_line = QLabel(
+            f"HP {inc_hp}/{inc_max}   •   ATK {inc_stats['atk']}   •   DEF {inc_stats['defense']}   •   "
+            f"CRIT {int(round(inc_stats['crit'] * 100))}%   •   DODGE {int(round(inc_stats['dodge'] * 100))}%"
+        )
+        st_line.setStyleSheet("font-size: 11px; font-weight: 700; color: #E2E8F0;")
+        mid.addWidget(st_line)
+
+        sk = QLabel(f"Skill: {inc_stats['skill_name']} — {inc_stats['skill_desc']}")
+        sk.setWordWrap(True)
+        sk.setStyleSheet("font-size: 10.5px; color: #94A3B8;")
+        mid.addWidget(sk)
+        il.addLayout(mid, 1)
+        self._root.addWidget(inc_card)
+
+        sub = QLabel("CLICK AN ACTIVE HERO BELOW TO MOVE THEM TO RESERVE:")
+        sub.setStyleSheet("font-size: 10.5px; font-weight: 800; color: #94A3B8; letter-spacing: 0.4px;")
+        self._root.addWidget(sub)
+
+        cols = QHBoxLayout()
+        cols.setSpacing(10)
+        for cid in st.citadel.active_party[:3]:
+            if cid not in GUILD_CLASSES:
+                continue
+            hs = compute_hero_combat_stats(st, cid)
+            mhp = max(1, int(hs["max_hp"]))
+            chp = max(0, min(mhp, int(cont.hero_hp.get(cid, mhp)) if cont else mhp))
+            hp_col = "#6BBF7A" if chp >= mhp * 0.65 else ("#F6C85F" if chp >= mhp * 0.35 else "#E06C75")
+            is_sel = cid == self._selected_outgoing_cid
+
+            tile = _ClickableCard(lambda k=cid: self._pick_outgoing(k))
+            tile.setStyleSheet(
+                f"QFrame {{ background: {'#2B1722' if is_sel else '#141923'}; "
+                f"border: {'2px solid #E06C75' if is_sel else '1px solid #2E3A52'}; border-radius: 10px; }}"
+            )
+            tl = QVBoxLayout(tile)
+            tl.setContentsMargins(10, 10, 10, 10)
+            tl.setSpacing(5)
+
+            if is_sel:
+                tag = QLabel("BENCH THIS HERO")
+                tag.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                tag.setStyleSheet(
+                    "font-size: 9.5px; font-weight: 800; color: #FFE4E6; background: #7F1D1D; "
+                    "border-radius: 4px; padding: 2px 6px;"
+                )
+                tl.addWidget(tag, alignment=Qt.AlignmentFlag.AlignCenter)
+
+            hpix = QLabel()
+            hb = "#E06C75" if is_sel else (RARITY_COLORS["ultra_mythic"] if (hs["has_weapon"] or hs["awakened"]) else "#3B4A68")
+            hpix.setPixmap(load_pixmap("heroes", cid, 54, 54, border_radius=8, border_hex=hb))
+            tl.addWidget(hpix, alignment=Qt.AlignmentFlag.AlignCenter)
+
+            hnm = QLabel(hs["name"])
+            hnm.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            hnm.setStyleSheet(f"font-size: 12.5px; font-weight: 800; color: {'#FF8A93' if is_sel else '#F8FAFC'};")
+            tl.addWidget(hnm)
+
+            hr = QLabel(f"Rank {hs['rank']} • {hs['role']}")
+            hr.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            hr.setStyleSheet("font-size: 10.5px; font-weight: 700; color: #94A3B8;")
+            tl.addWidget(hr)
+
+            hbar = QProgressBar()
+            hbar.setFixedHeight(8)
+            hbar.setTextVisible(False)
+            hbar.setMaximum(mhp)
+            hbar.setValue(chp)
+            hbar.setStyleSheet(
+                "QProgressBar { background: #0E131D; border: 1px solid #2A354D; border-radius: 3px; } "
+                f"QProgressBar::chunk {{ background: {hp_col}; border-radius: 2px; }}"
+            )
+            tl.addWidget(hbar)
+
+            hpt = QLabel(f"HP {chp}/{mhp}")
+            hpt.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            hpt.setStyleSheet(f"font-size: 10px; font-weight: 700; color: {hp_col};")
+            tl.addWidget(hpt)
+
+            stat_l = QLabel(f"ATK {hs['atk']}  •  DEF {hs['defense']}\nCRIT {int(round(hs['crit'] * 100))}%  •  DDG {int(round(hs['dodge'] * 100))}%")
+            stat_l.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            stat_l.setStyleSheet("font-size: 10.5px; font-weight: 700; color: #CBD5E1;")
+            tl.addWidget(stat_l)
+
+            skl = QLabel(f"Skill: {hs['skill_name']}")
+            skl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            skl.setWordWrap(True)
+            skl.setStyleSheet("font-size: 10px; color: #94A3B8;")
+            tl.addWidget(skl)
+            tl.addStretch(1)
+            cols.addWidget(tile, 1)
+
+        self._root.addLayout(cols, 1)
+
+        foot = QLabel("Tip: You can also drag any Reserve Hero card directly onto an Active Squad Hero to swap instantly.")
+        foot.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        foot.setStyleSheet("font-size: 10px; color: #64748B;")
+        self._root.addWidget(foot)
+
+        brow = QHBoxLayout()
+        brow.setSpacing(8)
+        if self._selected_outgoing_cid and self._selected_outgoing_cid in GUILD_CLASSES:
+            out_nm = GUILD_CLASSES[self._selected_outgoing_cid].name
+            swap_b = QPushButton(f"⚔ Bench {out_nm} → Deploy {inc_stats['name']}")
+            swap_b.setObjectName("primaryBtn")
+            swap_b.setEnabled(True)
+            swap_b.clicked.connect(self._confirm_swap)
+        else:
+            swap_b = QPushButton("Select an Active Hero Above to Bench")
+            swap_b.setEnabled(False)
+        swap_b.setMinimumHeight(36)
+        brow.addWidget(swap_b, 2)
+
+        cancel_b = QPushButton("Cancel")
+        cancel_b.setMinimumHeight(36)
+        cancel_b.clicked.connect(self.reject)
+        brow.addWidget(cancel_b, 1)
+        self._root.addLayout(brow)
 
 
 class _ChoiceAttentionOverlay(QWidget):
@@ -1437,6 +2457,10 @@ class CampfireDialog(QDialog):
         self._selected_carry_relic_id: Optional[str] = None
         self._carry_offer_token: Optional[str] = None
         self._swap_offer_token: Optional[str] = None
+        self._crate_offer_token: Optional[str] = None
+        self._outpost_deal_token: Optional[str] = None
+        self._outpost_deal_covers: list[_CardDealCover] = []
+        self._heirloom_shown_tokens: set[str] = set()
         self._ceremony_spotlight: Optional[_SpotlightContainer] = None
         self._wheel_widget: Optional[_RelicWheelWidget] = None
         self._wheel_animating: bool = False
@@ -1868,14 +2892,50 @@ class CampfireDialog(QDialog):
             return
         self._on_node_action(f"{prefix}:{tok}")
 
+    def _open_pending_relic_crate(self) -> None:
+        """Open the Spinning Relic Crate Reel modal for a pending Shrine Relic grant (<6 pack)."""
+        offer = self._state.active_node_offer
+        if offer is None or offer.get("kind") != "relic_crate":
+            return
+        winner_rid = str(offer.get("winner_relic_id", ""))
+        if winner_rid not in RELICS:
+            return
+        pool = [str(r) for r in offer.get("crate_pool", []) if str(r) in RELICS] or [winner_rid]
+        if not offer.get("crate_spun", False):
+            dlg = RelicCrateSpinDialog(
+                self,
+                self._state,
+                pool_ids=pool,
+                winner_relic_id=winner_rid,
+                source_title=str(offer.get("source_title", "Sealed Relic Crate")),
+                needs_swap=False,
+            )
+            dlg.exec()
+            offer["crate_spun"] = True
+            self._storage.save_state(self._state)
+        self._on_node_action("claim")
+
     def _open_pending_relic_swap(self) -> None:
-        """Open RelicSwapDialog for a pending Shrine Relic when the 6-slot pack is full."""
+        """Open RelicCrateSpinDialog (if from a Shrine Crate) then RelicSwapDialog when the 6-slot pack is full."""
         offer = self._state.active_node_offer
         if offer is None or offer.get("kind") != "relic_swap":
             return
         incoming_rid = str(offer.get("incoming_relic_id", ""))
         if incoming_rid not in RELICS:
             return
+        pool = [str(r) for r in offer.get("crate_pool", []) if str(r) in RELICS]
+        if pool and not offer.get("crate_spun", False):
+            spin_dlg = RelicCrateSpinDialog(
+                self,
+                self._state,
+                pool_ids=pool,
+                winner_relic_id=incoming_rid,
+                source_title=str(offer.get("source_title", "Sealed Relic Crate")),
+                needs_swap=True,
+            )
+            spin_dlg.exec()
+            offer["crate_spun"] = True
+            self._storage.save_state(self._state)
         dlg = RelicSwapDialog(
             self,
             self._state,
@@ -1889,6 +2949,17 @@ class CampfireDialog(QDialog):
             self._on_node_action(f"replace:{dlg.replace_relic_id}")
         elif dlg.result_mode == "dismantle":
             self._on_node_action("dismantle_incoming")
+
+    def _maybe_celebrate_heirloom(self, offer: dict[str, Any]) -> None:
+        """Pop the fiery red-orange Ultra-Mythic celebration dialog once when a World Heirloom is found."""
+        heirloom = offer.get("heirloom_found")
+        if not isinstance(heirloom, dict):
+            return
+        tok = f"heirloom:{offer.get('node_id')}:{heirloom.get('class_id')}:{heirloom.get('title')}"
+        if tok in self._heirloom_shown_tokens:
+            return
+        self._heirloom_shown_tokens.add(tok)
+        QTimer.singleShot(90, lambda h=dict(heirloom): UltraMythicFindDialog(self, h).exec())
 
     def _on_export_backup(self) -> None:
         default_path = str(self._storage.db_path.parent / "guild_crusade_backup.json")
@@ -2083,11 +3154,10 @@ class CampfireDialog(QDialog):
                 rcol = RARITY_COLORS.get(rdef.rarity, "#CBD5E1")
                 rtier = int(self._state.citadel.forged_relic_levels.get(rid, 0))
                 rpol = int(temp_pol.get(rid, 0))
-                border_col = "#C084FC" if rpol > 0 else rcol
 
                 chip = QFrame()
                 chip.setStyleSheet(
-                    f"QFrame {{ background: #101520; border: 1px solid {border_col}; border-radius: 5px; }}"
+                    f"QFrame {{ background: #101520; border: 1px solid {rcol}; border-radius: 5px; }}"
                 )
                 tip_html = _build_relic_tooltip_html(rid, rtier, temp_polish=rpol, is_equipped=True, compact_footer=True)
                 chip.setToolTip(tip_html)
@@ -2103,6 +3173,14 @@ class CampfireDialog(QDialog):
                 rar_lbl.setStyleSheet(f"color: {rcol}; font-size: 9.5px; font-weight: 700; border: none;")
                 rar_lbl.setToolTip(tip_html)
                 cl.addWidget(rar_lbl)
+                if rpol > 0:
+                    pol_pip = QLabel(f"+{rpol}")
+                    pol_pip.setStyleSheet(
+                        "color: #F8FAFC; background: #26344D; border: 1px solid #64748B; "
+                        "border-radius: 3px; padding: 0px 3px; font-size: 8.5px; font-weight: 800;"
+                    )
+                    pol_pip.setToolTip(tip_html)
+                    cl.addWidget(pol_pip)
                 r3.addWidget(chip)
         else:
             rnone = QLabel("None")
@@ -2130,8 +3208,13 @@ class CampfireDialog(QDialog):
         is_new_bp = relic_id not in discovered
         live_tags = format_relic_live_tags(relic_id, tier)
 
-        card = QFrame()
-        card.setProperty("class", "gameCard")
+        card: QFrame
+        if rdef.rarity == "mythic":
+            card = _ParticleAuraFrame("mythic", active=True, radius=9)
+            card.setStyleSheet("QFrame { background-color: #1F162E; border: 1.5px solid #C084FC; border-radius: 9px; }")
+        else:
+            card = QFrame()
+            card.setStyleSheet(f"QFrame {{ background-color: #192030; border: 1px solid {rcol}; border-radius: 9px; }}")
         is_eq = self._state.continent is not None and relic_id in self._state.continent.expedition_relics
         card.setToolTip(
             _build_relic_tooltip_html(
@@ -2146,6 +3229,7 @@ class CampfireDialog(QDialog):
         lay.setSpacing(10)
 
         icon = QLabel()
+        icon.setStyleSheet("border: none; background: transparent;")
         icon.setPixmap(load_pixmap("relics", relic_id, 52, 52, border_radius=8, border_hex=rcol))
         lay.addWidget(icon)
 
@@ -2154,33 +3238,35 @@ class CampfireDialog(QDialog):
         if show_scope_pill:
             srow = QHBoxLayout()
             srow.setSpacing(5)
-            srow.addWidget(_make_pill("◈ RELIC • THIS CONTINENT", "#F6C85F", "#2D2414"))
+            srow.addWidget(_make_pill("◈ RELIC • THIS CONTINENT", "#94A3B8", "#121824"))
             srow.addWidget(_make_pill(rdef.rarity.upper(), rcol))
             srow.addStretch(1)
             mid.addLayout(srow)
         trow = QHBoxLayout()
         trow.setSpacing(5)
         title = QLabel(rdef.name)
-        title.setStyleSheet(f"font-weight: 800; font-size: 12px; color: {rcol};")
+        title.setStyleSheet(f"font-weight: 800; font-size: 12px; color: {rcol}; border: none; background: transparent;")
         trow.addWidget(title)
+        if not show_scope_pill:
+            trow.addWidget(_make_pill(rdef.rarity.upper(), rcol))
         if tier > 0:
-            trow.addWidget(_make_pill(f"Tier {tier} (+{tier * 15}%)", "#6BBF7A"))
+            trow.addWidget(_make_pill(f"Forge Lv {tier}", "#CBD5E1", "#1B2436"))
         elif is_new_bp:
-            trow.addWidget(_make_pill("NEW FORGE BP", "#56D4E0"))
+            trow.addWidget(_make_pill("NEW BP", "#94A3B8", "#141A26"))
         trow.addStretch(1)
         mid.addLayout(trow)
 
         pills = QHBoxLayout()
         pills.setSpacing(4)
-        for tag_txt, tag_col in live_tags[:3]:
-            pills.addWidget(_make_pill(tag_txt, tag_col if tier > 0 else rcol))
+        for tag_txt, _tag_col in live_tags[:3]:
+            pills.addWidget(_make_pill(tag_txt, "#E2E8F0", "#111622"))
         pills.addStretch(1)
         mid.addLayout(pills)
         lay.addLayout(mid, 1)
 
         btn = QPushButton(button_label)
         if primary:
-            btn.setObjectName("primaryBtn")
+            btn.setObjectName("shopBuyBtn")
         btn.setEnabled(enabled)
         btn.clicked.connect(lambda _c=False: on_click())
         lay.addWidget(btn)
@@ -2335,22 +3421,25 @@ class CampfireDialog(QDialog):
         return card
 
     def _render_heirloom_banner(self, heirloom: dict[str, str]) -> QFrame:
-        card = QFrame()
-        card.setProperty("class", "gameCardMythic")
+        card = _ParticleAuraFrame("ultra_mythic", active=True, radius=10)
+        card.setStyleSheet(
+            "QFrame { background-color: #261213; border: 2px solid #FF5A36; border-radius: 10px; }"
+        )
         lay = QHBoxLayout(card)
         lay.setContentsMargins(10, 8, 10, 8)
         lay.setSpacing(10)
         ic = QLabel()
-        ic.setPixmap(load_pixmap("heroes", heirloom["class_id"], 54, 54, border_radius=8, border_hex="#C084FC"))
+        ic.setStyleSheet("border: none; background: transparent;")
+        ic.setPixmap(load_pixmap("heroes", heirloom["class_id"], 54, 54, border_radius=8, border_hex="#FF5A36"))
         lay.addWidget(ic)
         col = QVBoxLayout()
         col.setSpacing(2)
-        h = QLabel(f"✦ ULTRA-RARE WORLD FIND!  {heirloom['title']}")
+        h = QLabel(f"🔥 ULTRA-MYTHIC WORLD FIND!  {heirloom['title']}")
         h.setWordWrap(True)
-        h.setStyleSheet("font-weight: 800; font-size: 12px; color: #E9D5FF;")
+        h.setStyleSheet("font-weight: 900; font-size: 12px; color: #FF8A4C; border: none; background: transparent;")
         d = QLabel(f"Permanent upgrade for {heirloom['hero_name']}: {heirloom['detail']}")
         d.setWordWrap(True)
-        d.setStyleSheet("font-size: 11px; color: #CBD5E1;")
+        d.setStyleSheet("font-size: 11px; color: #FFE4D6; border: none; background: transparent;")
         col.addWidget(h)
         col.addWidget(d)
         lay.addLayout(col, 1)
@@ -2677,6 +3766,7 @@ class CampfireDialog(QDialog):
             "boss_victory": boss_prompt,
             "outpost": "✦ OUTPOST OPEN — Buy Relics, Campfire Rest, or click 'Depart Outpost' to continue →",
             "shrine": "✦ SHRINE DILEMMA — Pick one of the two choices below to continue →",
+            "relic_crate": "◈ SEALED RELIC CRATE — Spin and claim your mystery Relic to continue →",
             "relic_swap": f"✦ PACK FULL ({MAX_EXPEDITION_RELICS}/{MAX_EXPEDITION_RELICS}) — Swap or dismantle the incoming Relic to continue →",
             "convoy": "✦ CONVOY ARRIVED — Claim a Supply Crate below to unlock the Map →",
             "region_defeat": "✦ REPORT READY — Review Post-Defeat Report and click a button below to continue →",
@@ -2711,6 +3801,7 @@ class CampfireDialog(QDialog):
                 "outpost": "node_outpost",
                 "skirmish": "node_skirmish",
                 "shrine": "node_shrine",
+                "relic_crate": "node_shrine",
                 "relic_swap": "node_shrine",
                 "convoy": "node_convoy",
             }.get(str(kind), "node_start")
@@ -2738,6 +3829,7 @@ class CampfireDialog(QDialog):
 
         if offer.get("heirloom_found"):
             self._decision_layout.addWidget(self._render_heirloom_banner(offer["heirloom_found"]))
+            self._maybe_celebrate_heirloom(offer)
 
         if kind == "outpost":
             items = list(offer.get("items", []))
@@ -2924,6 +4016,27 @@ class CampfireDialog(QDialog):
                 btn.clicked.connect(lambda _c=False, c=cid: self._on_node_action(c))
                 cl.addWidget(btn)
                 self._decision_layout.addWidget(card)
+
+        elif kind == "relic_crate":
+            win_rid = str(offer.get("winner_relic_id", ""))
+            if win_rid in RELICS:
+                self._decision_layout.addWidget(
+                    self._build_relic_card(
+                        win_rid,
+                        "◈ Open Relic Crate",
+                        enabled=True,
+                        on_click=self._open_pending_relic_crate,
+                        primary=True,
+                    )
+                )
+            open_btn = QPushButton("◈ Unseal Relic Crate")
+            open_btn.setObjectName("primaryBtn")
+            open_btn.clicked.connect(lambda _c=False: self._open_pending_relic_crate())
+            self._decision_layout.addWidget(open_btn)
+            crate_tok = f"relic_crate:{offer.get('node_id')}:{win_rid}:{st.total_turns_resolved}"
+            if self._crate_offer_token != crate_tok:
+                self._crate_offer_token = crate_tok
+                QTimer.singleShot(40, self._open_pending_relic_crate)
 
         elif kind == "relic_swap":
             inc_rid = str(offer.get("incoming_relic_id", ""))
@@ -3154,22 +4267,36 @@ class CampfireDialog(QDialog):
         shelf = QHBoxLayout()
         shelf.setSpacing(14)
 
+        # Calm neutral-slate category headers so the item's true rarity color owns the card
         badge_meta = {
-            "relic": ("◈ RELIC • THIS CONTINENT", "#F6C85F", "#2D2414"),
-            "tonic": ("⚗ WAR TONIC • NEXT BATTLE ONLY", "#56D4E0", "#102833"),
-            "blessing": ("✦ BLESSING • THIS REGION ONLY", "#6BBF7A", "#10291D"),
-            "caravan": ("📦 CARAVAN • INSTANT RESOURCE", "#F6C85F", "#332610"),
-            "forgemaster": ("⚒ FORGEMASTER • THIS CONTINENT", "#C084FC", "#261836"),
-            "banish": ("🚫 BANISH SEAL • END OF CONTINENT", "#E06C75", "#2B1722"),
+            "relic": ("◈ RELIC • THIS CONTINENT", "#94A3B8", "#121824"),
+            "tonic": ("⚗ WAR TONIC • NEXT BATTLE ONLY", "#94A3B8", "#121824"),
+            "blessing": ("✦ BLESSING • THIS REGION ONLY", "#94A3B8", "#121824"),
+            "caravan": ("📦 CARAVAN • INSTANT RESOURCE", "#94A3B8", "#121824"),
+            "forgemaster": ("⚒ FORGEMASTER • THIS CONTINENT", "#94A3B8", "#121824"),
+            "banish": ("🚫 BANISH SEAL • END OF CONTINENT", "#94A3B8", "#121824"),
         }
+
+        deal_tok = f"outpost:{offer.get('node_id')}:{st.total_turns_resolved}:{int(offer.get('reroll_count', 0))}"
+        should_deal = self._outpost_deal_token != deal_tok
+        if should_deal:
+            self._outpost_deal_token = deal_tok
+        self._outpost_deal_covers = []
+
+        def _skip_all_deals() -> None:
+            for cov in list(self._outpost_deal_covers):
+                try:
+                    cov.skip_now()
+                except Exception:
+                    pass
+            self._outpost_deal_covers.clear()
 
         for idx, item in enumerate(items[:3]):
             stype = str(item.get("slot_type", "relic"))
             bought = bool(item.get("bought", False))
             price = int(item.get("price_gold", 0))
-            cat_txt, cat_col, cat_bg = badge_meta.get(stype, ("OFFERING", "#94A3B8", "#141821"))
+            cat_txt, cat_col, cat_bg = badge_meta.get(stype, ("OFFERING", "#94A3B8", "#121824"))
 
-            card = QFrame()
             if stype == "relic":
                 rid = str(item["relic_id"])
                 rdef = RELICS[rid]
@@ -3182,9 +4309,9 @@ class CampfireDialog(QDialog):
                 name = rdef.name
                 desc = rdef.description
                 tags = [t for t, _ in format_relic_live_tags(rid, tier)[:3]]
-                extra_badge = (f"Forge Lv {tier}", "#6BBF7A") if tier > 0 else (("NEW BLUEPRINT", "#56D4E0") if is_new_bp else None)
-                pix = load_pixmap("relics", rid, 78, 78, border_radius=10, border_hex="#475569" if bought else rcol)
-                card.setToolTip(_build_relic_tooltip_html(rid, tier, is_equipped=is_eq, is_new_bp=is_new_bp))
+                extra_badge = (f"Forge Lv {tier}", "#CBD5E1") if tier > 0 else (("NEW BP", "#94A3B8") if is_new_bp else None)
+                pix = load_pixmap("relics", rid, 76, 76, border_radius=10, border_hex="#475569" if bought else rcol)
+                tip_html = _build_relic_tooltip_html(rid, tier, is_equipped=is_eq, is_new_bp=is_new_bp)
                 already_active = False
                 target_missing = False
                 replace_warn = ""
@@ -3193,7 +4320,7 @@ class CampfireDialog(QDialog):
                 elif at_purchase_cap:
                     btn_lbl, can_buy = f"Limit ({max_purchases}/{max_purchases})", False
                 elif pack_full:
-                    btn_lbl, can_buy = f"Swap ({price}G)", st.resources.gold + 1e-6 >= price
+                    btn_lbl, can_buy = f"Swap — {price}G", st.resources.gold + 1e-6 >= price
                 else:
                     btn_lbl, can_buy = f"Buy — {price}G", st.resources.gold + 1e-6 >= price
                 on_buy = lambda i=idx, r=rid, p=price: self._acquire_relic_choice(
@@ -3209,12 +4336,12 @@ class CampfireDialog(QDialog):
                 if stype == "forgemaster" and not item.get("target_all") and item.get("target_relic_ids"):
                     t_rid = str(item["target_relic_ids"][0])
                     pix = (
-                        load_pixmap("relics", t_rid, 78, 78, border_radius=10, border_hex="#475569" if bought else rcol)
+                        load_pixmap("relics", t_rid, 76, 76, border_radius=10, border_hex="#475569" if bought else rcol)
                         if t_rid in RELICS
-                        else load_pixmap("districts", "relic_forge", 78, 78, border_radius=10, border_hex=rcol)
+                        else load_pixmap("districts", "relic_forge", 76, 76, border_radius=10, border_hex=rcol)
                     )
                 elif stype == "forgemaster":
-                    pix = load_pixmap("districts", "relic_forge", 78, 78, border_radius=10, border_hex="#475569" if bought else rcol)
+                    pix = load_pixmap("districts", "relic_forge", 76, 76, border_radius=10, border_hex="#475569" if bought else rcol)
                 elif stype == "caravan":
                     rew = item.get("rewards") or {}
                     em_k = "res_salvage" if "salvage" in rew and len(rew) == 1 else (
@@ -3222,15 +4349,15 @@ class CampfireDialog(QDialog):
                             "res_grit" if "grit" in rew and len(rew) == 1 else "res_gold"
                         )
                     )
-                    pix = load_pixmap("emblems", em_k, 78, 78, border_radius=10, border_hex="#475569" if bought else rcol)
+                    pix = load_pixmap("emblems", em_k, 76, 76, border_radius=10, border_hex="#475569" if bought else rcol)
                 elif stype == "tonic":
-                    pix = load_pixmap("emblems", "res_insight", 78, 78, border_radius=10, border_hex="#475569" if bought else rcol)
+                    pix = load_pixmap("emblems", "res_insight", 76, 76, border_radius=10, border_hex="#475569" if bought else rcol)
                 elif stype == "banish":
-                    pix = load_pixmap("emblems", "atlas_monument", 78, 78, border_radius=10, border_hex="#475569" if bought else "#E06C75")
+                    pix = load_pixmap("emblems", "atlas_monument", 76, 76, border_radius=10, border_hex="#475569" if bought else rcol)
                 else:
-                    pix = load_pixmap("emblems", "node_shrine", 78, 78, border_radius=10, border_hex="#475569" if bought else rcol)
+                    pix = load_pixmap("emblems", "node_shrine", 76, 76, border_radius=10, border_hex="#475569" if bought else rcol)
 
-                card.setToolTip(_wrap_tooltip_html(f"{name} ({rarity.title()})\n{cat_txt}\n{desc}", 275))
+                tip_html = _wrap_tooltip_html(f"{name} ({rarity.title()})\n{cat_txt}\n{desc}", 275)
                 already_active = False
                 target_missing = False
                 replace_warn = ""
@@ -3271,28 +4398,45 @@ class CampfireDialog(QDialog):
                     btn_lbl, can_buy = f"Buy — {price}G", st.resources.gold + 1e-6 >= price
                 on_buy = lambda i=idx: self._on_node_action(f"buy_slot:{i}")
 
-            card.setStyleSheet(
-                f"QFrame {{ background: {'#131720' if bought else '#1A2130'}; "
-                f"border: 1.5px solid {'#2A3346' if bought else rcol}; border-radius: 11px; }}"
-            )
+            is_mythic_card = (rarity == "mythic") and (not bought)
+            card: QFrame
+            if is_mythic_card:
+                card = _ParticleAuraFrame("mythic", active=True, radius=11)
+                card.setStyleSheet(
+                    "QFrame { background: #1E152C; border: 1.8px solid #C084FC; border-radius: 11px; }"
+                )
+            else:
+                card = QFrame()
+                card.setStyleSheet(
+                    f"QFrame {{ background: {'#131720' if bought else '#192030'}; "
+                    f"border: 1.5px solid {'#2A3346' if bought else rcol}; border-radius: 11px; }}"
+                )
+            card.setToolTip(tip_html)
             cl = QVBoxLayout(card)
-            cl.setContentsMargins(14, 12, 14, 12)
-            cl.setSpacing(8)
+            cl.setContentsMargins(14, 11, 14, 11)
+            cl.setSpacing(7)
 
-            # Top Category + Duration pill
-            cat_pill = _make_pill(cat_txt, "#64748B" if bought else cat_col, "#141821" if bought else cat_bg)
+            # Calm neutral-slate Category + Duration pill (never clashes with rarity!)
+            cat_pill = QLabel(cat_txt)
+            cat_pill.setStyleSheet(
+                f"color: {'#64748B' if bought else cat_col}; background: {cat_bg}; "
+                "border: 1px solid #2A354D; border-radius: 5px; padding: 2px 7px; font-size: 9.5px; font-weight: 800;"
+            )
             cl.addWidget(cat_pill, alignment=Qt.AlignmentFlag.AlignCenter)
 
             # Centered Artwork
             art_lbl = QLabel()
+            art_lbl.setStyleSheet("border: none; background: transparent;")
             art_lbl.setPixmap(pix)
             cl.addWidget(art_lbl, alignment=Qt.AlignmentFlag.AlignCenter)
 
-            # Title + Rarity Row
+            # Title + Rarity Row (single unified rarity color owns the card!)
             nm_lbl = QLabel(name)
             nm_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             nm_lbl.setWordWrap(True)
-            nm_lbl.setStyleSheet(f"font-size: 14px; font-weight: 800; color: {'#64748B' if bought else rcol};")
+            nm_lbl.setStyleSheet(
+                f"font-size: 14px; font-weight: 800; color: {'#64748B' if bought else rcol}; border: none; background: transparent;"
+            )
             cl.addWidget(nm_lbl)
 
             rar_row = QHBoxLayout()
@@ -3300,16 +4444,26 @@ class CampfireDialog(QDialog):
             rar_row.addStretch(1)
             rar_row.addWidget(_make_pill(rarity.upper(), "#64748B" if bought else rcol))
             if extra_badge is not None and not bought:
-                rar_row.addWidget(_make_pill(extra_badge[0], extra_badge[1]))
+                eb = QLabel(extra_badge[0])
+                eb.setStyleSheet(
+                    f"color: {extra_badge[1]}; background: #141A26; border: 1px solid #3A4966; "
+                    "border-radius: 5px; padding: 2px 6px; font-size: 9.5px; font-weight: 700;"
+                )
+                rar_row.addWidget(eb)
             rar_row.addStretch(1)
             cl.addLayout(rar_row)
 
-            # Stat Pills Row
+            # Clean Neutral Stat Pills Row (easy on the eyes!)
             trow = QHBoxLayout()
             trow.setSpacing(5)
             trow.addStretch(1)
             for t_txt in tags:
-                trow.addWidget(_make_pill(t_txt, "#64748B" if bought else rcol))
+                st_p = QLabel(t_txt)
+                st_p.setStyleSheet(
+                    f"color: {'#64748B' if bought else '#E2E8F0'}; background: #111622; "
+                    "border: 1px solid #2E3A52; border-radius: 5px; padding: 2px 6px; font-size: 10px; font-weight: 700;"
+                )
+                trow.addWidget(st_p)
             trow.addStretch(1)
             cl.addLayout(trow)
 
@@ -3317,41 +4471,47 @@ class CampfireDialog(QDialog):
             dlbl = QLabel(desc)
             dlbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             dlbl.setWordWrap(True)
-            dlbl.setStyleSheet(f"font-size: 11px; color: {'#64748B' if bought else '#CBD5E1'};")
+            dlbl.setStyleSheet(
+                f"font-size: 10.5px; color: {'#64748B' if bought else '#94A3B8'}; border: none; background: transparent;"
+            )
             cl.addWidget(dlbl)
 
             if replace_warn and not bought:
                 wl = QLabel(replace_warn)
                 wl.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 wl.setWordWrap(True)
-                wl.setStyleSheet("font-size: 10px; font-weight: 700; color: #F6C85F;")
+                wl.setStyleSheet("font-size: 10px; font-weight: 700; color: #F6C85F; border: none; background: transparent;")
                 cl.addWidget(wl)
 
             cl.addStretch(1)
 
             btn = QPushButton(btn_lbl)
-            btn.setMinimumHeight(38)
+            btn.setMinimumHeight(36)
             if not bought and not at_purchase_cap and not already_active and not target_missing:
-                btn.setObjectName("primaryBtn")
+                btn.setObjectName("shopBuyBtn")
             btn.setEnabled(can_buy)
             btn.clicked.connect(lambda _c=False, fn=on_buy: fn())
             cl.addWidget(btn)
 
             shelf.addWidget(card, 1)
 
+            if should_deal and not bought:
+                cov = _CardDealCover(card, delay_ms=idx * 140, rarity_hex=rcol, on_skip_all=_skip_all_deals)
+                self._outpost_deal_covers.append(cov)
+
         root.addLayout(shelf, 1)
 
-        # 3. Compact Live Loadout Strip (Pack N/6 + Active Tonics + Active Blessings + Squad HP)
+        # 3. Compact Live Loadout + Individual 3-Hero Party HP Strip (so Campfire Rest decisions are instant!)
         loadout = QFrame()
         loadout.setProperty("class", "gameCard")
         ll = QHBoxLayout(loadout)
-        ll.setContentsMargins(12, 7, 12, 7)
-        ll.setSpacing(10)
+        ll.setContentsMargins(10, 6, 10, 6)
+        ll.setSpacing(8)
 
         relics = list(cont.expedition_relics) if cont else []
         temp_polishes = cont.temp_relic_polish if cont else {}
-        pk_lbl = QLabel(f"🎒 Pack ({len(relics)}/{MAX_EXPEDITION_RELICS}):")
-        pk_lbl.setStyleSheet("font-size: 11px; font-weight: 800; color: #E2E8F0;")
+        pk_lbl = QLabel(f"🎒 {len(relics)}/{MAX_EXPEDITION_RELICS}:")
+        pk_lbl.setStyleSheet("font-size: 10.5px; font-weight: 800; color: #CBD5E1;")
         ll.addWidget(pk_lbl)
         if relics:
             for rid in relics:
@@ -3359,45 +4519,62 @@ class CampfireDialog(QDialog):
                     continue
                 rtier = int(st.citadel.forged_relic_levels.get(rid, 0))
                 rpol = int(temp_polishes.get(rid, 0))
-                rcol = "#C084FC" if rpol > 0 else RARITY_COLORS.get(RELICS[rid].rarity, "#CBD5E1")
+                rcol = RARITY_COLORS.get(RELICS[rid].rarity, "#CBD5E1")
+                tip_r = _build_relic_tooltip_html(rid, rtier, temp_polish=rpol, is_equipped=True, compact_footer=True)
+                rc_chip = QFrame()
+                rc_chip.setStyleSheet(f"QFrame {{ background: #101520; border: 1px solid {rcol}; border-radius: 5px; }}")
+                rc_chip.setToolTip(tip_r)
+                rcl = QHBoxLayout(rc_chip)
+                rcl.setContentsMargins(2, 2, 3 if rpol > 0 else 2, 2)
+                rcl.setSpacing(2)
                 ric = QLabel()
-                ric.setPixmap(load_pixmap("relics", rid, 30, 30, border_radius=5, border_hex=rcol))
-                ric.setToolTip(_build_relic_tooltip_html(rid, rtier, temp_polish=rpol, is_equipped=True, compact_footer=True))
-                ll.addWidget(ric)
+                ric.setStyleSheet("border: none;")
+                ric.setPixmap(load_pixmap("relics", rid, 24, 24, border_radius=4))
+                ric.setToolTip(tip_r)
+                rcl.addWidget(ric)
+                if rpol > 0:
+                    pp = QLabel(f"+{rpol}")
+                    pp.setStyleSheet(
+                        "color: #F8FAFC; background: #26344D; border-radius: 3px; "
+                        "padding: 0px 3px; font-size: 8.5px; font-weight: 800; border: none;"
+                    )
+                    pp.setToolTip(tip_r)
+                    rcl.addWidget(pp)
+                ll.addWidget(rc_chip)
         else:
             none_r = QLabel("Empty")
-            none_r.setStyleSheet("font-size: 10.5px; color: #64748B;")
+            none_r.setStyleSheet("font-size: 10px; color: #64748B;")
             ll.addWidget(none_r)
 
-        ll.addSpacing(8)
+        ll.addSpacing(4)
         t_list = list(cont.active_tonics) if cont else []
         b_list = list(cont.active_region_blessings) if cont else []
-        t_pill = _make_pill(f"⚗ Tonics: {len(t_list)}/{MAX_ACTIVE_TONICS}", "#56D4E0", "#102833")
+        t_pill = _make_pill(f"⚗ {len(t_list)}/{MAX_ACTIVE_TONICS}", "#94A3B8", "#121824")
         if t_list:
             t_pill.setToolTip(
                 _wrap_tooltip_html(
-                    "\n".join(f"• {WAR_TONICS[t].name}: {WAR_TONICS[t].description}" for t in t_list if t in WAR_TONICS),
+                    "Active War Tonics:\n" + "\n".join(f"• {WAR_TONICS[t].name}: {WAR_TONICS[t].description}" for t in t_list if t in WAR_TONICS),
                     260,
                 )
             )
         ll.addWidget(t_pill)
 
-        b_pill = _make_pill(f"✦ Blessings: {len(b_list)}/{MAX_ACTIVE_REGION_BLESSINGS}", "#6BBF7A", "#10291D")
+        b_pill = _make_pill(f"✦ {len(b_list)}/{MAX_ACTIVE_REGION_BLESSINGS}", "#94A3B8", "#121824")
         if b_list:
             b_pill.setToolTip(
                 _wrap_tooltip_html(
-                    "\n".join(f"• {REGION_BLESSINGS[b].name}: {REGION_BLESSINGS[b].description}" for b in b_list if b in REGION_BLESSINGS),
+                    "Active Region Blessings:\n" + "\n".join(f"• {REGION_BLESSINGS[b].name}: {REGION_BLESSINGS[b].description}" for b in b_list if b in REGION_BLESSINGS),
                     260,
                 )
             )
         ll.addWidget(b_pill)
 
         wb_cnt = int(getattr(cont, "wheel_banishes", 0)) if cont else 0
-        wb_pill = _make_pill(f"🚫 Banishes: {wb_cnt}/{MAX_WHEEL_BANISHES}", "#E06C75", "#2B1722")
+        wb_pill = _make_pill(f"🚫 {wb_cnt}/{MAX_WHEEL_BANISHES}", "#E06C75" if wb_cnt > 0 else "#94A3B8", "#2B1722" if wb_cnt > 0 else "#121824")
         wb_pill.setToolTip(
             _wrap_tooltip_html(
                 f"Wheel Banish Seals ({wb_cnt}/{MAX_WHEEL_BANISHES}) — Cross out unwanted Relics from the "
-                "End-of-Continent Carry Wheel before spinning! Stops rolling in Outposts once you hold 2/2. "
+                "End-of-Continent Carry Wheel before spinning! "
                 f"Unused seals convert into +{WHEEL_BANISH_REFUND_INSIGHT} Insight & +{WHEEL_BANISH_REFUND_SALVAGE} Salvage.",
                 265,
             )
@@ -3405,9 +4582,51 @@ class CampfireDialog(QDialog):
         ll.addWidget(wb_pill)
         ll.addStretch(1)
 
+        # Individual 3-Hero Live Party Health Strip (portraits + color-coded HP bars + numbers)
         if cont is not None:
-            hp_col = "#6BBF7A" if cont.party_hp >= cont.party_max_hp * 0.75 else "#F6C85F"
-            ll.addWidget(_make_pill(f"♥ Squad HP: {cont.party_hp}/{cont.party_max_hp}", hp_col))
+            hp_hdr = QLabel("♥ Squad:")
+            hp_hdr.setStyleSheet("font-size: 10.5px; font-weight: 800; color: #CBD5E1;")
+            ll.addWidget(hp_hdr)
+            for cid in st.citadel.active_party[:3]:
+                if cid not in GUILD_CLASSES:
+                    continue
+                hs = compute_hero_combat_stats(st, cid)
+                mhp = max(1, int(hs["max_hp"]))
+                chp = max(0, min(mhp, int(cont.hero_hp.get(cid, mhp))))
+                pct = chp / float(mhp)
+                hcol = "#6BBF7A" if pct >= 0.65 else ("#F6C85F" if pct >= 0.35 else "#E06C75")
+
+                hslot = QFrame()
+                hslot.setStyleSheet(
+                    f"QFrame {{ background: #101520; border: 1px solid {hcol}; border-radius: 6px; }}"
+                )
+                hslot.setToolTip(_wrap_tooltip_html(f"{hs['name']} ({hs['role']})\nHP: {chp} / {mhp} ({int(round(pct * 100))}%)", 200))
+                hsl = QHBoxLayout(hslot)
+                hsl.setContentsMargins(4, 2, 6, 2)
+                hsl.setSpacing(5)
+
+                hpix = QLabel()
+                hpix.setStyleSheet("border: none;")
+                hpix.setPixmap(load_pixmap("heroes", cid, 24, 24, border_radius=4))
+                hsl.addWidget(hpix)
+
+                hcol_lay = QVBoxLayout()
+                hcol_lay.setSpacing(1)
+                htxt = QLabel(f"{chp}/{mhp}")
+                htxt.setStyleSheet(f"font-size: 9.5px; font-weight: 800; color: {hcol}; border: none;")
+                hcol_lay.addWidget(htxt)
+                hbar = QProgressBar()
+                hbar.setFixedSize(48, 5)
+                hbar.setTextVisible(False)
+                hbar.setMaximum(mhp)
+                hbar.setValue(chp)
+                hbar.setStyleSheet(
+                    "QProgressBar { background: #0B0F17; border: none; border-radius: 2px; } "
+                    f"QProgressBar::chunk {{ background: {hcol}; border-radius: 2px; }}"
+                )
+                hcol_lay.addWidget(hbar)
+                hsl.addLayout(hcol_lay)
+                ll.addWidget(hslot)
         root.addWidget(loadout)
 
         # 4. Bottom Action Bar (Campfire Rest + Reroll All 3 + Depart Outpost)
@@ -3550,6 +4769,7 @@ class CampfireDialog(QDialog):
 
         if offer.get("heirloom_found"):
             lay.addWidget(self._render_heirloom_banner(offer["heirloom_found"]))
+            self._maybe_celebrate_heirloom(offer)
 
         # 3. 4 Clean Visual KPI Tiles (Zero Paragraphs!)
         kpi_grid = QGridLayout()
@@ -3860,9 +5080,16 @@ class CampfireDialog(QDialog):
         if self._wheel_widget is not None:
             self._wheel_widget.stop()
             self._wheel_widget = None
+        for cov in list(self._outpost_deal_covers):
+            try:
+                cov.stop()
+            except Exception:
+                pass
+        self._outpost_deal_covers.clear()
         self._wheel_animating = False
         self._force_rewatch_token = None
         self._active_arena = None
+        _stop_descendant_timers(self)
         _clear_layout(self._battle_stage_layout)
         super().closeEvent(event)
 
@@ -3898,13 +5125,52 @@ class CampfireDialog(QDialog):
             self._render_citadel_wonders_view()
             self._render_wonder_inspector()
 
+    def _on_hero_card_dropped(self, src_cid: str, dst_cid: str) -> None:
+        """Handle drag-and-drop between Reserve <-> Active (auto-swap) or Active <-> Active (reorder)."""
+        cit = self._state.citadel
+        party = cit.active_party
+        src_active = src_cid in party
+        dst_active = dst_cid in party
+        if src_active and dst_active:
+            ok, msg = reorder_party_member(self._state, src_cid, dst_cid)
+        elif (not src_active) and dst_active:
+            ok, msg = swap_party_member(self._state, src_cid, dst_cid)
+        elif src_active and (not dst_active):
+            ok, msg = swap_party_member(self._state, dst_cid, src_cid)
+        else:
+            return
+        if ok:
+            self._selected_hero_id = src_cid
+            self._persist_and_refresh(msg)
+        else:
+            self._status_message = msg
+            self._status_lbl.setText(msg)
+
+    def _on_toggle_or_swap_party_member(self, class_id: str) -> None:
+        """Bench an active Hero, add to an open slot, or open PartySwapDialog when 3/3 full."""
+        cit = self._state.citadel
+        if class_id not in cit.active_party and len(cit.active_party) >= 3:
+            dlg = PartySwapDialog(self, self._state, incoming_class_id=class_id)
+            if dlg.exec() != QDialog.DialogCode.Accepted or not dlg.selected_bench_id:
+                return
+            ok, msg = swap_party_member(self._state, class_id, dlg.selected_bench_id)
+            if ok:
+                self._persist_and_refresh(msg)
+            else:
+                self._status_message = msg
+                self._status_lbl.setText(msg)
+            return
+        self._handle_citadel(toggle_party_member, class_id)
+
     def _render_citadel_party_view(self) -> None:
         st = self._state
         cit = st.citadel
         cont = st.continent
 
-        # Prominent Active 3-Hero Party Showcase Stage
-        hdr1 = QLabel(f"ACTIVE EXPEDITION SQUAD ({len(cit.active_party)} / 3)  —  Click any Hero to Inspect & Promote")
+        # Prominent Active 3-Hero Party Showcase Stage (supports Drag & Drop Swap + Reorder!)
+        hdr1 = QLabel(
+            f"ACTIVE EXPEDITION SQUAD ({len(cit.active_party)} / 3)  —  Click to Inspect or Drag Reserve ↔ Active to Swap"
+        )
         hdr1.setStyleSheet("font-size: 12px; font-weight: 800; color: #F6C85F; letter-spacing: 0.6px;")
         self._citadel_left_layout.addWidget(hdr1)
 
@@ -3916,16 +5182,33 @@ class CampfireDialog(QDialog):
             stats = compute_hero_combat_stats(st, cid)
             cur_hp = cont.hero_hp.get(cid, stats["max_hp"]) if cont else stats["max_hp"]
             selected = cid == self._selected_hero_id
+            has_ultra = bool(stats["has_weapon"] or stats["awakened"])
 
-            card = _ClickableCard(lambda k=cid: self._select_hero(k))
-            card.setProperty("class", "gameCardSelected" if selected else "gameCardGold")
+            drag_pix = load_pixmap("heroes", cid, 52, 52, border_radius=8, border_hex="#56D4E0")
+            card = _DraggableHeroCard(
+                class_id=cid,
+                on_click=lambda k=cid: self._select_hero(k),
+                on_drop_hero=self._on_hero_card_dropped,
+                draggable=True,
+                drag_pixmap=drag_pix,
+            )
+            card.setProperty("class", "gameCardSelected" if selected else ("gameCardUltraMythic" if has_ultra else "gameCardGold"))
             cl = QVBoxLayout(card)
             cl.setContentsMargins(10, 10, 10, 10)
             cl.setSpacing(6)
 
             top = QHBoxLayout()
             port = QLabel()
-            port.setPixmap(load_pixmap("heroes", cid, 68, 68, border_radius=9, border_hex="#F6C85F"))
+            port.setPixmap(
+                load_pixmap(
+                    "heroes",
+                    cid,
+                    68,
+                    68,
+                    border_radius=9,
+                    border_hex=RARITY_COLORS["ultra_mythic"] if has_ultra else "#F6C85F",
+                )
+            )
             top.addWidget(port)
 
             mc = QVBoxLayout()
@@ -3936,9 +5219,9 @@ class CampfireDialog(QDialog):
             rl.setStyleSheet("font-size: 10px; font-weight: 700; color: #CBD5E1;")
             mc.addWidget(nl)
             mc.addWidget(rl)
-            if stats["has_weapon"] or stats["awakened"]:
-                badges = ("⚔ Mythic " if stats["has_weapon"] else "") + ("✦ Awakened" if stats["awakened"] else "")
-                mc.addWidget(_make_pill(badges.strip(), "#C084FC"))
+            if has_ultra:
+                badges = ("🔥 Weapon " if stats["has_weapon"] else "") + ("✦ Awakened" if stats["awakened"] else "")
+                mc.addWidget(_make_pill(badges.strip(), RARITY_COLORS["ultra_mythic"], "#2A1414"))
             top.addLayout(mc, 1)
             cl.addLayout(top)
 
@@ -3960,9 +5243,9 @@ class CampfireDialog(QDialog):
 
         self._citadel_left_layout.addLayout(active_row)
 
-        # Clean Reserve & Recruitable Roster (2-Column spacious cards)
-        hdr2 = QLabel("RESERVE & RECRUITABLE GUILD ROSTER")
-        hdr2.setStyleSheet("font-size: 12px; font-weight: 800; color: #94A3B8; letter-spacing: 0.6px; margin-top: 8px;")
+        # Clean Reserve & Recruitable Roster (2-Column spacious cards — drag unlocked Reserve onto Active to swap!)
+        hdr2 = QLabel("RESERVE & RECRUITABLE GUILD ROSTER  —  Drag any Unlocked Hero onto an Active Hero above to Swap")
+        hdr2.setStyleSheet("font-size: 11.5px; font-weight: 800; color: #94A3B8; letter-spacing: 0.5px; margin-top: 8px;")
         self._citadel_left_layout.addWidget(hdr2)
 
         reserve_ids = [cid for cid in GUILD_CLASSES if cid not in cit.active_party]
@@ -3973,14 +5256,22 @@ class CampfireDialog(QDialog):
             unlocked = cid in cit.unlocked_classes
             selected = cid == self._selected_hero_id
             rank = cit.class_ranks.get(cid, 1)
+            has_ultra = (cid in cit.unlocked_weapons) or (cid in cit.awakened_skills)
 
-            card = _ClickableCard(lambda k=cid: self._select_hero(k))
-            card.setProperty("class", "gameCardSelected" if selected else "gameCard")
+            drag_pix = load_pixmap("heroes", cid, 50, 50, border_radius=8, border_hex="#56D4E0") if unlocked else None
+            card = _DraggableHeroCard(
+                class_id=cid,
+                on_click=lambda k=cid: self._select_hero(k),
+                on_drop_hero=self._on_hero_card_dropped if unlocked else None,
+                draggable=unlocked,
+                drag_pixmap=drag_pix,
+            )
+            card.setProperty("class", "gameCardSelected" if selected else ("gameCardUltraMythic" if has_ultra else "gameCard"))
             cl = QHBoxLayout(card)
             cl.setContentsMargins(10, 8, 10, 8)
             cl.setSpacing(10)
 
-            p_col = "#C084FC" if cdef.tier == "prestige" else "#475569"
+            p_col = RARITY_COLORS["ultra_mythic"] if has_ultra else ("#C084FC" if cdef.tier == "prestige" else "#475569")
             port = QLabel()
             port.setPixmap(load_pixmap("heroes", cid, 54, 54, border_radius=8, border_hex=p_col))
             cl.addWidget(port)
@@ -3989,8 +5280,8 @@ class CampfireDialog(QDialog):
             mc.setSpacing(2)
             t = QLabel(f"{cdef.name} (Rank {rank})" if unlocked else f"🔒 {cdef.name}")
             t.setStyleSheet("font-weight: 800; font-size: 12px; color: #F8FAFC;")
-            r = QLabel(f"{cdef.tier.upper()} • {cdef.role}")
-            r.setStyleSheet(f"font-size: 10px; font-weight: 700; color: {'#C084FC' if cdef.tier == 'prestige' else '#E5B94C'};")
+            r = QLabel(f"{cdef.tier.upper()} • {cdef.role}" + ("  •  Drag to Swap" if unlocked else ""))
+            r.setStyleSheet(f"font-size: 10px; font-weight: 700; color: {'#C084FC' if cdef.tier == 'prestige' else '#94A3B8'};")
             sk = QLabel(f"Skill: {cdef.skill_name}")
             sk.setStyleSheet("font-size: 10px; color: #94A3B8;")
             mc.addWidget(t)
@@ -4033,28 +5324,39 @@ class CampfireDialog(QDialog):
         top.addLayout(hc, 1)
         self._citadel_inspector_layout.addLayout(top)
 
-        # Signature Skill & Mythic Heirloom Box
-        sk_box = QFrame()
-        sk_box.setProperty("class", "gameCardMythic" if (cur["awakened"] or cur["has_weapon"]) else "gameCard")
+        # Signature Skill & Ultra-Mythic Heirloom Box (Fiery Red-Orange particle aura when unlocked!)
+        has_ultra_heirloom = bool(cur["awakened"] or cur["has_weapon"])
+        sk_box: QFrame
+        if has_ultra_heirloom:
+            sk_box = _ParticleAuraFrame("ultra_mythic", active=True, radius=9)
+            sk_box.setStyleSheet(
+                "QFrame { background-color: #261213; border: 2px solid #FF5A36; border-radius: 9px; }"
+            )
+        else:
+            sk_box = QFrame()
+            sk_box.setProperty("class", "gameCard")
         sl = QVBoxLayout(sk_box)
         sl.setContentsMargins(10, 8, 10, 8)
         sl.setSpacing(4)
-        stitle = QLabel(f"Signature Skill: {cur['skill_name']}" + ("  ✦ AWAKENED" if cur["awakened"] else ""))
-        stitle.setStyleSheet("font-weight: 800; font-size: 12px; color: #56D4E0;")
+        stitle = QLabel(f"Signature Skill: {cur['skill_name']}" + ("  🔥 AWAKENED" if cur["awakened"] else ""))
+        stitle.setStyleSheet(
+            f"font-weight: 800; font-size: 12px; color: {'#FF8A4C' if cur['awakened'] else '#56D4E0'}; "
+            "border: none; background: transparent;"
+        )
         sdesc = QLabel(cur["skill_desc"])
         sdesc.setWordWrap(True)
-        sdesc.setStyleSheet("font-size: 11px; color: #CBD5E1;")
+        sdesc.setStyleSheet("font-size: 11px; color: #CBD5E1; border: none; background: transparent;")
         sl.addWidget(stitle)
         sl.addWidget(sdesc)
 
         if cur["has_weapon"]:
-            w_lbl = QLabel(f"⚔ Mythic Weapon Equipped: {cdef.mythic_weapon_name} — {cdef.mythic_weapon_desc}")
+            w_lbl = QLabel(f"🔥 Ultra-Mythic Weapon: {cdef.mythic_weapon_name} — {cdef.mythic_weapon_desc}")
             w_lbl.setWordWrap(True)
-            w_lbl.setStyleSheet("font-size: 11px; font-weight: 700; color: #E9D5FF;")
+            w_lbl.setStyleSheet("font-size: 11px; font-weight: 700; color: #FFE4D6; border: none; background: transparent;")
         else:
-            w_lbl = QLabel(f"🔒 Mythic Weapon ({cdef.mythic_weapon_name}): Ultra-rare world discovery")
+            w_lbl = QLabel(f"🔒 Ultra-Mythic Weapon ({cdef.mythic_weapon_name}): Ultra-rare world discovery")
             w_lbl.setWordWrap(True)
-            w_lbl.setStyleSheet("font-size: 10px; color: #64748B;")
+            w_lbl.setStyleSheet("font-size: 10px; color: #64748B; border: none; background: transparent;")
         sl.addWidget(w_lbl)
         self._citadel_inspector_layout.addWidget(sk_box)
 
@@ -4128,7 +5430,7 @@ class CampfireDialog(QDialog):
                 self._citadel_inspector_layout.addWidget(pro_btn)
 
             tog_btn = QPushButton("Move to Reserve (Bench)" if active else "⚔ Add to Active Squad")
-            tog_btn.clicked.connect(lambda _c=False, k=cid: self._handle_citadel(toggle_party_member, k))
+            tog_btn.clicked.connect(lambda _c=False, k=cid: self._on_toggle_or_swap_party_member(k))
             self._citadel_inspector_layout.addWidget(tog_btn)
 
         self._citadel_inspector_layout.addStretch(1)
@@ -4352,24 +5654,35 @@ class CampfireDialog(QDialog):
         tier = int(cit.forged_relic_levels.get(rid, 0))
         is_eq = rid in equipped
 
-        top = QHBoxLayout()
+        hdr_frame: QFrame
+        if rdef.rarity == "mythic":
+            hdr_frame = _ParticleAuraFrame("mythic", active=True, radius=10)
+            hdr_frame.setStyleSheet(
+                "QFrame { background-color: #1F162E; border: 1.5px solid #C084FC; border-radius: 10px; }"
+            )
+        else:
+            hdr_frame = QFrame()
+            hdr_frame.setStyleSheet("QFrame { background: transparent; border: none; }")
+        top = QHBoxLayout(hdr_frame)
+        top.setContentsMargins(8 if rdef.rarity == "mythic" else 0, 8 if rdef.rarity == "mythic" else 0, 8 if rdef.rarity == "mythic" else 0, 8 if rdef.rarity == "mythic" else 0)
         art = QLabel()
+        art.setStyleSheet("border: none; background: transparent;")
         art.setPixmap(load_pixmap("relics", rid, 80, 80, border_radius=10, border_hex=rcol))
         top.addWidget(art)
         mc = QVBoxLayout()
         mc.setSpacing(3)
         t = QLabel(rdef.name)
-        t.setStyleSheet(f"font-size: 16px; font-weight: 800; color: {rcol};")
+        t.setStyleSheet(f"font-size: 16px; font-weight: 800; color: {rcol}; border: none; background: transparent;")
         sub = QLabel(f"{rdef.rarity.title()} Relic • Temper Tier {tier} / {MAX_RELIC_FORGE_TIER}")
-        sub.setStyleSheet("font-size: 11px; color: #56D4E0; font-weight: 700;")
+        sub.setStyleSheet("font-size: 11px; color: #CBD5E1; font-weight: 700; border: none; background: transparent;")
         d = QLabel(rdef.description)
         d.setWordWrap(True)
-        d.setStyleSheet("font-size: 11px; color: #CBD5E1;")
+        d.setStyleSheet("font-size: 11px; font-style: italic; color: #94A3B8; border: none; background: transparent;")
         mc.addWidget(t)
         mc.addWidget(sub)
         mc.addWidget(d)
         top.addLayout(mc, 1)
-        self._citadel_inspector_layout.addLayout(top)
+        self._citadel_inspector_layout.addWidget(hdr_frame)
 
         # Detailed Stat-by-Stat Base -> Current -> Next Upgrade Breakdown Table
         rows = get_relic_stat_breakdown(rid, tier)
@@ -4745,7 +6058,7 @@ class CampfireDialog(QDialog):
         pills.addWidget(_make_pill(f"{cit.legacy_reviews:,} Imported Reviews", "#F6C85F"))
         pills.addWidget(_make_pill(f"{st.total_cards_reviewed:,} Campaign Reviews", "#56D4E0"))
         pills.addWidget(_make_pill(f"{st.total_bosses_slain} Bosses Slain", "#6BBF7A"))
-        pills.addWidget(_make_pill(f"{heirlooms_n}/16 Mythic Heirlooms", "#C084FC"))
+        pills.addWidget(_make_pill(f"🔥 {heirlooms_n}/16 Ultra-Mythic Heirlooms", RARITY_COLORS["ultra_mythic"], "#2A1414"))
         pills.addStretch(1)
         lc.addLayout(pills)
         ll.addLayout(lc, 1)
@@ -4938,20 +6251,21 @@ class CampfireDialog(QDialog):
         _add_dbg_btn(2, 1, "♛ Launch Twin Bosses", lambda: self._dbg_battle(True, False, "boss_twins"))
         _add_dbg_btn(3, 0, "♛ Launch Solo Region Boss", lambda: self._dbg_battle(True, False, "boss_solo"))
         _add_dbg_btn(3, 1, "☠ Force Boss Defeat (Test Region Reset)", lambda: self._dbg_battle(True, True, "boss_solo"))
-        _add_dbg_btn(4, 0, "✦ Grant Ultra-Rare Mythic Heirloom", self._dbg_grant_heirloom)
+        _add_dbg_btn(4, 0, "🔥 Grant Ultra-Mythic World Heirloom", self._dbg_grant_heirloom)
         _add_dbg_btn(4, 1, "→ Jump to Next Region", lambda: self._dbg_jump(False))
         _add_dbg_btn(5, 0, "🏆 Preview Continent Complete Screen", self._dbg_preview_continent_complete, primary=True)
         _add_dbg_btn(5, 1, "🎒 Fill 6 Sample Relics (Test Swap)", self._dbg_grant_sample_relics)
         _add_dbg_btn(6, 0, "🏪 Open 3-Slot Mystery Outpost", self._dbg_preview_outpost, primary=True)
         _add_dbg_btn(6, 1, "💨 Trigger 6/6 Relic Swap Popup", self._dbg_trigger_relic_swap, primary=True)
-        _add_dbg_btn(7, 0, "⚗ Showcase Outpost: Tonics + Blessings", lambda: self._dbg_preview_outpost_showcase("tonics_blessings"))
-        _add_dbg_btn(7, 1, "⚒ Showcase Outpost: Caravan + Field Polish", lambda: self._dbg_preview_outpost_showcase("caravan_polish"))
-        _add_dbg_btn(8, 0, "🎲 +3 Free Shop Rerolls", self._dbg_add_free_rerolls)
-        _add_dbg_btn(8, 1, "♥ Full Heal All Heroes", self._dbg_heal_all)
-        _add_dbg_btn(9, 0, "🗺 Complete Continent (Current Pack)", lambda: self._dbg_jump(True))
-        _add_dbg_btn(9, 1, "☄ Preview ≤1% Comet Crest Overlay", self._dbg_preview_comet)
-        _add_dbg_btn(10, 0, "🚫 +2 Wheel Banish Seals", self._dbg_add_banishes)
-        _add_dbg_btn(10, 1, "♻ Reset Sandbox Database", self._dbg_reset_sandbox)
+        _add_dbg_btn(7, 0, "◈ Spin Sealed Relic Crate (Rare+)", self._dbg_trigger_relic_crate, primary=True)
+        _add_dbg_btn(7, 1, "⚗ Showcase Outpost: Tonics + Blessings", lambda: self._dbg_preview_outpost_showcase("tonics_blessings"))
+        _add_dbg_btn(8, 0, "⚒ Showcase Outpost: Caravan + Field Polish", lambda: self._dbg_preview_outpost_showcase("caravan_polish"))
+        _add_dbg_btn(8, 1, "🎲 +3 Free Shop Rerolls", self._dbg_add_free_rerolls)
+        _add_dbg_btn(9, 0, "♥ Full Heal All Heroes", self._dbg_heal_all)
+        _add_dbg_btn(9, 1, "🗺 Complete Continent (Current Pack)", lambda: self._dbg_jump(True))
+        _add_dbg_btn(10, 0, "☄ Preview ≤1% Comet Crest Overlay", self._dbg_preview_comet)
+        _add_dbg_btn(10, 1, "🚫 +2 Wheel Banish Seals", self._dbg_add_banishes)
+        _add_dbg_btn(11, 0, "♻ Reset Sandbox Database", self._dbg_reset_sandbox)
 
         self._debug_layout.addLayout(grid)
         self._debug_layout.addStretch(1)
@@ -4979,8 +6293,10 @@ class CampfireDialog(QDialog):
 
     def _dbg_grant_heirloom(self) -> None:
         found = grant_ultra_rare_heirloom(self._state)
-        msg = f"[Sandbox] Unlocked {found['title']} for {found['hero_name']}!" if found else "[Sandbox] All 16 Mythic Heirlooms already unlocked!"
+        msg = f"[Sandbox] Unlocked {found['title']} for {found['hero_name']}!" if found else "[Sandbox] All 16 Ultra-Mythic Heirlooms already unlocked!"
         self._persist_and_refresh(msg)
+        if found is not None:
+            UltraMythicFindDialog(self, found).exec()
 
     def _dbg_jump(self, whole_continent: bool) -> None:
         self._battle_revealed_id = None
@@ -5001,12 +6317,14 @@ class CampfireDialog(QDialog):
 
     def _dbg_preview_outpost(self) -> None:
         self._battle_revealed_id = None
+        self._outpost_deal_token = None
         msg = debug_preview_outpost(self._state, self._config, calibration=self._calibration)
         self._persist_and_refresh(f"[Sandbox] {msg}")
         self._tabs.setCurrentIndex(0)
 
     def _dbg_preview_outpost_showcase(self, mode: str) -> None:
         self._battle_revealed_id = None
+        self._outpost_deal_token = None
         msg = debug_preview_outpost_showcase(self._state, self._config, mode=mode, calibration=self._calibration)
         self._persist_and_refresh(f"[Sandbox] {msg}")
         self._tabs.setCurrentIndex(0)
@@ -5015,6 +6333,14 @@ class CampfireDialog(QDialog):
         self._battle_revealed_id = None
         self._swap_offer_token = None
         msg = debug_trigger_relic_swap(self._state, self._config, calibration=self._calibration)
+        self._persist_and_refresh(f"[Sandbox] {msg}")
+        self._tabs.setCurrentIndex(0)
+
+    def _dbg_trigger_relic_crate(self) -> None:
+        self._battle_revealed_id = None
+        self._crate_offer_token = None
+        self._swap_offer_token = None
+        msg = debug_trigger_relic_crate(self._state, self._config, calibration=self._calibration)
         self._persist_and_refresh(f"[Sandbox] {msg}")
         self._tabs.setCurrentIndex(0)
 

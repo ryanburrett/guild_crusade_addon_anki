@@ -38,7 +38,7 @@ from aqt.qt import (
     QWidget,
 )
 
-from ..engine.content import build_relic_tooltip_html
+from ..engine.content import RARITY_COLORS, build_relic_tooltip_html
 from .assets import load_pixmap
 
 _FRONTLINE_CLASSES = {"vanguard", "siegebreaker", "sentinel", "astral_warden"}
@@ -1056,12 +1056,7 @@ class BattleArenaWidget(QWidget):
 
     def _build_active_buffs_bar(self, replay: dict[str, Any]) -> QFrame:
         """Build a sleek 1-row bar above the Battle Canvas showing Active Tonics, Blessings & Relics."""
-        rarity_cols = {
-            "common": "#CBD5E1",
-            "uncommon": "#6BBF7A",
-            "rare": "#56D4E0",
-            "mythic": "#C084FC",
-        }
+        rarity_cols = RARITY_COLORS
 
         def _pill(text: str, fg: str, bg: str) -> QLabel:
             lbl = QLabel(text)
@@ -1125,7 +1120,7 @@ class BattleArenaWidget(QWidget):
             bl.addWidget(rlbl)
             for r in relics:
                 rid = str(r.get("relic_id", ""))
-                r_col = "#C084FC" if int(r.get("temp_polish", 0)) > 0 else rarity_cols.get(str(r.get("rarity", "common")), "#CBD5E1")
+                r_col = rarity_cols.get(str(r.get("rarity", "common")), "#CBD5E1")
                 ic = QLabel()
                 ic.setStyleSheet("border: none;")
                 ic.setPixmap(load_pixmap("relics", rid, 24, 24, border_radius=5, border_hex=r_col))

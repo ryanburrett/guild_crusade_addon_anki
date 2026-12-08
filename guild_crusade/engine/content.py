@@ -539,8 +539,8 @@ SHRINE_EVENTS: tuple[ShrineEventDef, ...] = (
         (
             ShrineChoiceDef(
                 "blood_oath", "Blood-Oath Communion",
-                ("-18% Squad HP", "Free Rare Relic"),
-                "Endure the obelisk's sting for a powerful Rare Relic.",
+                ("-18% Squad HP", "Mystery Rare+ Relic"),
+                "Endure the obelisk's sting to crack open a sealed Rare or Mythic Relic.",
                 hp_delta=-18,
                 grant_relic_rarity="rare",
             ),
@@ -559,9 +559,9 @@ SHRINE_EVENTS: tuple[ShrineEventDef, ...] = (
         (
             ShrineChoiceDef(
                 "buy_crate", "Buy Sealed Relic Crate",
-                ("-75 Gold", "Free Rare Relic"),
-                "Claim a guaranteed Rare Expedition Relic.",
-                cost={"gold": 75},
+                ("-135 Gold", "Mystery Rare+ Relic"),
+                "Crack open a sealed vault crate for a random Rare or Mythic Relic.",
+                cost={"gold": 135},
                 grant_relic_rarity="rare",
             ),
             ShrineChoiceDef(
@@ -1508,12 +1508,15 @@ def format_relic_live_tags(relic_id: str, tier: int = 0, temp_polish: int = 0) -
     return [(f"{r['cur_str']} {r['label']}", r["accent_hex"]) for r in rows]
 
 
-RELIC_RARITY_COLORS: dict[str, str] = {
-    "common": "#CBD5E1",
-    "uncommon": "#6BBF7A",
-    "rare": "#56D4E0",
-    "mythic": "#C084FC",
+RARITY_COLORS: dict[str, str] = {
+    "common": "#CBD5E1",       # Slate / Silver
+    "uncommon": "#6BBF7A",     # Emerald Green
+    "rare": "#56D4E0",         # Sky Cyan
+    "mythic": "#C084FC",       # Royal Purple (arcane particle glow)
+    "ultra_mythic": "#FF5A36", # Fiery Red-Orange (world heirlooms & ember aura)
 }
+# Backwards-compatible alias used across tooltip helpers
+RELIC_RARITY_COLORS: dict[str, str] = RARITY_COLORS
 
 
 def build_relic_tooltip_html(
