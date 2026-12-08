@@ -1338,6 +1338,95 @@ class TestWorldAndPersistence(unittest.TestCase):
         self.assertIn("TonicBlessingSwapDialog", camp_classes)
         self.assertIn("✦ Rich Haul", camp_src)
 
+    def test_arcane_exchange_fix_and_citadel_material_panel(self) -> None:
+        import ast
+        from guild_crusade.engine.content import CITADEL_DISTRICTS, CITADEL_EXCHANGE_RATE
+        from guild_crusade.engine.world import exchange_citadel_resources
+
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+
+        # 1. Valid Gold -> Salvage & Insight -> Grit exchanges at 2.2:1
+        state.resources.gold = 500.0
+        state.resources.salvage = 10.0
+        ok1, msg1 = exchange_citadel_resources(state, "gold", "salvage", 100)
+        self.assertTrue(ok1, msg1)
+        self.assertAlmostEqual(state.resources.gold, 500.0 - round(100 * CITADEL_EXCHANGE_RATE))
+        self.assertAlmostEqual(state.resources.salvage, 110.0)
+
+        state.resources.insight = 1200.0
+        state.resources.grit = 25.0
+        ok2, msg2 = exchange_citadel_resources(state, "insight", "grit", 500)
+        self.assertTrue(ok2, msg2)
+        self.assertAlmostEqual(state.resources.insight, 1200.0 - round(500 * CITADEL_EXCHANGE_RATE))
+        self.assertAlmostEqual(state.resources.grit, 525.0)
+
+        # 2. Invalid pairs & insufficient balance rejected cleanly
+        ok_same, _ = exchange_citadel_resources(state, "gold", "gold", 100)
+        self.assertFalse(ok_same)
+        ok_bad_src, _ = exchange_citadel_resources(state, "grit", "salvage", 100)
+        self.assertFalse(ok_bad_src)
+        state.resources.gold = 21.0
+        ok_short, _ = exchange_citadel_resources(state, "gold", "salvage", 10)
+        self.assertFalse(ok_short)
+
+        # 3. Verify Max exchange math matches exchange_citadel_resources without ever overspending
+        def _max_gain(avail: float, rate: float = CITADEL_EXCHANGE_RATE) -> int:
+            if rate <= 0.0:
+                return 0
+            g = int((max(0.0, avail) + 1.0) // rate) + 1
+            while g >= 10 and int(round(g * rate)) > avail + 1e-6:
+                g -= 1
+            return g if g >= 10 else 0
+
+        self.assertEqual(_max_gain(0.0), 0)
+        self.assertEqual(_max_gain(21.9), 0)
+        self.assertEqual(_max_gain(22.0), 10)
+        self.assertEqual(_max_gain(220.0), 100)
+        self.assertEqual(_max_gain(1100.0), 500)
+        for sample_avail in (22.0, 23.0, 99.0, 220.0, 537.0, 1100.0, 9999.0):
+            g_max = _max_gain(sample_avail)
+            self.assertGreaterEqual(g_max, 10)
+            state.resources.gold = sample_avail
+            ok_m, msg_m = exchange_citadel_resources(state, "gold", "salvage", g_max)
+            self.assertTrue(ok_m, f"Max gain {g_max} failed for avail {sample_avail}: {msg_m}")
+            self.assertGreaterEqual(state.resources.gold, 0.0)
+            self.assertLess(state.resources.gold, CITADEL_EXCHANGE_RATE + 1.0)
+
+        # 4. Every Citadel District has both a primary and secondary/sub material in base_cost
+        for did, ddef in CITADEL_DISTRICTS.items():
+            self.assertIn(ddef.primary_resource, ddef.base_cost, f"District {did} missing primary_resource in base_cost")
+            self.assertGreaterEqual(len(ddef.base_cost), 2, f"District {did} should have primary + sub material")
+
+        # 5. Static AST & source regression checks on campfire_dialog.py
+        camp_path = Path(__file__).resolve().parents[1] / "guild_crusade" / "ui" / "campfire_dialog.py"
+        camp_src = camp_path.read_text(encoding="utf-8")
+        camp_tree = ast.parse(camp_src, filename=str(camp_path))
+        top_funcs = {n.name: n for n in camp_tree.body if isinstance(n, ast.FunctionDef)}
+        self.assertIn("_build_material_cost_panel", top_funcs)
+        self.assertIn("_max_citadel_exchange_gain", top_funcs)
+
+        camp_cls = next(n for n in camp_tree.body if isinstance(n, ast.ClassDef) and n.name == "CampfireDialog")
+        methods = {n.name: n for n in camp_cls.body if isinstance(n, ast.FunctionDef)}
+
+        # _handle_citadel MUST accept *args so multi-arg actions like exchange_citadel_resources never crash
+        self.assertIsNotNone(methods["_handle_citadel"].args.vararg)
+
+        # _select_district MUST handle "arcane_exchange" without KeyError into CITADEL_DISTRICTS
+        sel_src = ast.get_source_segment(camp_src, methods["_select_district"]) or ""
+        self.assertIn('"arcane_exchange"', sel_src)
+
+        # Districts view uses 2-column grid & shows sub materials; Forge/Hero/District/Spire use _build_material_cost_panel
+        dist_src = ast.get_source_segment(camp_src, methods["_render_citadel_districts_view"]) or ""
+        self.assertIn("d_grid.addWidget(card, idx // 2, idx % 2)", dist_src)
+        self.assertIn("ddef.base_cost", dist_src)
+        self.assertIn("TEMPERING COST", camp_src)
+        self.assertIn("UPGRADE COST", camp_src)
+        self.assertIn("PROMOTION COST", camp_src)
+        self.assertIn("ASCENSION COST", camp_src)
+        self.assertIn("_set_exchange_source", methods)
+
 
 if __name__ == "__main__":
     unittest.main()

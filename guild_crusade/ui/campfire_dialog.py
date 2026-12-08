@@ -365,6 +365,152 @@ def _make_stat_chip(text: str, accent: str = "neutral") -> QLabel:
     return lbl
 
 
+_RESOURCE_UI_META: dict[str, tuple[str, str, str]] = {
+    "gold": ("🪙", "Gold", "#F6C85F"),
+    "grit": ("🔥", "Grit", "#E06C75"),
+    "insight": ("✦", "Insight", "#56D4E0"),
+    "salvage": ("◈", "Salvage", "#C084FC"),
+}
+
+
+def _max_citadel_exchange_gain(available: float, rate: float = CITADEL_EXCHANGE_RATE) -> int:
+    """Return the largest valid Arcane Exchange gain (>= 10) affordable from `available`, or 0."""
+    avail = max(0.0, float(available))
+    if rate <= 0.0:
+        return 0
+    gain = int((avail + 1.0) // rate) + 1
+    while gain >= 10 and int(round(gain * rate)) > avail + 1e-6:
+        gain -= 1
+    return gain if gain >= 10 else 0
+
+
+def _build_material_cost_panel(
+    resources: ResourceBundle,
+    cost_dict: dict[str, Any],
+    *,
+    title: str = "REQUIRED MATERIALS",
+    columns: int = 2,
+    primary_key: Optional[str] = None,
+) -> tuple[QFrame, bool]:
+    """Build a Forged-Slate material requirement card with canonical icons and Have/Need clarity."""
+    items: list[tuple[str, int]] = []
+    for rk, raw_val in cost_dict.items():
+        req = int(round(float(raw_val or 0)))
+        if req > 0:
+            items.append((rk, req))
+
+    short_count = 0
+    for rk, req in items:
+        if float(getattr(resources, rk, 0.0)) + 1e-6 < req:
+            short_count += 1
+    can_pay = short_count == 0
+
+    panel = QFrame()
+    panel.setStyleSheet(
+        "QFrame { background-color: #131A27; border: 1px solid #2A364F; border-radius: 9px; }"
+    )
+    pl = QVBoxLayout(panel)
+    pl.setContentsMargins(10, 8, 10, 9)
+    pl.setSpacing(7)
+
+    hdr_row = QHBoxLayout()
+    hdr_row.setSpacing(6)
+    hdr_lbl = QLabel(title)
+    hdr_lbl.setStyleSheet(
+        "font-size: 10px; font-weight: 800; color: #94A3B8; letter-spacing: 0.7px; "
+        "border: none; background: transparent;"
+    )
+    hdr_row.addWidget(hdr_lbl)
+    hdr_row.addStretch(1)
+    if can_pay:
+        hdr_row.addWidget(_make_stat_chip("✓ Ready", "emerald"))
+    else:
+        hdr_row.addWidget(_make_stat_chip(f"Short on {short_count}", "danger"))
+    pl.addLayout(hdr_row)
+
+    grid = QGridLayout()
+    grid.setContentsMargins(0, 0, 0, 0)
+    grid.setSpacing(6)
+    col_count = max(1, min(columns, len(items))) if items else 1
+
+    for idx, (rk, req) in enumerate(items):
+        icon, rname, rcol = _RESOURCE_UI_META.get(rk, ("•", rk.title(), "#CBD5E1"))
+        have_val = float(getattr(resources, rk, 0.0))
+        have_int = int(have_val)
+        ok_r = have_val + 1e-6 >= req
+        shortfall = max(0, req - have_int)
+        role_sfx = ""
+        if primary_key and len(items) > 1:
+            role_sfx = " · Primary" if rk == primary_key else " · Sub"
+
+        cell = QFrame()
+        if ok_r:
+            cell.setStyleSheet(
+                "QFrame { background-color: #182233; border: 1px solid #2E3E5A; border-radius: 7px; }"
+            )
+        else:
+            cell.setStyleSheet(
+                "QFrame { background-color: #24161C; border: 1px solid #7C3340; border-radius: 7px; }"
+            )
+        cell.setToolTip(
+            f"{icon} {rname}{role_sfx}: Need {req:,} • You have {have_int:,}"
+            + (" (Ready)" if ok_r else f" (Need {shortfall:,} more)")
+        )
+        cl = QVBoxLayout(cell)
+        cl.setContentsMargins(9, 6, 9, 6)
+        cl.setSpacing(2)
+
+        top_r = QHBoxLayout()
+        top_r.setSpacing(4)
+        name_lbl = QLabel(f"{icon} {rname}")
+        name_lbl.setStyleSheet(
+            f"font-size: 10.5px; font-weight: 700; color: {rcol}; border: none; background: transparent;"
+        )
+        top_r.addWidget(name_lbl)
+        if role_sfx:
+            tag_lbl = QLabel("PRI" if rk == primary_key else "SUB")
+            tag_lbl.setStyleSheet(
+                "font-size: 8.5px; font-weight: 800; color: #7C8CA6; letter-spacing: 0.4px; "
+                "border: none; background: transparent;"
+            )
+            top_r.addWidget(tag_lbl)
+        top_r.addStretch(1)
+        req_lbl = QLabel(f"{req:,}")
+        req_lbl.setStyleSheet(
+            f"font-size: 12px; font-weight: 800; color: {'#F8FAFC' if ok_r else '#FCA5A5'}; "
+            "border: none; background: transparent;"
+        )
+        top_r.addWidget(req_lbl)
+        cl.addLayout(top_r)
+
+        bot_r = QHBoxLayout()
+        bot_r.setSpacing(4)
+        have_lbl = QLabel(f"Have {have_int:,}")
+        have_lbl.setStyleSheet(
+            f"font-size: 9.5px; font-weight: 600; color: {'#94A3B8' if ok_r else '#CBD5E1'}; "
+            "border: none; background: transparent;"
+        )
+        bot_r.addWidget(have_lbl)
+        bot_r.addStretch(1)
+        if ok_r:
+            st_lbl = QLabel("✓")
+            st_lbl.setStyleSheet(
+                "font-size: 10px; font-weight: 800; color: #6BBF7A; border: none; background: transparent;"
+            )
+        else:
+            st_lbl = QLabel(f"-{shortfall:,}")
+            st_lbl.setStyleSheet(
+                "font-size: 9.5px; font-weight: 800; color: #E06C75; border: none; background: transparent;"
+            )
+        bot_r.addWidget(st_lbl)
+        cl.addLayout(bot_r)
+
+        grid.addWidget(cell, idx // col_count, idx % col_count)
+
+    pl.addLayout(grid)
+    return panel, can_pay
+
+
 def _reward_resource_names(reward_dict: Optional[dict[str, Any]]) -> list[str]:
     if not isinstance(reward_dict, dict):
         return []
@@ -3105,6 +3251,7 @@ class CampfireDialog(QDialog):
             state.citadel.active_party[0] if state.citadel.active_party else "vanguard"
         )
         self._selected_district_id: str = "hall_of_heroes"
+        self._exchange_source_res: str = "gold"
         self._selected_forge_relic_id: str = next(iter(RELICS.keys()))
         self._selected_wonder_id: str = GREAT_WONDERS[0].wonder_id
 
@@ -3453,9 +3600,17 @@ class CampfireDialog(QDialog):
 
     def _select_district(self, district_id: str) -> None:
         self._selected_district_id = district_id
-        self._status_message = f"Inspecting {CITADEL_DISTRICTS[district_id].name}."
+        if district_id == "arcane_exchange":
+            self._status_message = "Inspecting Citadel Arcane Exchange."
+        elif district_id in CITADEL_DISTRICTS:
+            self._status_message = f"Inspecting {CITADEL_DISTRICTS[district_id].name}."
         self._status_lbl.setText(self._status_message)
         self._render_citadel_tab()
+
+    def _set_exchange_source(self, source_res: str) -> None:
+        if source_res in ("gold", "insight"):
+            self._exchange_source_res = source_res
+            self._render_citadel_tab()
 
     def _select_wonder(self, wonder_id: str) -> None:
         self._selected_wonder_id = wonder_id
@@ -7674,34 +7829,32 @@ class CampfireDialog(QDialog):
 
         # Action Buttons with Clear Affordability Costs
         if not unlocked:
-            cost_row = QHBoxLayout()
-            cost_row.addWidget(_make_pill(f"{cdef.unlock_gold} Gold", "#F6C85F" if st.resources.gold >= cdef.unlock_gold else "#E06C75"))
-            cost_row.addWidget(_make_pill(f"{cdef.unlock_insight} Insight", "#56D4E0" if st.resources.insight >= cdef.unlock_insight else "#E06C75"))
-            cost_row.addStretch(1)
-            self._citadel_inspector_layout.addLayout(cost_row)
+            cost_panel, can_rec = _build_material_cost_panel(
+                st.resources,
+                {"gold": cdef.unlock_gold, "insight": cdef.unlock_insight},
+                title="RECRUIT COST",
+                columns=2,
+            )
+            self._citadel_inspector_layout.addWidget(cost_panel)
 
             rec_btn = QPushButton(f"Recruit {cdef.name}")
             rec_btn.setObjectName("primaryBtn")
-            rec_btn.setEnabled(st.resources.gold + 1e-6 >= cdef.unlock_gold and st.resources.insight + 1e-6 >= cdef.unlock_insight)
+            rec_btn.setEnabled(can_rec)
             rec_btn.clicked.connect(lambda _c=False, k=cid: self._handle_citadel(unlock_guild_class, k))
             self._citadel_inspector_layout.addWidget(rec_btn)
         else:
             if rank < HERO_MAX_RANK:
                 rc = hero_promotion_cost(rank)
-                cost_row = QHBoxLayout()
-                cost_row.addWidget(_make_pill(f"{rc['gold']} Gold", "#F6C85F" if st.resources.gold >= rc["gold"] else "#E06C75"))
-                cost_row.addWidget(_make_pill(f"{rc['grit']} Grit", "#E06C75" if st.resources.grit >= rc["grit"] else "#94A3B8"))
-                cost_row.addWidget(_make_pill(f"{rc['insight']} Insight", "#56D4E0" if st.resources.insight >= rc["insight"] else "#E06C75"))
-                cost_row.addStretch(1)
-                self._citadel_inspector_layout.addLayout(cost_row)
+                cost_panel, can_pro = _build_material_cost_panel(
+                    st.resources,
+                    rc,
+                    title=f"PROMOTION COST (RANK {rank + 1})",
+                    columns=2,
+                )
+                self._citadel_inspector_layout.addWidget(cost_panel)
 
                 pro_btn = QPushButton(f"⬆ Promote {cdef.name} to Rank {rank + 1}")
                 pro_btn.setObjectName("primaryBtn")
-                can_pro = (
-                    st.resources.gold + 1e-6 >= rc["gold"]
-                    and st.resources.grit + 1e-6 >= rc["grit"]
-                    and st.resources.insight + 1e-6 >= rc["insight"]
-                )
                 pro_btn.setEnabled(can_pro)
                 pro_btn.clicked.connect(lambda _c=False, k=cid: self._handle_citadel(promote_guild_class, k))
                 self._citadel_inspector_layout.addWidget(pro_btn)
@@ -7720,17 +7873,42 @@ class CampfireDialog(QDialog):
         hdr.setStyleSheet("font-size: 11.5px; font-weight: 800; color: #E7C87B; letter-spacing: 0.7px;")
         self._citadel_left_layout.addWidget(hdr)
 
-        res_meta = {
-            "gold": ("🪙 Gold", "#F6C85F"),
-            "grit": ("🔥 Grit", "#E06C75"),
-            "insight": ("✦ Insight", "#56D4E0"),
-            "salvage": ("◈ Salvage", "#C084FC"),
-        }
+        d_grid = QGridLayout()
+        d_grid.setContentsMargins(0, 0, 0, 0)
+        d_grid.setSpacing(8)
 
-        for did, ddef in CITADEL_DISTRICTS.items():
+        for idx, (did, ddef) in enumerate(CITADEL_DISTRICTS.items()):
             lvl = cit.districts.get(did, 1)
             selected = did == self._selected_district_id
             at_max = lvl >= ddef.max_level
+
+            # Order materials: Primary first, then Secondary (Sub) material(s)
+            ordered_mats: list[str] = []
+            if ddef.primary_resource in ddef.base_cost:
+                ordered_mats.append(ddef.primary_resource)
+            for rk in ddef.base_cost:
+                if rk not in ordered_mats:
+                    ordered_mats.append(rk)
+
+            mat_html_parts: list[str] = []
+            mat_plain_parts: list[str] = []
+            for m_idx, rk in enumerate(ordered_mats):
+                m_icon, m_name, m_col = _RESOURCE_UI_META.get(rk, ("•", rk.title(), "#CBD5E1"))
+                if m_idx == 0:
+                    mat_html_parts.append(f"<span style='color:{m_col};font-weight:800;'>{m_icon} {m_name}</span>")
+                    mat_plain_parts.append(f"{m_icon} {m_name} (Primary)")
+                else:
+                    mat_html_parts.append(
+                        f"<span style='color:#64748B;'>+</span> "
+                        f"<span style='color:{m_col};font-weight:700;'>{m_icon} {m_name}</span>"
+                    )
+                    mat_plain_parts.append(f"{m_icon} {m_name} (Sub)")
+            mats_html = " ".join(mat_html_parts)
+
+            can_upgrade = False
+            if not at_max:
+                dcost = district_upgrade_cost(did, lvl)
+                can_upgrade = all(float(getattr(st.resources, rk, 0.0)) + 1e-6 >= rv for rk, rv in dcost.items())
 
             card = _ClickableCard(lambda k=did: self._select_district(k))
             card.setProperty("class", "gameCardSelected" if selected else ("gameCardGold" if at_max else "gameCard"))
@@ -7738,49 +7916,61 @@ class CampfireDialog(QDialog):
                 build_rich_tooltip_html(
                     ddef.name,
                     subtitle=f"LEVEL {lvl} / {ddef.max_level}",
-                    bullets=[(ddef.stat_tag, "")],
+                    bullets=[
+                        (ddef.stat_tag, ""),
+                        ("Upgrade Materials: " + " + ".join(mat_plain_parts), ""),
+                    ],
                     description=ddef.subtitle,
                     accent_hex="#D4A853",
                 )
             )
             cl = QHBoxLayout(card)
-            cl.setContentsMargins(11, 8, 11, 8)
-            cl.setSpacing(11)
+            cl.setContentsMargins(10, 8, 10, 8)
+            cl.setSpacing(10)
 
             art = QLabel()
             art.setStyleSheet("border: none; background: transparent;")
-            art.setPixmap(load_pixmap("districts", did, 58, 58, border_radius=8, border_hex="#D4A853" if (selected or at_max) else "#4A5B7A"))
+            art.setPixmap(load_pixmap("districts", did, 50, 50, border_radius=8, border_hex="#D4A853" if (selected or at_max) else "#4A5B7A"))
             cl.addWidget(art)
 
             mc = QVBoxLayout()
-            mc.setSpacing(5)
+            mc.setSpacing(4)
 
             top_row = QHBoxLayout()
-            top_row.setSpacing(6)
+            top_row.setSpacing(5)
             t = QLabel(ddef.name)
-            t.setStyleSheet("font-weight: 800; font-size: 13px; color: #F8FAFC; border: none; background: transparent;")
+            t.setStyleSheet("font-weight: 800; font-size: 12px; color: #F8FAFC; border: none; background: transparent;")
             top_row.addWidget(t)
-            top_row.addWidget(_make_stat_chip(f"Lv {lvl}/{ddef.max_level}", "brass" if at_max else "neutral"))
             top_row.addStretch(1)
-            r_lbl, r_col = res_meta.get(ddef.primary_resource, (ddef.primary_resource.title(), "#CBD5E1"))
-            top_row.addWidget(_make_pill(r_lbl, r_col))
+            top_row.addWidget(_make_stat_chip(f"Lv {lvl}/{ddef.max_level}", "brass" if at_max else "neutral"))
             mc.addLayout(top_row)
 
-            bot_row = QHBoxLayout()
-            bot_row.setSpacing(8)
-            bot_row.addWidget(_make_stat_chip(ddef.stat_tag, "neutral"))
+            mat_row = QHBoxLayout()
+            mat_row.setSpacing(5)
+            mat_lbl = QLabel(mats_html)
+            mat_lbl.setTextFormat(Qt.TextFormat.RichText)
+            mat_lbl.setStyleSheet("font-size: 10px; border: none; background: transparent;")
+            mat_row.addWidget(mat_lbl)
+            mat_row.addStretch(1)
+            if at_max:
+                mat_row.addWidget(_make_stat_chip("MAX", "brass"))
+            elif can_upgrade:
+                mat_row.addWidget(_make_stat_chip("⬆ Ready", "emerald"))
+            mc.addLayout(mat_row)
+
             bar = QProgressBar()
-            bar.setFixedHeight(6)
+            bar.setFixedHeight(5)
             bar.setTextVisible(False)
             bar.setMaximum(max(1, ddef.max_level))
             bar.setValue(min(ddef.max_level, lvl))
-            bot_row.addWidget(bar, 1)
-            mc.addLayout(bot_row)
+            mc.addWidget(bar)
 
             cl.addLayout(mc, 1)
-            self._citadel_left_layout.addWidget(card)
+            d_grid.addWidget(card, idx // 2, idx % 2)
 
-        # Citadel Arcane Exchange (2.2:1 surplus Gold / Insight sink — dedicated painted art!)
+        self._citadel_left_layout.addLayout(d_grid)
+
+        # Citadel Arcane Exchange — pinned full-width card right beneath the 3x2 grid (always above the fold!)
         ex_selected = self._selected_district_id == "arcane_exchange"
         ex_card = _ClickableCard(lambda: self._select_district("arcane_exchange"))
         ex_card.setProperty("class", "gameCardSelected" if ex_selected else "gameCard")
@@ -7798,25 +7988,40 @@ class CampfireDialog(QDialog):
 
         ex_art = QLabel()
         ex_art.setStyleSheet("border: none; background: transparent;")
-        ex_art.setPixmap(load_pixmap("districts", "arcane_exchange", 58, 58, border_radius=8, border_hex="#D4A853" if ex_selected else "#4A5B7A"))
+        ex_art.setPixmap(load_pixmap("districts", "arcane_exchange", 52, 52, border_radius=8, border_hex="#D4A853" if ex_selected else "#4A5B7A"))
         el.addWidget(ex_art)
 
         ex_mc = QVBoxLayout()
-        ex_mc.setSpacing(5)
+        ex_mc.setSpacing(4)
         ex_top = QHBoxLayout()
         ex_top.setSpacing(6)
-        ex_t = QLabel("✦ Arcane Exchange")
-        ex_t.setStyleSheet("font-weight: 800; font-size: 13px; color: #E7C87B; border: none; background: transparent;")
+        ex_t = QLabel("✦ Citadel Arcane Exchange")
+        ex_t.setStyleSheet("font-weight: 800; font-size: 12.5px; color: #E7C87B; border: none; background: transparent;")
         ex_top.addWidget(ex_t)
         ex_top.addWidget(_make_stat_chip(f"{CITADEL_EXCHANGE_RATE:.1f} : 1 Rate", "brass"))
         ex_top.addStretch(1)
+        ex_max_gold = _max_citadel_exchange_gain(st.resources.gold)
+        ex_max_ins = _max_citadel_exchange_gain(st.resources.insight)
+        if ex_max_gold > 0 or ex_max_ins > 0:
+            ex_top.addWidget(_make_stat_chip("Open for Trade", "emerald"))
         ex_mc.addLayout(ex_top)
 
-        ex_pills = QHBoxLayout()
-        ex_pills.setSpacing(6)
-        ex_pills.addWidget(_make_stat_chip("Surplus Gold / Insight → Any Resource", "neutral"))
-        ex_pills.addStretch(1)
-        ex_mc.addLayout(ex_pills)
+        ex_sub = QLabel(
+            "<span style='color:#F6C85F;font-weight:700;'>🪙 Gold</span> "
+            "<span style='color:#64748B;'>/</span> "
+            "<span style='color:#56D4E0;font-weight:700;'>✦ Insight</span> "
+            "<span style='color:#94A3B8;'>→ Convert surpluses into</span> "
+            "<span style='color:#C084FC;font-weight:700;'>◈ Salvage</span>"
+            "<span style='color:#64748B;'>, </span>"
+            "<span style='color:#E06C75;font-weight:700;'>🔥 Grit</span>"
+            "<span style='color:#64748B;'>, </span>"
+            "<span style='color:#F6C85F;font-weight:700;'>🪙 Gold</span>"
+            "<span style='color:#64748B;'>, or </span>"
+            "<span style='color:#56D4E0;font-weight:700;'>✦ Insight</span>"
+        )
+        ex_sub.setTextFormat(Qt.TextFormat.RichText)
+        ex_sub.setStyleSheet("font-size: 10.5px; border: none; background: transparent;")
+        ex_mc.addWidget(ex_sub)
 
         el.addLayout(ex_mc, 1)
         self._citadel_left_layout.addWidget(ex_card)
@@ -7828,66 +8033,160 @@ class CampfireDialog(QDialog):
         if self._selected_district_id == "arcane_exchange":
             top = QHBoxLayout()
             art = QLabel()
-            art.setPixmap(load_pixmap("districts", "arcane_exchange", 84, 84, border_radius=10, border_hex="#D4A853"))
+            art.setStyleSheet("border: none; background: transparent;")
+            art.setPixmap(load_pixmap("districts", "arcane_exchange", 72, 72, border_radius=10, border_hex="#D4A853"))
             top.addWidget(art)
             mc = QVBoxLayout()
             mc.setSpacing(3)
+            hdr_r = QHBoxLayout()
+            hdr_r.setSpacing(6)
             t = QLabel("Citadel Arcane Exchange")
-            t.setStyleSheet("font-size: 16px; font-weight: 800; color: #E7C87B;")
-            sub = QLabel(f"Fixed Rate: {CITADEL_EXCHANGE_RATE:.1f} Surplus → 1.0 Target")
-            sub.setStyleSheet("font-size: 11px; color: #CBD5E1; font-weight: 700;")
+            t.setStyleSheet("font-size: 15px; font-weight: 800; color: #E7C87B;")
+            hdr_r.addWidget(t)
+            hdr_r.addStretch(1)
+            hdr_r.addWidget(_make_stat_chip(f"{CITADEL_EXCHANGE_RATE:.1f} : 1", "brass"))
+            mc.addLayout(hdr_r)
             d = QLabel(
-                "Channel late-campaign Gold or Insight surpluses into scarce resources. "
-                "Outpost Caravan Trades always give better rates, while the Exchange prevents dead stockpiles."
+                "Convert late-campaign Gold or Insight surpluses into scarce materials. "
+                "Outpost Caravans always offer better rates."
             )
             d.setWordWrap(True)
             d.setStyleSheet("font-size: 11px; color: #CBD5E1;")
-            mc.addWidget(t)
-            mc.addWidget(sub)
             mc.addWidget(d)
             top.addLayout(mc, 1)
             self._citadel_inspector_layout.addLayout(top)
 
-            res_meta = {
-                "gold": ("Gold", "#F6C85F"),
-                "grit": ("Grit", "#E06C75"),
-                "insight": ("Insight", "#56D4E0"),
-                "salvage": ("Salvage", "#C084FC"),
-            }
-            for src_key, src_title, targets in (
-                ("gold", "Spend Surplus Gold", ("salvage", "grit", "insight")),
-                ("insight", "Spend Surplus Insight", ("salvage", "grit", "gold")),
-            ):
-                sec = QFrame()
-                sec.setProperty("class", "gameCard")
-                sl = QVBoxLayout(sec)
-                sl.setContentsMargins(10, 9, 10, 9)
-                sl.setSpacing(6)
-                have_src = int(getattr(st.resources, src_key, 0.0))
-                shdr = QLabel(f"{src_title}  (Available: {have_src:,} {res_meta[src_key][0]})")
-                shdr.setStyleSheet(f"font-size: 11.5px; font-weight: 800; color: {res_meta[src_key][1]};")
-                sl.addWidget(shdr)
+            # Live 4-Resource Stockpile Strip
+            bal_row = QHBoxLayout()
+            bal_row.setSpacing(6)
+            for rk in ("gold", "grit", "insight", "salvage"):
+                icon, rname, rcol = _RESOURCE_UI_META[rk]
+                val = int(getattr(st.resources, rk, 0.0))
+                tile = QFrame()
+                tile.setStyleSheet(
+                    "QFrame { background-color: #131A27; border: 1px solid #2A364F; border-radius: 7px; }"
+                )
+                tl = QVBoxLayout(tile)
+                tl.setContentsMargins(6, 5, 6, 5)
+                tl.setSpacing(1)
+                n_lbl = QLabel(f"{icon} {rname}")
+                n_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                n_lbl.setStyleSheet(f"font-size: 9.5px; font-weight: 700; color: {rcol}; border: none; background: transparent;")
+                v_lbl = QLabel(f"{val:,}")
+                v_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                v_lbl.setStyleSheet("font-size: 11.5px; font-weight: 800; color: #F8FAFC; border: none; background: transparent;")
+                tl.addWidget(n_lbl)
+                tl.addWidget(v_lbl)
+                bal_row.addWidget(tile, 1)
+            self._citadel_inspector_layout.addLayout(bal_row)
 
-                for dst_key in targets:
-                    dst_name, dst_col = res_meta[dst_key]
-                    row = QHBoxLayout()
-                    row.setSpacing(6)
-                    lbl = QLabel(f"→ {dst_name}")
-                    lbl.setStyleSheet(f"font-size: 11.5px; font-weight: 700; color: {dst_col}; min-width: 68px;")
-                    row.addWidget(lbl)
-                    for gain in (100, 500):
-                        cost_amt = int(round(gain * CITADEL_EXCHANGE_RATE))
-                        b = QPushButton(f"-{cost_amt:,} → +{gain}")
-                        b.setEnabled(getattr(st.resources, src_key, 0.0) + 1e-6 >= cost_amt)
-                        b.clicked.connect(
-                            lambda _c=False, f=src_key, t_r=dst_key, g=gain: self._handle_citadel(
-                                exchange_citadel_resources, f, t_r, g
-                            )
+            # Source Toggle Bar (Spend Gold vs Spend Insight)
+            src_key = self._exchange_source_res if self._exchange_source_res in ("gold", "insight") else "gold"
+            tog_row = QHBoxLayout()
+            tog_row.setSpacing(6)
+            for s_key in ("gold", "insight"):
+                s_icon, s_name, _s_col = _RESOURCE_UI_META[s_key]
+                have_s = int(getattr(st.resources, s_key, 0.0))
+                tb = QPushButton(f"{s_icon} Spend {s_name} ({have_s:,})")
+                if src_key == s_key:
+                    tb.setObjectName("subTabActive")
+                tb.clicked.connect(lambda _c=False, sk=s_key: self._set_exchange_source(sk))
+                tog_row.addWidget(tb, 1)
+            self._citadel_inspector_layout.addLayout(tog_row)
+
+            # 3 Spacious Target Rows for Selected Source (Zero Scroll!)
+            src_icon, src_name, src_col = _RESOURCE_UI_META[src_key]
+            have_src = float(getattr(st.resources, src_key, 0.0))
+            have_src_int = int(have_src)
+            max_gain = _max_citadel_exchange_gain(have_src, CITADEL_EXCHANGE_RATE)
+            max_cost = int(round(max_gain * CITADEL_EXCHANGE_RATE)) if max_gain >= 10 else 0
+            targets = ("salvage", "grit", "insight") if src_key == "gold" else ("salvage", "grit", "gold")
+
+            desk = QFrame()
+            desk.setStyleSheet(
+                "QFrame { background-color: #131A27; border: 1px solid #2A364F; border-radius: 9px; }"
+            )
+            dl = QVBoxLayout(desk)
+            dl.setContentsMargins(10, 9, 10, 10)
+            dl.setSpacing(8)
+
+            dhdr = QHBoxLayout()
+            dhdr_lbl = QLabel(f"CONVERT {src_icon} {src_name.upper()} INTO:")
+            dhdr_lbl.setStyleSheet(
+                f"font-size: 10px; font-weight: 800; color: {src_col}; letter-spacing: 0.7px; "
+                "border: none; background: transparent;"
+            )
+            dhdr.addWidget(dhdr_lbl)
+            dhdr.addStretch(1)
+            min_cost = int(round(10 * CITADEL_EXCHANGE_RATE))
+            dhdr.addWidget(_make_stat_chip(f"Min: -{min_cost} → +10", "neutral"))
+            dl.addLayout(dhdr)
+
+            for dst_key in targets:
+                dst_icon, dst_name, dst_col = _RESOURCE_UI_META[dst_key]
+                have_dst = int(getattr(st.resources, dst_key, 0.0))
+
+                row_card = QFrame()
+                row_card.setStyleSheet(
+                    "QFrame { background-color: #182233; border: 1px solid #2E3E5A; border-radius: 7px; }"
+                )
+                rl = QVBoxLayout(row_card)
+                rl.setContentsMargins(9, 7, 9, 8)
+                rl.setSpacing(6)
+
+                rtop = QHBoxLayout()
+                rtop.setSpacing(6)
+                lbl = QLabel(f"→  {dst_icon} {dst_name}")
+                lbl.setStyleSheet(
+                    f"font-size: 12px; font-weight: 800; color: {dst_col}; border: none; background: transparent;"
+                )
+                rtop.addWidget(lbl)
+                rtop.addStretch(1)
+                h_lbl = QLabel(f"Have {have_dst:,}")
+                h_lbl.setStyleSheet(
+                    "font-size: 10px; font-weight: 600; color: #94A3B8; border: none; background: transparent;"
+                )
+                rtop.addWidget(h_lbl)
+                rl.addLayout(rtop)
+
+                brow = QHBoxLayout()
+                brow.setSpacing(6)
+                for gain in (100, 500):
+                    cost_amt = int(round(gain * CITADEL_EXCHANGE_RATE))
+                    b = QPushButton(f"+{gain:,}  (-{cost_amt:,})")
+                    b.setEnabled(have_src + 1e-6 >= cost_amt)
+                    b.setToolTip(
+                        f"Spend {cost_amt:,} {src_name} ({have_src_int:,} → {max(0, have_src_int - cost_amt):,})\n"
+                        f"Receive +{gain:,} {dst_name} ({have_dst:,} → {have_dst + gain:,})"
+                    )
+                    b.clicked.connect(
+                        lambda _c=False, f=src_key, t_r=dst_key, g=gain: self._handle_citadel(
+                            exchange_citadel_resources, f, t_r, g
                         )
-                        row.addWidget(b, 1)
-                    sl.addLayout(row)
-                self._citadel_inspector_layout.addWidget(sec)
+                    )
+                    brow.addWidget(b, 1)
 
+                b_max = QPushButton(f"Max +{max_gain:,}" if max_gain >= 10 else "Max (—)")
+                b_max.setObjectName("primaryBtn" if max_gain >= 10 else "")
+                b_max.setEnabled(max_gain >= 10)
+                if max_gain >= 10:
+                    b_max.setToolTip(
+                        f"Spend {max_cost:,} {src_name} ({have_src_int:,} → {max(0, have_src_int - max_cost):,})\n"
+                        f"Receive +{max_gain:,} {dst_name} ({have_dst:,} → {have_dst + max_gain:,})"
+                    )
+                    b_max.clicked.connect(
+                        lambda _c=False, f=src_key, t_r=dst_key, g=max_gain: self._handle_citadel(
+                            exchange_citadel_resources, f, t_r, g
+                        )
+                    )
+                else:
+                    b_max.setToolTip(f"Requires at least {min_cost:,} {src_name} for the minimum +10 {dst_name} trade.")
+                brow.addWidget(b_max, 1)
+
+                rl.addLayout(brow)
+                dl.addWidget(row_card)
+
+            self._citadel_inspector_layout.addWidget(desk)
             self._citadel_inspector_layout.addStretch(1)
             return
 
@@ -7895,24 +8194,50 @@ class CampfireDialog(QDialog):
         ddef = CITADEL_DISTRICTS[did]
         lvl = st.citadel.districts.get(did, 1)
 
+        # Build Primary + Sub material display list
+        ordered_mats: list[str] = []
+        if ddef.primary_resource in ddef.base_cost:
+            ordered_mats.append(ddef.primary_resource)
+        for rk in ddef.base_cost:
+            if rk not in ordered_mats:
+                ordered_mats.append(rk)
+
         top = QHBoxLayout()
         art = QLabel()
-        art.setPixmap(load_pixmap("districts", did, 84, 84, border_radius=10, border_hex="#F6C85F"))
+        art.setStyleSheet("border: none; background: transparent;")
+        art.setPixmap(load_pixmap("districts", did, 80, 80, border_radius=10, border_hex="#D4A853"))
         top.addWidget(art)
         mc = QVBoxLayout()
         mc.setSpacing(3)
         t = QLabel(ddef.name)
-        t.setStyleSheet("font-size: 16px; font-weight: 800; color: #F6C85F;")
+        t.setStyleSheet("font-size: 16px; font-weight: 800; color: #E7C87B;")
         sub = QLabel(f"Level {lvl} of {ddef.max_level}")
-        sub.setStyleSheet("font-size: 11px; color: #56D4E0; font-weight: 700;")
+        sub.setStyleSheet("font-size: 11px; color: #CBD5E1; font-weight: 700;")
         d = QLabel(ddef.subtitle)
         d.setWordWrap(True)
-        d.setStyleSheet("font-size: 11px; color: #CBD5E1;")
+        d.setStyleSheet("font-size: 11px; color: #94A3B8;")
         mc.addWidget(t)
         mc.addWidget(sub)
         mc.addWidget(d)
         top.addLayout(mc, 1)
         self._citadel_inspector_layout.addLayout(top)
+
+        # Explicit Primary & Sub Material Strip
+        mat_parts: list[str] = []
+        for m_i, rk in enumerate(ordered_mats):
+            m_ic, m_nm, m_col = _RESOURCE_UI_META.get(rk, ("•", rk.title(), "#CBD5E1"))
+            role_lbl = "Primary" if m_i == 0 else "Sub"
+            mat_parts.append(
+                f"<span style='color:#94A3B8;'>{role_lbl}:</span> "
+                f"<span style='color:{m_col};font-weight:800;'>{m_ic} {m_nm}</span>"
+            )
+        mat_strip = QLabel("   •   ".join(mat_parts))
+        mat_strip.setTextFormat(Qt.TextFormat.RichText)
+        mat_strip.setStyleSheet(
+            "font-size: 10.5px; background: #131A27; border: 1px solid #2A364F; "
+            "border-radius: 7px; padding: 5px 9px;"
+        )
+        self._citadel_inspector_layout.addWidget(mat_strip)
 
         cur_lines = _district_bonus_lines(did, lvl)
         nxt_lines = _district_bonus_lines(did, min(ddef.max_level, lvl + 1))
@@ -7935,21 +8260,26 @@ class CampfireDialog(QDialog):
 
         if lvl < ddef.max_level:
             cost_dict = district_upgrade_cost(did, lvl)
-            crow = QHBoxLayout()
+            ordered_cost = {rk: cost_dict[rk] for rk in ordered_mats if rk in cost_dict}
             for rk, rv in cost_dict.items():
-                have = getattr(st.resources, rk, 0.0)
-                crow.addWidget(_make_pill(f"{int(rv)} {rk.title()}", "#6BBF7A" if have + 1e-6 >= rv else "#E06C75"))
-            crow.addStretch(1)
-            self._citadel_inspector_layout.addLayout(crow)
+                if rk not in ordered_cost:
+                    ordered_cost[rk] = rv
+            cost_panel, can_pay = _build_material_cost_panel(
+                st.resources,
+                ordered_cost,
+                title=f"UPGRADE COST (LEVEL {lvl + 1})",
+                columns=2,
+                primary_key=ddef.primary_resource,
+            )
+            self._citadel_inspector_layout.addWidget(cost_panel)
 
-            can_pay = all(getattr(st.resources, rk, 0.0) + 1e-6 >= rv for rk, rv in cost_dict.items())
             up_btn = QPushButton(f"⬆ Upgrade {ddef.name} to Level {lvl + 1}")
             up_btn.setObjectName("primaryBtn")
             up_btn.setEnabled(can_pay)
             up_btn.clicked.connect(lambda _c=False, k=did: self._handle_citadel(upgrade_district, k))
             self._citadel_inspector_layout.addWidget(up_btn)
         else:
-            self._citadel_inspector_layout.addWidget(_make_pill("★ MAXIMUM LEVEL REACHED", "#F6C85F"))
+            self._citadel_inspector_layout.addWidget(_make_stat_chip("★ MAXIMUM LEVEL REACHED", "brass"))
 
         self._citadel_inspector_layout.addStretch(1)
 
@@ -8160,53 +8490,51 @@ class CampfireDialog(QDialog):
             frac_note.setStyleSheet("font-size: 10px; color: #94A3B8;")
             self._citadel_inspector_layout.addWidget(frac_note)
 
-        # Active vs Blueprint status clarity
-        status_banner = QLabel(
-            "✓ CURRENTLY EQUIPPED — Tempering immediately boosts your active squad stats on this Expedition right now."
-            if is_eq
-            else "📦 PERMANENT BLUEPRINT — Not in your current pack; tempering permanently boosts this Relic's base stats every time you draft or buy it."
+        # Active vs Blueprint status clarity + compact Lifecycle hover tooltip
+        status_row = QHBoxLayout()
+        status_row.setSpacing(6)
+        status_chip = _make_stat_chip(
+            "✓ Equipped — Boosts Active Squad" if is_eq else "📦 Blueprint — Permanent Upgrade",
+            "brass" if is_eq else "neutral",
         )
-        status_banner.setWordWrap(True)
-        status_banner.setStyleSheet(
-            "font-size: 10.5px; font-weight: 600; padding: 6px 8px; border-radius: 6px; "
-            + (
-                "color: #FDE68A; background: #262012; border: 1px solid #8A6D2F;"
-                if is_eq
-                else "color: #BAE6FD; background: #12212E; border: 1px solid #2A5B7A;"
+        status_chip.setToolTip(
+            "Currently equipped on this Expedition — tempering immediately increases your squad's live stats."
+            if is_eq
+            else "Not in your current expedition pack — tempering permanently raises this Relic's power every time you draft or buy it."
+        )
+        status_row.addWidget(status_chip)
+        status_row.addStretch(1)
+        life_chip = _make_stat_chip("ℹ Lifecycle Rules", "neutral")
+        life_chip.setToolTip(
+            build_rich_tooltip_html(
+                "Relic Temper Lifecycle",
+                subtitle="PERMANENT CITADEL PROGRESSION",
+                bullets=[
+                    ("Temper Tiers NEVER reset across defeats or Continents.", ""),
+                    ("On defeat: top 50% highest-rarity Expedition Relics (min 2) are kept; the rest dismantle into Insight & Salvage.", ""),
+                    ("Clearing Region 5 lets you carry 1 owned Relic to the next Continent; re-acquiring any Relic equips it at its permanent Temper Tier.", ""),
+                ],
+                accent_hex="#D4A853",
             )
         )
-        self._citadel_inspector_layout.addWidget(status_banner)
-
-        note = QLabel(
-            "Lifecycle Rule: Relic Forge Temper Tiers NEVER reset. On defeat, your top 50% highest-rarity Expedition Relics (min 2) "
-            "are kept and the rest dismantle into Insight & Salvage. Clearing Region 5 lets you carry 1 owned Relic into the next "
-            "Continent while all others retire cleanly — re-acquiring any Relic equips it at its permanent Temper Tier."
-        )
-        note.setWordWrap(True)
-        note.setStyleSheet("font-size: 10.5px; color: #94A3B8;")
-        self._citadel_inspector_layout.addWidget(note)
+        status_row.addWidget(life_chip)
+        self._citadel_inspector_layout.addLayout(status_row)
 
         if tier < MAX_RELIC_FORGE_TIER:
             cost = relic_temper_cost(rid, tier)
-            cgrid = QGridLayout()
-            cgrid.setContentsMargins(0, 0, 0, 0)
-            cgrid.setSpacing(6)
-            cost_specs = (
-                ("salvage", "Salvage", "#C084FC"),
-                ("grit", "Grit", "#6BBF7A"),
-                ("gold", "Gold", "#F6C85F"),
-                ("insight", "Insight", "#56D4E0"),
+            ordered_cost = {
+                "salvage": int(cost.get("salvage", 0)),
+                "grit": int(cost.get("grit", 0)),
+                "gold": int(cost.get("gold", 0)),
+                "insight": int(cost.get("insight", 0)),
+            }
+            cost_panel, can_pay = _build_material_cost_panel(
+                st.resources,
+                ordered_cost,
+                title=f"TEMPERING COST (TIER {tier + 1})",
+                columns=2,
             )
-            can_pay = True
-            for idx, (rk, rlbl, rcol) in enumerate(cost_specs):
-                req = int(cost.get(rk, 0))
-                if req <= 0:
-                    continue
-                ok_r = getattr(st.resources, rk, 0.0) + 1e-6 >= req
-                if not ok_r:
-                    can_pay = False
-                cgrid.addWidget(_make_pill(f"{req:,} {rlbl}", rcol if ok_r else "#E06C75"), idx // 2, idx % 2)
-            self._citadel_inspector_layout.addLayout(cgrid)
+            self._citadel_inspector_layout.addWidget(cost_panel)
 
             btn = QPushButton(f"⬆ Temper {rdef.name} to Tier {tier + 1}")
             btn.setObjectName("primaryBtn")
@@ -8214,7 +8542,7 @@ class CampfireDialog(QDialog):
             btn.clicked.connect(lambda _c=False, k=rid: self._handle_citadel(temper_relic, k))
             self._citadel_inspector_layout.addWidget(btn)
         else:
-            self._citadel_inspector_layout.addWidget(_make_pill("★ MAXIMUM TEMPER TIER REACHED (+75%)", "#F6C85F"))
+            self._citadel_inspector_layout.addWidget(_make_stat_chip("★ MAXIMUM TEMPER TIER REACHED (+75%)", "brass"))
 
         self._citadel_inspector_layout.addStretch(1)
 
@@ -8379,21 +8707,20 @@ class CampfireDialog(QDialog):
                 )
                 self._citadel_inspector_layout.addWidget(lock_pill)
             else:
-                cost_lbl = QLabel(
-                    f"Tier {spire_tier + 1} Cost:\n"
-                    f"• {scost['gold']:,} Gold   • {scost['salvage']:,} Salvage\n"
-                    f"• {scost['grit']:,} Grit   • {scost['insight']:,} Insight"
+                spire_cost_ordered = {
+                    "gold": scost["gold"],
+                    "salvage": scost["salvage"],
+                    "grit": scost["grit"],
+                    "insight": scost["insight"],
+                }
+                cost_panel, can_ascend = _build_material_cost_panel(
+                    st.resources,
+                    spire_cost_ordered,
+                    title=f"ASCENSION COST (TIER {spire_tier + 1})",
+                    columns=2,
                 )
-                cost_lbl.setStyleSheet("font-size: 12px; color: #F8FAFC; font-weight: 600;")
-                self._citadel_inspector_layout.addWidget(cost_lbl)
+                self._citadel_inspector_layout.addWidget(cost_panel)
 
-                need_bundle = ResourceBundle(
-                    gold=float(scost["gold"]),
-                    salvage=float(scost["salvage"]),
-                    grit=float(scost["grit"]),
-                    insight=float(scost["insight"]),
-                )
-                can_ascend = st.resources.can_afford(need_bundle)
                 btn = QPushButton(f"Ascend Eternal Spire (Tier {spire_tier + 1})")
                 btn.setObjectName("primaryBtn")
                 btn.setEnabled(can_ascend)
@@ -8443,8 +8770,8 @@ class CampfireDialog(QDialog):
 
         self._citadel_inspector_layout.addStretch(1)
 
-    def _handle_citadel(self, fn: Callable[[CampaignState, str], tuple[bool, str]], key: str) -> None:
-        _, msg = fn(self._state, key)
+    def _handle_citadel(self, fn: Callable[..., tuple[bool, str]], *args: Any) -> None:
+        _, msg = fn(self._state, *args)
         self._persist_and_refresh(msg)
 
     def _handle_wonder(self, wonder_id: str, amount: int) -> None:
