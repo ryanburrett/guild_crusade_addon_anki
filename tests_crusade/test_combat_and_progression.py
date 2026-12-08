@@ -717,6 +717,37 @@ class TestCombatAndProgression(unittest.TestCase):
         # Dismantled relic's permanent Forge Tier stays untouched!
         self.assertEqual(state.citadel.forged_relic_levels["whetstone_charm"], 1)
 
+    def test_continent_complete_report_retires_relics_and_preserves_forge(self) -> None:
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+
+        state.continent.expedition_relics = ["aether_furnace", "whetstone_charm"]
+        state.citadel.discovered_relics = ["aether_furnace", "whetstone_charm"]
+        state.citadel.forged_relic_levels = {"aether_furnace": 3}
+        state.continent.cards_in_continent = 1250
+
+        debug_advance_stage(state, cfg, whole_continent=True)
+        self.assertEqual(state.continent.number, 2)
+        self.assertEqual(state.continent.expedition_relics, [])
+        self.assertIsNotNone(state.active_node_offer)
+        assert state.active_node_offer is not None
+        self.assertEqual(state.active_node_offer["kind"], "continent_complete")
+        self.assertEqual(state.active_node_offer["prev_continent_number"], 1)
+        self.assertEqual(state.active_node_offer["next_continent_number"], 2)
+        self.assertEqual(state.active_node_offer["retired_relics"], ["aether_furnace", "whetstone_charm"])
+        self.assertEqual(state.active_node_offer["cards_reviewed"], 1250)
+        # Permanent Forge Temper Tier & Blueprints remain untouched!
+        self.assertEqual(state.citadel.forged_relic_levels["aether_furnace"], 3)
+        self.assertIn("aether_furnace", state.citadel.discovered_relics)
+
+        # Acknowledging clears the End-of-Continent screen
+        from guild_crusade.engine.world import resolve_node_choice
+        ok, msg = resolve_node_choice(state, "continue", cfg)
+        self.assertTrue(ok, msg)
+        self.assertIsNone(state.active_node_offer)
+
 
 if __name__ == "__main__":
     unittest.main()

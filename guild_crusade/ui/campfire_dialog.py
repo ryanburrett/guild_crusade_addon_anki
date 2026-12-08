@@ -1075,8 +1075,8 @@ class CampfireDialog(QDialog):
             self._decision_layout.addWidget(rh)
 
             r_rule = QLabel(
-                "Carried across Regions 1–5 • On defeat: top 50% highest-rarity (min 2) are KEPT; "
-                "rest dismantle into Insight & Salvage • Forge Temper Tiers never reset."
+                "Carried across Regions 1–5 • On defeat: top 50% highest-rarity (min 2) are KEPT & rest dismantle • "
+                "Full pack resets on new Continent • Forge Temper Tiers never reset."
             )
             r_rule.setWordWrap(True)
             r_rule.setStyleSheet("font-size: 10px; color: #94A3B8; margin-bottom: 2px;")
@@ -1180,6 +1180,8 @@ class CampfireDialog(QDialog):
             art_lbl.setPixmap(load_pixmap("bosses", offer.get("biome_id", cont.region.biome_id), 64, 64, border_radius=8, border_hex="#F6C85F"))
         elif kind == "region_defeat":
             art_lbl.setPixmap(load_pixmap("emblems", "defeat_banner", 58, 58, border_radius=8, border_hex="#E06C75"))
+        elif kind == "continent_complete":
+            art_lbl.setPixmap(load_pixmap("emblems", "atlas_monument", 62, 62, border_radius=8, border_hex="#F6C85F"))
         else:
             em = {"outpost": "node_outpost", "skirmish": "node_skirmish", "shrine": "node_shrine", "convoy": "node_convoy"}.get(str(kind), "node_start")
             art_lbl.setPixmap(load_pixmap("emblems", em, 50, 50, border_radius=8, border_hex="#F6C85F"))
@@ -1479,6 +1481,129 @@ class CampfireDialog(QDialog):
             stay_btn = QPushButton("View Refreshed Region Map")
             stay_btn.clicked.connect(lambda _c=False: self._on_node_action("continue", goto_citadel=False))
             self._decision_layout.addWidget(stay_btn)
+
+        elif kind == "continent_complete":
+            next_num = int(offer.get("next_continent_number", (cont.number if cont else 2)))
+            next_name = str(offer.get("next_continent_name", cont.name if cont else f"Continent {next_num}"))
+            prev_num = int(offer.get("prev_continent_number", max(1, next_num - 1)))
+            mon_name = str(offer.get("monument_name", "Continent Monument"))
+            mon_passive = str(offer.get("monument_passive", "Permanent +4% All Yields, +2 ATK & +8 HP."))
+            retired_ids = [r for r in offer.get("retired_relics", []) if r in RELICS]
+
+            top_pills = QHBoxLayout()
+            top_pills.addWidget(_make_pill(f"★ {mon_name}", "#F6C85F"))
+            top_pills.addWidget(_make_pill("+4% All Yields", "#56D4E0"))
+            top_pills.addWidget(_make_pill("+2 ATK / +8 HP", "#6BBF7A"))
+            top_pills.addWidget(_make_pill("♥ Squad Healed 100%", "#6BBF7A"))
+            top_pills.addStretch(1)
+            self._decision_layout.addLayout(top_pills)
+
+            # End-of-Continent Chronicle & Transition Report Card
+            chron = QFrame()
+            chron.setProperty("class", "gameCard")
+            clay = QVBoxLayout(chron)
+            clay.setContentsMargins(10, 9, 10, 9)
+            clay.setSpacing(6)
+
+            ch_hdr = QLabel(f"CONTINENT {prev_num} CHRONICLE — MONUMENT, RELIC RESET & NEXT VOYAGE")
+            ch_hdr.setStyleSheet("font-size: 11px; font-weight: 800; color: #F6C85F; letter-spacing: 0.4px;")
+            clay.addWidget(ch_hdr)
+
+            # 1. Continent Summary Stats
+            stats_row = QHBoxLayout()
+            stats_row.setSpacing(5)
+            stats_row.addWidget(_make_pill(f"Cards: {int(offer.get('cards_reviewed', 0)):,}", "#E2E8F0"))
+            stats_row.addWidget(_make_pill(f"Overdue: {int(offer.get('overdue_cleared', 0)):,}", "#C084FC"))
+            stats_row.addWidget(_make_pill(f"Turns: {int(offer.get('turns_taken', 0))}", "#56D4E0"))
+            stats_row.addWidget(_make_pill(f"Resets: {int(offer.get('resets_in_continent', 0))}", "#FF8A4C"))
+            stats_row.addStretch(1)
+            clay.addLayout(stats_row)
+
+            mon_lbl = QLabel(f"🏛 Monument Erected: {mon_name} — {mon_passive}")
+            mon_lbl.setWordWrap(True)
+            mon_lbl.setStyleSheet("font-size: 11px; font-weight: 700; color: #FDE68A;")
+            clay.addWidget(mon_lbl)
+
+            # 2. Explicit Between-Continent Expedition Relic Reset Section
+            ret_hdr = QLabel(
+                f"🎒 EXPEDITION RELICS RESET FOR CONTINENT {next_num} ({len(retired_ids)} Retired from Pack):"
+            )
+            ret_hdr.setWordWrap(True)
+            ret_hdr.setStyleSheet("font-size: 11px; font-weight: 800; color: #FF8A4C; margin-top: 2px;")
+            clay.addWidget(ret_hdr)
+
+            if retired_ids:
+                rgrid = QGridLayout()
+                rgrid.setSpacing(5)
+                for idx, rid in enumerate(retired_ids):
+                    rdef = RELICS[rid]
+                    rcol = RARITY_COLORS.get(rdef.rarity, "#CBD5E1")
+                    rtier = int(st.citadel.forged_relic_levels.get(rid, 0))
+                    chip = QFrame()
+                    chip.setStyleSheet("background: #231B14; border: 1px solid #8A6D2F; border-radius: 6px;")
+                    chl = QHBoxLayout(chip)
+                    chl.setContentsMargins(5, 3, 6, 3)
+                    chl.setSpacing(5)
+                    cic = QLabel()
+                    cic.setPixmap(load_pixmap("relics", rid, 22, 22, border_radius=4))
+                    chl.addWidget(cic)
+                    t_sfx = f" (T{rtier} Forge Kept)" if rtier > 0 else " (Blueprint Kept)"
+                    clbl = QLabel(f"{rdef.name}{t_sfx}")
+                    clbl.setStyleSheet(f"font-size: 10.5px; font-weight: 700; color: {rcol};")
+                    chl.addWidget(clbl)
+                    rgrid.addWidget(chip, idx // 2, idx % 2)
+                clay.addLayout(rgrid)
+            else:
+                r_none = QLabel("No carried Expedition Relics were retired on this Continent.")
+                r_none.setStyleSheet("font-size: 11px; color: #94A3B8;")
+                clay.addWidget(r_none)
+
+            ret_note = QLabel(
+                f"Carried Expedition Relics reset automatically between Continents so Continent {next_num} begins "
+                f"with a fresh pack (0 Relics). All Discovered Blueprints & Relic Forge Temper Tiers (T0–T5) "
+                f"stay 100% permanent — whenever you draft or buy them again, they equip at their full Temper Tier."
+            )
+            ret_note.setWordWrap(True)
+            ret_note.setStyleSheet("font-size: 10.5px; color: #CBD5E1;")
+            clay.addWidget(ret_note)
+
+            # 3. Guided Escalation Preview for Next Continent
+            prev_sc = float(offer.get("prev_scale", 1.0))
+            next_sc = float(offer.get("next_scale", cont.difficulty_scale if cont else 1.15))
+            eval_note = str(offer.get("eval_note", ""))
+            esc_lbl = QLabel(
+                f"🧭 NEXT FRONTIER — Continent {next_num}: {next_name}\n"
+                f"Difficulty Scale: {prev_sc:.2f}× → {next_sc:.2f}×  •  {eval_note}"
+            )
+            esc_lbl.setWordWrap(True)
+            esc_lbl.setStyleSheet(
+                "font-size: 10.5px; color: #BAE6FD; background: #12212E; "
+                "border: 1px solid #2A5B7A; border-radius: 6px; padding: 6px 8px; margin-top: 2px;"
+            )
+            clay.addWidget(esc_lbl)
+
+            # 4. Permanently Preserved Checklist
+            keep_lbl = QLabel(
+                "✓ PERMANENTLY CARRIED FORWARD:\n"
+                "  • All Relic Forge Temper Tiers (T0–T5) & Discovered Relic Blueprints.\n"
+                "  • All Hero Ranks, Citadel Districts, Great Wonders, Eternal Spire, Mythic Heirlooms & Monuments."
+            )
+            keep_lbl.setWordWrap(True)
+            keep_lbl.setStyleSheet(
+                "font-size: 10.5px; color: #A7F3D0; background: #10241D; "
+                "border: 1px solid #2A5C48; border-radius: 6px; padding: 6px 8px;"
+            )
+            clay.addWidget(keep_lbl)
+            self._decision_layout.addWidget(chron)
+
+            cit_btn = QPushButton("🏰 Open Citadel && Upgrade Before Sailing →")
+            cit_btn.setObjectName("primaryBtn")
+            cit_btn.clicked.connect(lambda _c=False: self._on_node_action("continue", goto_citadel=True))
+            self._decision_layout.addWidget(cit_btn)
+
+            sail_btn = QPushButton(f"⛵ Set Sail for Continent {next_num}: {next_name} →")
+            sail_btn.clicked.connect(lambda _c=False: self._on_node_action("continue", goto_citadel=False))
+            self._decision_layout.addWidget(sail_btn)
 
         self._decision_layout.addStretch(1)
 
@@ -2090,7 +2215,8 @@ class CampfireDialog(QDialog):
 
         note = QLabel(
             "Lifecycle Rule: Relic Forge Temper Tiers NEVER reset. On defeat, your top 50% highest-rarity Expedition Relics (min 2) "
-            "are kept and the rest dismantle into Insight & Salvage — re-acquiring any dismantled Relic equips it at its permanent Temper Tier."
+            "are kept and the rest dismantle into Insight & Salvage. Carried Expedition packs also reset cleanly when advancing to a "
+            "new Continent — re-acquiring any Relic immediately equips it at its permanent Temper Tier."
         )
         note.setWordWrap(True)
         note.setStyleSheet("font-size: 10.5px; color: #94A3B8;")

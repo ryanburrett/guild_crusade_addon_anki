@@ -1377,22 +1377,32 @@ def _advance_region_or_continent(
         sync_hero_hp_map(state, full_heal=True)
         return f" Advanced to Region {cont.region_index + 1}/{cont.total_regions}: {cont.region.name}!"
 
-    mon_name = MONUMENT_NAMES[(cont.number - 1) % len(MONUMENT_NAMES)]
+    retired_relics = [rid for rid in cont.expedition_relics if rid in RELICS]
+    prev_num = cont.number
+    prev_name = cont.name
+    prev_scale = cont.difficulty_scale
+    prev_cards = cont.cards_in_continent
+    prev_overdue = cont.overdue_in_continent
+    prev_turns = cont.turns_in_continent
+    prev_resets = cont.resets_in_continent
+
+    mon_name = MONUMENT_NAMES[(prev_num - 1) % len(MONUMENT_NAMES)]
+    mon_passive = "Permanent +4% to all 4 yields, +2 Hero ATK & +8 Hero HP."
     monument = ContinentMonument(
-        continent_number=cont.number,
-        continent_name=cont.name,
+        continent_number=prev_num,
+        continent_name=prev_name,
         monument_name=mon_name,
-        passive_summary="Permanent +4% to all 4 yields, +2 Hero ATK & +8 Hero HP.",
+        passive_summary=mon_passive,
         completed_ts=time.time(),
-        cards_reviewed=cont.cards_in_continent,
-        overdue_cleared=cont.overdue_in_continent,
-        turns_taken=cont.turns_in_continent,
+        cards_reviewed=prev_cards,
+        overdue_cleared=prev_overdue,
+        turns_taken=prev_turns,
     )
     state.monuments.append(monument)
 
     # Between-Continent Guided Escalation Power Evaluation!
     next_scale, eval_note = evaluate_next_continent_difficulty(state, cont)
-    next_num = cont.number + 1
+    next_num = prev_num + 1
     state.continent = create_continent(
         next_num,
         config,
@@ -1402,6 +1412,31 @@ def _advance_region_or_continent(
         difficulty_eval_note=eval_note,
     )
     sync_hero_hp_map(state, full_heal=True)
+
+    # Present dedicated End-of-Continent Chronicle & Relic Reset Transition Report
+    state.active_node_offer = {
+        "node_id": state.continent.region.current_node_id,
+        "kind": "continent_complete",
+        "title": f"Continent {prev_num} Reclaimed — {prev_name}",
+        "subtitle": (
+            f"Monument '{mon_name}' erected! Expedition Relics reset for your fresh voyage to "
+            f"Continent {next_num}: {state.continent.name} (Forge Temper Tiers stay 100% permanent)."
+        ),
+        "prev_continent_number": prev_num,
+        "prev_continent_name": prev_name,
+        "monument_name": mon_name,
+        "monument_passive": mon_passive,
+        "cards_reviewed": prev_cards,
+        "overdue_cleared": prev_overdue,
+        "turns_taken": prev_turns,
+        "resets_in_continent": prev_resets,
+        "retired_relics": retired_relics,
+        "next_continent_number": next_num,
+        "next_continent_name": state.continent.name,
+        "prev_scale": round(prev_scale, 2),
+        "next_scale": round(next_scale, 2),
+        "eval_note": eval_note,
+    }
     return (
         f" CONTINENT RECLAIMED! Erected '{mon_name}' and launched Continent {next_num}: "
         f"{state.continent.name}! ({eval_note})"
@@ -1578,6 +1613,10 @@ def resolve_node_choice(
     if kind == "region_defeat":
         state.active_node_offer = None
         return True, "Returned to Citadel at full Vitality. Upgrade and retry the refreshed Region!"
+
+    if kind == "continent_complete":
+        state.active_node_offer = None
+        return True, f"Set sail for Continent {state.continent.number}: {state.continent.name}!"
 
     if kind == "boss_victory":
         if action_id.startswith("draft:"):
