@@ -2528,3 +2528,178 @@ def debug_preview_outpost(
         discount=discount,
     )
     return "Opened Sandbox 3-Slot Mystery Outpost."
+
+
+def debug_preview_outpost_showcase(
+    state: CampaignState,
+    config: AddonConfig,
+    mode: str = "tonics_blessings",
+    calibration: Optional[CollectionCalibration] = None,
+) -> str:
+    """Sandbox helper: open a curated Outpost showcasing War Tonics + Region Blessings OR Caravan + Field Polish."""
+    ensure_campaign_initialized(state, config, calibration)
+    assert state.continent is not None
+    cont = state.continent
+    mods = aggregate_party_and_citadel_mods(state)
+    discount = mods.get("shop_discount", 0.0)
+    asc = cont.ascension
+    spec_scale = 1.0 + 0.14 * asc
+    caravan_scale = 1.0 + 0.15 * asc
+    rest_cost = max(20, round(38 * (1.0 - discount)))
+
+    if mode == "caravan_polish":
+        if len(cont.expedition_relics) < 2:
+            for rid in ("aether_furnace", "whetstone_charm", "reapers_aegis"):
+                if rid not in cont.expedition_relics and len(cont.expedition_relics) < MAX_EXPEDITION_RELICS:
+                    _grant_relic(state, rid)
+                if len(cont.expedition_relics) >= 2:
+                    break
+        equipped = [r for r in cont.expedition_relics if r in RELICS]
+        first_rid = equipped[0]
+        first_name = RELICS[first_rid].name
+        fp_rare = FORGEMASTER_POLISHES["masterwork_burnish"]
+        fp_mythic = FORGEMASTER_POLISHES["guild_anointing"]
+        tr_mythic = CARAVAN_TRADES["imperial_vault"]
+        scaled_rew = {
+            res: max(15, int(round((amt * caravan_scale) / 5.0) * 5))
+            for res, amt in tr_mythic.base_rewards.items()
+        }
+        items = [
+            {
+                "slot_type": "forgemaster",
+                "polish_id": fp_rare.polish_id,
+                "name": fp_rare.name,
+                "rarity": fp_rare.rarity,
+                "duration_badge": "THIS CONTINENT",
+                "tier_bonus": fp_rare.tier_bonus,
+                "target_all": False,
+                "target_relic_ids": [first_rid],
+                "target_names": [first_name],
+                "stat_tags": [f"+{fp_rare.tier_bonus} Temp Tier (+{fp_rare.tier_bonus * 15}%)", first_name],
+                "description": (
+                    f"Temporarily polishes {first_name} by +{fp_rare.tier_bonus} Tiers "
+                    f"(+{fp_rare.tier_bonus * 15}% Relic stats) for the rest of this Continent."
+                ),
+                "price_gold": max(45, round(fp_rare.base_gold * spec_scale * (1.0 - discount))),
+                "bought": False,
+            },
+            {
+                "slot_type": "forgemaster",
+                "polish_id": fp_mythic.polish_id,
+                "name": fp_mythic.name,
+                "rarity": fp_mythic.rarity,
+                "duration_badge": "THIS CONTINENT",
+                "tier_bonus": fp_mythic.tier_bonus,
+                "target_all": True,
+                "target_relic_ids": list(equipped),
+                "target_names": [RELICS[r].name for r in equipped],
+                "stat_tags": [f"+{fp_mythic.tier_bonus} Temp Tier (+15%)", f"ALL {len(equipped)} Equipped Relics"],
+                "description": (
+                    f"Temporarily polishes ALL {len(equipped)} equipped Relics by +1 Tier (+15% each) "
+                    "for the rest of this Continent."
+                ),
+                "price_gold": max(45, round(fp_mythic.base_gold * spec_scale * (1.0 - discount))),
+                "bought": False,
+            },
+            {
+                "slot_type": "caravan",
+                "trade_id": tr_mythic.trade_id,
+                "name": tr_mythic.name,
+                "rarity": tr_mythic.rarity,
+                "duration_badge": "INSTANT RESOURCE",
+                "rewards": scaled_rew,
+                "stat_tags": [f"+{scaled_rew['grit']} Grit", f"+{scaled_rew['insight']} Insight", f"+{scaled_rew['salvage']} Salvage"],
+                "description": tr_mythic.description,
+                "price_gold": max(45, round(tr_mythic.base_gold * caravan_scale * (1.0 - discount))),
+                "bought": False,
+            },
+        ]
+        title = "[Sandbox] Forgemaster & Caravan Showcase"
+        label = "Caravan + Field Polish Showcase Outpost"
+    else:
+        t1 = WAR_TONICS["phoenix_ember_tonic"]
+        t2 = WAR_TONICS["sparkpowder_flask"]
+        b1 = REGION_BLESSINGS["sovereign_warhorn"]
+        items = [
+            {
+                "slot_type": "tonic",
+                "effect_id": t1.effect_id,
+                "name": t1.name,
+                "rarity": t1.rarity,
+                "duration_badge": t1.duration_badge,
+                "stat_tags": list(t1.stat_tags),
+                "description": t1.description,
+                "price_gold": max(25, round(t1.base_gold * spec_scale * (1.0 - discount))),
+                "bought": False,
+            },
+            {
+                "slot_type": "tonic",
+                "effect_id": t2.effect_id,
+                "name": t2.name,
+                "rarity": t2.rarity,
+                "duration_badge": t2.duration_badge,
+                "stat_tags": list(t2.stat_tags),
+                "description": t2.description,
+                "price_gold": max(25, round(t2.base_gold * spec_scale * (1.0 - discount))),
+                "bought": False,
+            },
+            {
+                "slot_type": "blessing",
+                "effect_id": b1.effect_id,
+                "name": b1.name,
+                "rarity": b1.rarity,
+                "duration_badge": b1.duration_badge,
+                "stat_tags": list(b1.stat_tags),
+                "description": b1.description,
+                "price_gold": max(35, round(b1.base_gold * spec_scale * (1.0 - discount))),
+                "bought": False,
+            },
+        ]
+        title = "[Sandbox] War Tonics & Region Blessings"
+        label = "Tonics + Region Blessings Showcase Outpost"
+
+    state.active_node_offer = {
+        "node_id": cont.region.current_node_id,
+        "kind": "outpost",
+        "title": title,
+        "subtitle": (
+            f"Curated Sandbox Outpost — buy up to {MAX_OUTPOST_PURCHASES} items total "
+            "(Reroll refreshes all 3 slots) or rest by the fire."
+        ),
+        "items": items,
+        "purchases_used": 0,
+        "max_purchases": MAX_OUTPOST_PURCHASES,
+        "rest_cost": rest_cost,
+        "rest_heal_pct": 45,
+        "rested": False,
+        "reroll_cost": 25,
+        "reroll_count": 0,
+        "ledger": {},
+    }
+    return f"Opened Sandbox {label}."
+
+
+def debug_trigger_relic_swap(
+    state: CampaignState,
+    config: AddonConfig,
+    calibration: Optional[CollectionCalibration] = None,
+) -> str:
+    """Sandbox helper: fill pack to 6/6 and launch the Relic Swap & Dust-Dissolve popup immediately."""
+    ensure_campaign_initialized(state, config, calibration)
+    assert state.continent is not None
+    if len(state.continent.expedition_relics) < MAX_EXPEDITION_RELICS:
+        debug_grant_sample_relics(state, config, calibration=calibration)
+    owned = set(state.continent.expedition_relics)
+    preferred = ("heart_of_the_atlas", "crown_of_endurance", "obsidian_codex", "reclaimers_crown")
+    incoming = next((r for r in preferred if r not in owned and r in RELICS), None)
+    if incoming is None:
+        incoming = next((r for r in RELICS if r not in owned), "heart_of_the_atlas")
+    state.active_node_offer = {
+        "node_id": state.continent.region.current_node_id,
+        "kind": "relic_swap",
+        "title": f"Pack Full ({MAX_EXPEDITION_RELICS}/{MAX_EXPEDITION_RELICS}) — {RELICS[incoming].name}",
+        "subtitle": "Sandbox Swap Preview: replace an equipped Relic or dismantle the incoming Relic.",
+        "incoming_relic_id": incoming,
+        "source_title": "Sandbox Swap Preview",
+    }
+    return f"Triggered 6/6 Relic Swap popup for {RELICS[incoming].name}."

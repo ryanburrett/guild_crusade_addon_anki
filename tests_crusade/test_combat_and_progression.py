@@ -1151,6 +1151,25 @@ class TestCombatAndProgression(unittest.TestCase):
         debug_advance_stage(state, cfg, whole_continent=True)
         self.assertEqual(state.continent.temp_relic_polish, {})
 
+        # 7. Sandbox Showcase & Relic Swap Debug helpers work cleanly in 1 click
+        from guild_crusade.engine.world import debug_preview_outpost_showcase, debug_trigger_relic_swap
+
+        debug_preview_outpost_showcase(state, cfg, mode="tonics_blessings")
+        assert state.active_node_offer is not None
+        self.assertEqual(state.active_node_offer["kind"], "outpost")
+        self.assertEqual([it["slot_type"] for it in state.active_node_offer["items"]], ["tonic", "tonic", "blessing"])
+
+        debug_preview_outpost_showcase(state, cfg, mode="caravan_polish")
+        assert state.active_node_offer is not None
+        self.assertEqual(state.active_node_offer["kind"], "outpost")
+        self.assertEqual([it["slot_type"] for it in state.active_node_offer["items"]], ["forgemaster", "forgemaster", "caravan"])
+
+        debug_trigger_relic_swap(state, cfg)
+        assert state.active_node_offer is not None
+        self.assertEqual(state.active_node_offer["kind"], "relic_swap")
+        self.assertEqual(len(state.continent.expedition_relics), 6)
+        self.assertNotIn(state.active_node_offer["incoming_relic_id"], state.continent.expedition_relics)
+
 
 if __name__ == "__main__":
     unittest.main()

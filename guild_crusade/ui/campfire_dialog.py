@@ -82,6 +82,8 @@ from ..engine.world import (
     debug_launch_test_battle,
     debug_preview_continent_complete,
     debug_preview_outpost,
+    debug_preview_outpost_showcase,
+    debug_trigger_relic_swap,
     enter_map_node,
     grant_ultra_rare_heirloom,
     promote_guild_class,
@@ -3955,10 +3957,14 @@ class CampfireDialog(QDialog):
         _add_dbg_btn(5, 0, "🏆 Preview Continent Complete Screen", self._dbg_preview_continent_complete, primary=True)
         _add_dbg_btn(5, 1, "🎒 Fill 6 Sample Relics (Test Swap)", self._dbg_grant_sample_relics)
         _add_dbg_btn(6, 0, "🏪 Open 3-Slot Mystery Outpost", self._dbg_preview_outpost, primary=True)
-        _add_dbg_btn(6, 1, "♥ Full Heal All Heroes", self._dbg_heal_all)
-        _add_dbg_btn(7, 0, "🗺 Complete Continent (Current Pack)", lambda: self._dbg_jump(True))
-        _add_dbg_btn(7, 1, "☄ Preview ≤1% Comet Crest Overlay", self._dbg_preview_comet)
-        _add_dbg_btn(8, 0, "♻ Reset Sandbox Database", self._dbg_reset_sandbox)
+        _add_dbg_btn(6, 1, "💨 Trigger 6/6 Relic Swap Popup", self._dbg_trigger_relic_swap, primary=True)
+        _add_dbg_btn(7, 0, "⚗ Showcase Outpost: Tonics + Blessings", lambda: self._dbg_preview_outpost_showcase("tonics_blessings"))
+        _add_dbg_btn(7, 1, "⚒ Showcase Outpost: Caravan + Field Polish", lambda: self._dbg_preview_outpost_showcase("caravan_polish"))
+        _add_dbg_btn(8, 0, "🎲 +3 Free Shop Rerolls", self._dbg_add_free_rerolls)
+        _add_dbg_btn(8, 1, "♥ Full Heal All Heroes", self._dbg_heal_all)
+        _add_dbg_btn(9, 0, "🗺 Complete Continent (Current Pack)", lambda: self._dbg_jump(True))
+        _add_dbg_btn(9, 1, "☄ Preview ≤1% Comet Crest Overlay", self._dbg_preview_comet)
+        _add_dbg_btn(10, 0, "♻ Reset Sandbox Database", self._dbg_reset_sandbox)
 
         self._debug_layout.addLayout(grid)
         self._debug_layout.addStretch(1)
@@ -4011,6 +4017,23 @@ class CampfireDialog(QDialog):
         msg = debug_preview_outpost(self._state, self._config, calibration=self._calibration)
         self._persist_and_refresh(f"[Sandbox] {msg}")
         self._tabs.setCurrentIndex(0)
+
+    def _dbg_preview_outpost_showcase(self, mode: str) -> None:
+        self._battle_revealed_id = None
+        msg = debug_preview_outpost_showcase(self._state, self._config, mode=mode, calibration=self._calibration)
+        self._persist_and_refresh(f"[Sandbox] {msg}")
+        self._tabs.setCurrentIndex(0)
+
+    def _dbg_trigger_relic_swap(self) -> None:
+        self._battle_revealed_id = None
+        self._swap_offer_token = None
+        msg = debug_trigger_relic_swap(self._state, self._config, calibration=self._calibration)
+        self._persist_and_refresh(f"[Sandbox] {msg}")
+        self._tabs.setCurrentIndex(0)
+
+    def _dbg_add_free_rerolls(self) -> None:
+        self._state.free_shop_rerolls = min(9, self._state.free_shop_rerolls + 3)
+        self._persist_and_refresh(f"[Sandbox] Added +3 Free Shop Rerolls (now {self._state.free_shop_rerolls}).")
 
     def _dbg_heal_all(self) -> None:
         sync_hero_hp_map(self._state, full_heal=True)
