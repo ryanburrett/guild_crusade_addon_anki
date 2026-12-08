@@ -71,6 +71,7 @@ from ..engine.content import (
     WHEEL_BANISH_REFUND_SALVAGE,
     aggregate_party_and_citadel_mods,
     build_relic_tooltip_html,
+    build_rich_tooltip_html,
     compute_hero_combat_stats,
     compute_party_combat_rating,
     district_upgrade_cost,
@@ -79,6 +80,7 @@ from ..engine.content import (
     get_biome_by_id,
     get_relic_stat_breakdown,
     hero_promotion_cost,
+    relic_dismantle_payout,
     relic_temper_cost,
     summarize_expedition_relic_buffs,
 )
@@ -93,8 +95,10 @@ from ..engine.world import (
     debug_grant_sample_relics,
     debug_launch_test_battle,
     debug_preview_continent_complete,
+    debug_preview_convoy,
     debug_preview_outpost,
     debug_preview_outpost_showcase,
+    debug_preview_shrine,
     debug_trigger_relic_crate,
     debug_trigger_relic_swap,
     enter_map_node,
@@ -117,6 +121,14 @@ DIALOG_QSS = """
 QDialog#GuildCrusadeCampfire {
     background-color: #10141D;
     color: #E2E8F0;
+    font-family: "Segoe UI", sans-serif;
+}
+QToolTip {
+    background-color: #121826;
+    color: #E2E8F0;
+    border: 1px solid #33425E;
+    border-radius: 7px;
+    padding: 7px 9px;
     font-family: "Segoe UI", sans-serif;
 }
 QLabel {
@@ -334,7 +346,15 @@ def _make_resource_chip(
 ) -> tuple[QFrame, QLabel]:
     frame = QFrame()
     frame.setStyleSheet("background: #121620; border: 1px solid #2A3346; border-radius: 7px;")
-    frame.setToolTip(_wrap_tooltip_html(tooltip, 240))
+    frame.setToolTip(
+        build_rich_tooltip_html(
+            label_text,
+            subtitle="EXPEDITION & CITADEL RESOURCE",
+            description=tooltip,
+            accent_hex=color_hex,
+            width_px=255,
+        )
+    )
     lay = QHBoxLayout(frame)
     lay.setContentsMargins(6, 3, 9, 3)
     lay.setSpacing(6)
@@ -1602,7 +1622,15 @@ class QuickGuideDialog(QDialog):
 
 
 class _DustDissolveWidget(QWidget):
-    """Pure QPainter 2.5s 3-beat dust-disintegration & fade-out animation for a dismantled Relic."""
+    """Pure QPainter 2.5s 3-beat dust-disintegration animation dynamically colored by the dusted Relic's rarity."""
+
+    _RARITY_DUST_PALETTES: dict[str, tuple[str, str, tuple[str, ...]]] = {
+        # rarity: (halo_hex, title_hex, particle_hexes)
+        "common": ("#94A3B8", "#E2E8F0", ("#CBD5E1", "#94A3B8", "#E2E8F0", "#F8FAFC")),
+        "uncommon": ("#6BBF7A", "#A7F3D0", ("#6BBF7A", "#34D399", "#A7F3D0", "#D1FAE5")),
+        "rare": ("#56D4E0", "#BAE6FD", ("#56D4E0", "#38BDF8", "#BAE6FD", "#E0F2FE")),
+        "mythic": ("#C084FC", "#E9D5FF", ("#C084FC", "#A855F7", "#E9D5FF", "#F5D0FE")),
+    }
 
     def __init__(
         self,
@@ -1611,14 +1639,25 @@ class _DustDissolveWidget(QWidget):
         rarity_hex: str,
         action_summary: str,
         on_finished: Callable[[], None],
+        rarity: str = "common",
+        insight_payout: Optional[int] = None,
+        salvage_payout: Optional[int] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self.setMinimumSize(460, 340)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._rarity = rarity if rarity in self._RARITY_DUST_PALETTES else "common"
+        halo_hex, title_hex, dust_hexes = self._RARITY_DUST_PALETTES[self._rarity]
+        d_ins, d_sal = relic_dismantle_payout(relic_id)
+        self._insight_payout = int(insight_payout if insight_payout is not None else d_ins)
+        self._salvage_payout = int(salvage_payout if salvage_payout is not None else d_sal)
+
         self._pixmap = load_pixmap("relics", relic_id, 92, 92, border_radius=12, border_hex=rarity_hex)
         self._relic_name = relic_name
         self._rarity_col = QColor(rarity_hex)
+        self._halo_col = QColor(halo_hex)
+        self._title_col = QColor(title_hex)
         self._action_summary = action_summary
         self._on_finished = on_finished
         self._elapsed_ms = 0
@@ -1627,20 +1666,22 @@ class _DustDissolveWidget(QWidget):
         self._done = False
 
         rng = random.Random(hash((relic_id, relic_name)) & 0xFFFFFFFF)
-        palette = [QColor("#C084FC"), QColor("#56D4E0"), QColor("#F6C85F"), QColor(rarity_hex)]
-        self._particles: list[dict[str, float | QColor]] = []
-        for _ in range(76):
+        palette = [QColor(hx) for hx in dust_hexes]
+        count = 96 if self._rarity == "mythic" else (82 if self._rarity == "rare" else 74)
+        self._particles: list[dict[str, float | QColor | bool]] = []
+        for idx in range(count):
             self._particles.append({
-                "ox": rng.uniform(-42.0, 42.0),
-                "oy": rng.uniform(-42.0, 42.0),
-                "vx": rng.uniform(-76.0, 76.0),
-                "vy": rng.uniform(-155.0, -45.0),
+                "ox": rng.uniform(-44.0, 44.0),
+                "oy": rng.uniform(-44.0, 44.0),
+                "vx": rng.uniform(-82.0, 82.0),
+                "vy": rng.uniform(-165.0, -48.0),
                 "sway_amp": rng.uniform(6.0, 18.0),
                 "sway_freq": rng.uniform(5.0, 10.5),
                 "phase": rng.uniform(0.0, math.tau),
                 "size": rng.uniform(2.0, 5.4),
-                "delay": rng.uniform(0.14, 0.44),
+                "delay": rng.uniform(0.12, 0.44),
                 "col": rng.choice(palette),
+                "diamond": (self._rarity in ("rare", "mythic") and idx % 3 == 0),
             })
 
         self._timer = QTimer(self)
@@ -1703,21 +1744,34 @@ class _DustDissolveWidget(QWidget):
             halo_r = 68.0 + fade * 62.0
 
         if halo_alpha > 1:
-            hc = QColor("#C084FC")
-            hc.setAlpha(halo_alpha)
+            grad = QRadialGradient(QPointF(cx, cy), halo_r * 1.45)
+            hc0 = QColor(self._halo_col)
+            hc0.setAlpha(int(min(180, halo_alpha * 1.45)))
+            hc1 = QColor(self._rarity_col)
+            hc1.setAlpha(int(halo_alpha * 0.55))
+            grad.setColorAt(0.0, hc0)
+            grad.setColorAt(0.55, hc1)
+            grad.setColorAt(1.0, QColor(0, 0, 0, 0))
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(hc)
-            painter.drawEllipse(QPointF(cx, cy), halo_r, halo_r)
+            painter.setBrush(grad)
+            painter.drawEllipse(QPointF(cx, cy), halo_r * 1.45, halo_r * 1.45)
 
-        # Subtle arcane fracture ring expanding outward at dissolve onset
-        if 0.14 <= t <= 0.62:
-            rt = (t - 0.14) / 0.48
-            ring_alpha = int(max(0.0, (1.0 - rt) * 190.0))
+        # Rarity-colored fracture shockwave ring(s) expanding outward at dissolve onset
+        if 0.14 <= t <= 0.64:
+            rt = (t - 0.14) / 0.50
+            ring_alpha = int(max(0.0, (1.0 - rt) * 205.0))
             rc = QColor(self._rarity_col)
             rc.setAlpha(ring_alpha)
-            painter.setPen(QPen(rc, 2.0))
+            painter.setPen(QPen(rc, 2.4 if self._rarity == "mythic" else 2.0))
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawEllipse(QPointF(cx, cy), 46.0 + rt * 78.0, 46.0 + rt * 78.0)
+            painter.drawEllipse(QPointF(cx, cy), 46.0 + rt * 84.0, 46.0 + rt * 84.0)
+        if self._rarity == "mythic" and 0.22 <= t <= 0.72:
+            rt2 = (t - 0.22) / 0.50
+            rc2 = QColor(self._title_col)
+            rc2.setAlpha(int(max(0.0, (1.0 - rt2) * 160.0)))
+            painter.setPen(QPen(rc2, 1.5, Qt.PenStyle.DashLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(QPointF(cx, cy), 38.0 + rt2 * 102.0, 38.0 + rt2 * 102.0)
 
         # Relic pixmap trembles briefly during charge, then fades smoothly across t=0.18..0.72
         if t < 0.18:
@@ -1763,11 +1817,20 @@ class _DustDissolveWidget(QWidget):
                 continue
             col = QColor(p["col"])  # type: ignore[arg-type]
             col.setAlpha(alpha)
-            rad = max(0.8, float(p["size"]) * (1.0 - 0.50 * pt))
+            rad = max(0.8, float(p["size"]) * (1.0 - 0.46 * pt))
             painter.setBrush(col)
-            painter.drawEllipse(QPointF(px, py), rad, rad)
+            if p.get("diamond"):
+                d = QPainterPath()
+                d.moveTo(px, py - rad * 1.45)
+                d.lineTo(px + rad * 0.9, py)
+                d.lineTo(px, py + rad * 1.45)
+                d.lineTo(px - rad * 0.9, py)
+                d.closeSubpath()
+                painter.drawPath(d)
+            else:
+                painter.drawEllipse(QPointF(px, py), rad, rad)
 
-        # Beat 3: Floating loot & confirmation text emerging smoothly from the dust and holding cleanly
+        # Beat 3: Floating rarity-matched loot & confirmation text emerging smoothly from the dust
         text_fade = min(1.0, max(0.0, (t - 0.30) / 0.18))
         if text_fade > 0.01:
             painter.save()
@@ -1778,29 +1841,29 @@ class _DustDissolveWidget(QWidget):
             f_title.setBold(True)
             f_title.setPointSize(11)
             painter.setFont(f_title)
-            painter.setPen(QColor("#E9D5FF"))
+            painter.setPen(self._title_col)
             painter.drawText(
                 QRectF(16.0, cy + 58.0 + lift, w - 32.0, 24.0),
                 Qt.AlignmentFlag.AlignCenter,
-                f"DISMANTLED  •  {self._relic_name}",
+                f"DISMANTLED {self._rarity.upper()}  •  {self._relic_name}",
             )
 
             f_loot = painter.font()
             f_loot.setBold(True)
             f_loot.setPointSize(14)
             painter.setFont(f_loot)
-            painter.setPen(QColor("#56D4E0"))
+            painter.setPen(QColor("#F8FAFC"))
             painter.drawText(
                 QRectF(16.0, cy + 86.0 + lift, w - 32.0, 30.0),
                 Qt.AlignmentFlag.AlignCenter,
-                f"+{RELIC_DISMANTLE_INSIGHT} Insight   •   +{RELIC_DISMANTLE_SALVAGE} Salvage",
+                f"+{self._insight_payout} Insight   •   +{self._salvage_payout} Salvage",
             )
 
             f_sub = painter.font()
             f_sub.setBold(False)
             f_sub.setPointSize(10)
             painter.setFont(f_sub)
-            painter.setPen(QColor("#6BBF7A"))
+            painter.setPen(QColor("#94A3B8"))
             painter.drawText(
                 QRectF(16.0, cy + 120.0 + lift, w - 32.0, 22.0),
                 Qt.AlignmentFlag.AlignCenter,
@@ -1843,7 +1906,7 @@ class RelicSwapDialog(QDialog):
         self.setModal(True)
         if not allow_cancel:
             self.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
-        self.resize(690, 585)
+        self.resize(730, 610)
         self.setStyleSheet(DIALOG_QSS)
 
         self._state = state
@@ -1915,58 +1978,95 @@ class RelicSwapDialog(QDialog):
         hdr_row = QHBoxLayout()
         hdr_row.setSpacing(8)
         hdr = QLabel(f"RELIC PACK FULL ({len(equipped)}/{MAX_EXPEDITION_RELICS})")
-        hdr.setStyleSheet("font-size: 14px; font-weight: 800; color: #F6C85F; letter-spacing: 0.7px;")
+        hdr.setStyleSheet("font-size: 14px; font-weight: 800; color: #F8FAFC; letter-spacing: 0.6px;")
         hdr_row.addWidget(hdr)
         if self._source_label:
             src_lbl = QLabel(f"•  {self._source_label}")
             src_lbl.setStyleSheet("font-size: 11px; color: #94A3B8; font-weight: 600;")
             hdr_row.addWidget(src_lbl)
         hdr_row.addStretch(1)
-        payout = QLabel(f"Dismantle payout: +{RELIC_DISMANTLE_INSIGHT} Insight  •  +{RELIC_DISMANTLE_SALVAGE} Salvage")
-        payout.setStyleSheet("font-size: 10.5px; color: #56D4E0; font-weight: 700;")
+        inc_ins, inc_sal = relic_dismantle_payout(inc.relic_id)
+        payout = QLabel("Dismantle scales by rarity (Common +25I/+20S → Mythic +85I/+75S)")
+        payout.setStyleSheet("font-size: 10px; color: #94A3B8; font-weight: 600;")
         hdr_row.addWidget(payout)
         self._root.addLayout(hdr_row)
 
-        # 2. Sleek 1-Row Incoming Relic Banner (full description on hover)
-        inc_card = QFrame()
-        inc_card.setProperty("class", "gameCardGold")
+        # 2. Shop-Matched Incoming Relic Banner (true rarity color + Mythic particle aura!)
+        inc_card: QFrame
+        if inc.rarity == "mythic":
+            inc_card = _ParticleAuraFrame("mythic", active=True, radius=10)
+            inc_card.setStyleSheet(
+                "QFrame { background-color: #1F162E; border: 1.8px solid #C084FC; border-radius: 10px; }"
+            )
+        else:
+            inc_card = QFrame()
+            inc_card.setStyleSheet(
+                f"QFrame {{ background-color: #192030; border: 1.5px solid {inc_col}; border-radius: 10px; }}"
+            )
         inc_card.setToolTip(_build_relic_tooltip_html(inc.relic_id, inc_tier, is_equipped=False, is_new_bp=inc_new_bp))
         il = QHBoxLayout(inc_card)
-        il.setContentsMargins(12, 9, 12, 9)
+        il.setContentsMargins(14, 10, 14, 10)
         il.setSpacing(12)
 
         ic = QLabel()
-        ic.setPixmap(load_pixmap("relics", inc.relic_id, 50, 50, border_radius=8, border_hex=inc_col))
+        ic.setStyleSheet("border: none; background: transparent;")
+        ic.setPixmap(load_pixmap("relics", inc.relic_id, 56, 56, border_radius=9, border_hex=inc_col))
         il.addWidget(ic)
 
         imid = QVBoxLayout()
         imid.setSpacing(4)
         itop = QHBoxLayout()
         itop.setSpacing(6)
-        itop.addWidget(_make_pill("INCOMING", "#F6C85F", "#3A2A12"))
+        inc_pill = QLabel("◈ INCOMING RELIC")
+        inc_pill.setStyleSheet(
+            "color: #94A3B8; background: #121824; border: 1px solid #2A354D; "
+            "border-radius: 5px; padding: 2px 6px; font-size: 9.5px; font-weight: 800;"
+        )
+        itop.addWidget(inc_pill)
         iname = QLabel(inc.name)
-        iname.setStyleSheet(f"font-size: 13px; font-weight: 800; color: {inc_col};")
+        iname.setStyleSheet(f"font-size: 14px; font-weight: 800; color: {inc_col}; border: none; background: transparent;")
         itop.addWidget(iname)
+        itop.addWidget(_make_pill(inc.rarity.upper(), inc_col))
         if inc_tier > 0:
             flvl = QLabel(f"Forge Lv {inc_tier}")
-            flvl.setStyleSheet("font-size: 10.5px; font-weight: 700; color: #6BBF7A;")
+            flvl.setStyleSheet(
+                "color: #CBD5E1; background: #141A26; border: 1px solid #3A4966; "
+                "border-radius: 5px; padding: 2px 6px; font-size: 9.5px; font-weight: 700;"
+            )
             itop.addWidget(flvl)
         elif inc_new_bp:
-            itop.addWidget(_make_pill("NEW BLUEPRINT", "#56D4E0"))
+            nbp = QLabel("NEW BP")
+            nbp.setStyleSheet(
+                "color: #94A3B8; background: #141A26; border: 1px solid #3A4966; "
+                "border-radius: 5px; padding: 2px 6px; font-size: 9.5px; font-weight: 700;"
+            )
+            itop.addWidget(nbp)
         itop.addStretch(1)
         imid.addLayout(itop)
 
         inc_tags = format_relic_live_tags(inc.relic_id, inc_tier)[:3]
-        inc_stat_line = "   •   ".join(t_txt for t_txt, _ in inc_tags)
-        istat = QLabel(inc_stat_line)
-        istat.setStyleSheet("font-size: 11.5px; font-weight: 700; color: #E2E8F0;")
-        imid.addWidget(istat)
+        inc_chip_row = QHBoxLayout()
+        inc_chip_row.setSpacing(5)
+        for t_txt, _ in inc_tags:
+            sp = QLabel(t_txt)
+            sp.setStyleSheet(
+                "color: #E2E8F0; background: #111622; border: 1px solid #2E3A52; "
+                "border-radius: 5px; padding: 2px 7px; font-size: 10.5px; font-weight: 700;"
+            )
+            inc_chip_row.addWidget(sp)
+        inc_chip_row.addStretch(1)
+        imid.addLayout(inc_chip_row)
+
+        ifl = QLabel(inc.description)
+        ifl.setWordWrap(True)
+        ifl.setStyleSheet("font-size: 10.5px; font-style: italic; color: #94A3B8; border: none; background: transparent;")
+        imid.addWidget(ifl)
         il.addLayout(imid, 1)
         self._root.addWidget(inc_card)
 
-        # 3. Calm 3×2 Visual Tile Grid for the 6 Equipped Relics (Art + Name + 1 Short Stat Line)
-        grid_hdr = QLabel("CLICK AN EQUIPPED RELIC TO REPLACE IT (HOVER ANY TILE FOR FULL DETAILS):")
-        grid_hdr.setStyleSheet("font-size: 10.5px; font-weight: 800; color: #94A3B8; letter-spacing: 0.4px;")
+        # 3. Calm Shop-Matched 3×2 Equipped Relic Grid
+        grid_hdr = QLabel("SELECT AN EQUIPPED RELIC TO DISMANTLE & REPLACE (HOVER ANY TILE FOR FULL BREAKDOWN):")
+        grid_hdr.setStyleSheet("font-size: 10px; font-weight: 800; color: #94A3B8; letter-spacing: 0.5px;")
         self._root.addWidget(grid_hdr)
 
         grid = QGridLayout()
@@ -1976,68 +2076,100 @@ class RelicSwapDialog(QDialog):
             rcol = RARITY_COLORS.get(rdef.rarity, "#CBD5E1")
             rtier = int(st.citadel.forged_relic_levels.get(rid, 0))
             rpol = int(temp_polishes.get(rid, 0))
+            r_ins, r_sal = relic_dismantle_payout(rid)
             is_sel = rid == self._selected_replace_id
 
             slot = _ClickableCard(lambda r=rid: self._select_replace(r))
-            slot.setStyleSheet(
-                f"background: {'#2B1722' if is_sel else '#141923'}; "
-                f"border: {'2px solid #E06C75' if is_sel else f'1px solid {rcol}'}; "
-                "border-radius: 10px;"
-            )
+            if is_sel:
+                slot.setStyleSheet(
+                    "QFrame { background: #2B1722; border: 2px solid #E06C75; border-radius: 10px; }"
+                )
+            elif rdef.rarity == "mythic":
+                slot.setStyleSheet(
+                    "QFrame { background: #1F162E; border: 1.5px solid #C084FC; border-radius: 10px; }"
+                )
+            else:
+                slot.setStyleSheet(
+                    f"QFrame {{ background: #171E2C; border: 1.2px solid {rcol}; border-radius: 10px; }}"
+                )
             slot.setToolTip(
                 _build_relic_tooltip_html(rid, rtier, temp_polish=rpol, is_equipped=True, compact_footer=True)
             )
 
             sl = QVBoxLayout(slot)
             sl.setContentsMargins(10, 8, 10, 8)
-            sl.setSpacing(3)
+            sl.setSpacing(4)
 
+            # Top badge row (Replace banner when selected, or calm Rarity + Forge/Polish pips)
+            top_meta = QHBoxLayout()
+            top_meta.setSpacing(4)
+            top_meta.addStretch(1)
             if is_sel:
-                sel_tag = QLabel("REPLACE THIS SLOT")
-                sel_tag.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                sel_tag = QLabel("✕ REPLACE THIS SLOT")
                 sel_tag.setStyleSheet(
-                    "font-size: 9.5px; font-weight: 800; color: #FFE4E6; "
-                    "background: #7F1D1D; border-radius: 4px; padding: 1px 6px;"
+                    "font-size: 9px; font-weight: 800; color: #FFE4E6; background: #881D2B; "
+                    "border: none; border-radius: 4px; padding: 2px 6px;"
                 )
-                sl.addWidget(sel_tag, alignment=Qt.AlignmentFlag.AlignCenter)
+                top_meta.addWidget(sel_tag)
+            else:
+                rp = QLabel(rdef.rarity.upper())
+                rp.setStyleSheet(
+                    f"color: {rcol}; background: #111622; border: 1px solid {rcol}; "
+                    "border-radius: 4px; padding: 1px 5px; font-size: 8.5px; font-weight: 800;"
+                )
+                top_meta.addWidget(rp)
+                if rtier > 0:
+                    fp = QLabel(f"Lv {rtier}")
+                    fp.setStyleSheet(
+                        "color: #CBD5E1; background: #141A26; border: 1px solid #3A4966; "
+                        "border-radius: 4px; padding: 1px 5px; font-size: 8.5px; font-weight: 700;"
+                    )
+                    top_meta.addWidget(fp)
+                if rpol > 0:
+                    pp = QLabel(f"+{rpol}")
+                    pp.setStyleSheet(
+                        "color: #F8FAFC; background: #26344D; border: 1px solid #64748B; "
+                        "border-radius: 4px; padding: 1px 4px; font-size: 8.5px; font-weight: 800;"
+                    )
+                    top_meta.addWidget(pp)
+            top_meta.addStretch(1)
+            sl.addLayout(top_meta)
 
             ric = QLabel()
-            ric.setPixmap(load_pixmap("relics", rid, 42, 42, border_radius=8, border_hex="#E06C75" if is_sel else rcol))
+            ric.setStyleSheet("border: none; background: transparent;")
+            ric.setPixmap(load_pixmap("relics", rid, 44, 44, border_radius=8, border_hex="#E06C75" if is_sel else rcol))
             sl.addWidget(ric, alignment=Qt.AlignmentFlag.AlignCenter)
 
             rnm = QLabel(rdef.name)
             rnm.setAlignment(Qt.AlignmentFlag.AlignCenter)
             rnm.setWordWrap(True)
-            rnm.setStyleSheet(f"font-size: 11px; font-weight: 800; color: {'#FF8A93' if is_sel else rcol};")
+            rnm.setStyleSheet(
+                f"font-size: 11.5px; font-weight: 800; color: {'#FF8A93' if is_sel else rcol}; border: none; background: transparent;"
+            )
             sl.addWidget(rnm)
 
-            meta_bits: list[str] = []
-            if rtier > 0:
-                meta_bits.append(f"Forge Lv {rtier}")
-            if rpol > 0:
-                meta_bits.append(f"+{rpol} Polish")
-            if meta_bits:
-                mlbl = QLabel("  •  ".join(meta_bits))
-                mlbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                mlbl.setStyleSheet("font-size: 9.5px; font-weight: 700; color: #6BBF7A;")
-                sl.addWidget(mlbl)
-
-            # Display ALL live effects right on the tile (1 for Common/Uncommon, 2 for Rare, 3 for Mythic)
+            # All live effects rendered as calm neutral readable chips
             tags = format_relic_live_tags(rid, rtier, temp_polish=rpol)
-            for t_txt, t_col in tags:
+            for t_txt, _ in tags:
                 eff_lbl = QLabel(t_txt)
                 eff_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                eff_lbl.setStyleSheet(f"font-size: 10px; font-weight: 700; color: {t_col if not is_sel else '#F8FAFC'};")
+                eff_lbl.setStyleSheet(
+                    "font-size: 9.5px; font-weight: 700; color: #E2E8F0; background: #111622; "
+                    "border: 1px solid #2A354D; border-radius: 4px; padding: 1px 5px;"
+                )
                 sl.addWidget(eff_lbl)
+
             sl.addStretch(1)
+            pay_lbl = QLabel(f"Dismantle: +{r_ins}I / +{r_sal}S")
+            pay_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            pay_lbl.setStyleSheet("font-size: 9px; font-weight: 600; color: #64748B; border: none; background: transparent;")
+            sl.addWidget(pay_lbl)
 
             grid.addWidget(slot, idx // 3, idx % 3)
-        self._root.addLayout(grid)
+        self._root.addLayout(grid, 1)
 
-        self._root.addStretch(1)
-
-        # 4. Quiet Reassurance Footnote + Action Buttons (no unescaped single '&' in button labels!)
-        foot = QLabel("Permanent Citadel Relic Forge levels and unlocked Blueprints are never lost when dismantling.")
+        # 4. Quiet Reassurance Footnote + Calm Action Buttons
+        foot = QLabel("Permanent Citadel Forge levels and unlocked Blueprints are never lost when dismantling.")
         foot.setAlignment(Qt.AlignmentFlag.AlignCenter)
         foot.setStyleSheet("font-size: 10px; color: #64748B;")
         self._root.addWidget(foot)
@@ -2047,29 +2179,26 @@ class RelicSwapDialog(QDialog):
 
         if self._selected_replace_id and self._selected_replace_id in RELICS:
             sel_name = RELICS[self._selected_replace_id].name
-            swap_btn = QPushButton(f"⚒ Swap {sel_name} → Equip New")
+            s_ins, s_sal = relic_dismantle_payout(self._selected_replace_id)
+            swap_btn = QPushButton(f"⚒ Swap {sel_name} (+{s_ins}I / +{s_sal}S) → Equip New")
             swap_btn.setObjectName("primaryBtn")
             swap_btn.setEnabled(True)
             swap_btn.clicked.connect(self._confirm_replace)
         else:
             swap_btn = QPushButton("Select an Equipped Relic Above to Swap")
             swap_btn.setEnabled(False)
-        swap_btn.setMinimumHeight(36)
+        swap_btn.setMinimumHeight(38)
         btn_row.addWidget(swap_btn, 2)
 
-        dism_btn = QPushButton(f"💨 Dismantle Incoming (+{RELIC_DISMANTLE_INSIGHT}I / +{RELIC_DISMANTLE_SALVAGE}S)")
-        dism_btn.setMinimumHeight(36)
-        dism_btn.setStyleSheet(
-            "QPushButton { background: #261A36; border: 1px solid #C084FC; color: #E9D5FF; "
-            "font-weight: 700; border-radius: 6px; padding: 6px 10px; } "
-            "QPushButton:hover { background: #332248; }"
-        )
+        dism_btn = QPushButton(f"💨 Dismantle Incoming (+{inc_ins}I / +{inc_sal}S)")
+        dism_btn.setObjectName("shopBuyBtn")
+        dism_btn.setMinimumHeight(38)
         dism_btn.clicked.connect(self._confirm_dismantle_incoming)
         btn_row.addWidget(dism_btn, 1)
 
         if self._allow_cancel:
             cancel_btn = QPushButton("Cancel")
-            cancel_btn.setMinimumHeight(36)
+            cancel_btn.setMinimumHeight(38)
             cancel_btn.clicked.connect(self.reject)
             btn_row.addWidget(cancel_btn)
 
@@ -2087,7 +2216,8 @@ class RelicSwapDialog(QDialog):
         self._play_dust_dissolve(
             discarded_rid=old_rid,
             discarded_name=old_def.name,
-            rarity_hex=RARITY_COLORS.get(old_def.rarity, "#C084FC"),
+            rarity=old_def.rarity,
+            rarity_hex=RARITY_COLORS.get(old_def.rarity, "#CBD5E1"),
             summary=f"Equipped {inc_def.name}  •  Citadel Forge upgrades remain permanent",
         )
 
@@ -2099,7 +2229,8 @@ class RelicSwapDialog(QDialog):
         self._play_dust_dissolve(
             discarded_rid=self._incoming_relic_id,
             discarded_name=inc_def.name,
-            rarity_hex=RARITY_COLORS.get(inc_def.rarity, "#C084FC"),
+            rarity=inc_def.rarity,
+            rarity_hex=RARITY_COLORS.get(inc_def.rarity, "#CBD5E1"),
             summary="✓ Blueprint Unlocked in Citadel Forge  •  Active 6-Relic Pack Unchanged",
         )
 
@@ -2107,16 +2238,21 @@ class RelicSwapDialog(QDialog):
         self,
         discarded_rid: str,
         discarded_name: str,
+        rarity: str,
         rarity_hex: str,
         summary: str,
     ) -> None:
         _clear_layout(self._root)
+        d_ins, d_sal = relic_dismantle_payout(discarded_rid)
         self._dissolve_widget = _DustDissolveWidget(
             relic_id=discarded_rid,
             relic_name=discarded_name,
             rarity_hex=rarity_hex,
             action_summary=summary,
             on_finished=self._finish_dissolve_commit,
+            rarity=rarity,
+            insight_payout=d_ins,
+            salvage_payout=d_sal,
             parent=self,
         )
         self._root.addWidget(self._dissolve_widget, 1)
@@ -2508,7 +2644,14 @@ class CampfireDialog(QDialog):
 
         if self._is_sandbox:
             sb_badge = _make_pill("🧪 SANDBOX", "#C084FC", "#251833")
-            sb_badge.setToolTip("Isolated Sandbox Save (crusade_sandbox.sqlite3). Your real campaign is 100% untouched.")
+            sb_badge.setToolTip(
+                build_rich_tooltip_html(
+                    "Sandbox Debug Mode",
+                    subtitle="ISOLATED TEST DATABASE",
+                    description="Writes only to crusade_sandbox.sqlite3. Your real campaign save is 100% untouched.",
+                    accent_hex="#C084FC",
+                )
+            )
             h_lay.addWidget(sb_badge)
 
         # 4 Labeled Resource Chips
@@ -2534,10 +2677,17 @@ class CampfireDialog(QDialog):
         self._flow_lbl = QLabel("Stirring 0%")
         self._flow_lbl.setStyleSheet("font-weight: 700; font-size: 11px; color: #94A3B8; padding: 3px 6px;")
         self._flow_lbl.setToolTip(
-            _wrap_tooltip_html(
-                "Flow State Inertia (Never resets on Again!)\n"
-                "Stirring (1.00×) → Focused (1.10×) → Deep Flow (1.20× + free shop reroll) → Transcendent (1.30×).",
-                260,
+            build_rich_tooltip_html(
+                "Flow State Inertia",
+                subtitle="NEVER RESETS ON AGAIN",
+                bullets=[
+                    ("Stirring:", "1.00× base review rewards"),
+                    ("Focused:", "1.10× review rewards"),
+                    ("Deep Flow:", "1.20× rewards + free Outpost reroll"),
+                    ("Transcendent:", "1.30× peak rewards"),
+                ],
+                footer="Builds steadily as you review cards and cools gently only when idle.",
+                accent_hex="#6BBF7A",
             )
         )
         h_lay.addWidget(self._flow_lbl)
@@ -2551,7 +2701,14 @@ class CampfireDialog(QDialog):
 
         help_btn = QPushButton("?")
         help_btn.setFixedSize(30, 30)
-        help_btn.setToolTip("Open Guild Crusade Quick Guide")
+        help_btn.setToolTip(
+            build_rich_tooltip_html(
+                "Campaign Quick Guide",
+                subtitle="RULES & PROGRESSION OVERVIEW",
+                description="Review how Turns, Flow, Relics, Defeat Protection, and Continent Progression work.",
+                accent_hex="#56D4E0",
+            )
+        )
         help_btn.clicked.connect(self._open_quick_guide)
         h_lay.addWidget(help_btn)
         root.addWidget(self._header)
@@ -3005,13 +3162,20 @@ class CampfireDialog(QDialog):
             slot = QVBoxLayout()
             slot.setSpacing(2)
             p_lbl = QLabel()
-            border = "#F6C85F" if stats["has_weapon"] or stats["awakened"] else "#6BBF7A"
+            border = RARITY_COLORS["ultra_mythic"] if (stats["has_weapon"] or stats["awakened"]) else "#6BBF7A"
             p_lbl.setPixmap(load_pixmap("heroes", cid, 42, 42, border_radius=7, border_hex=border))
-            p_lbl.setToolTip(
-                f"{stats['name']} (Rank {stats['rank']} • {stats['role']})\n"
-                f"HP {cur_hp}/{stats['max_hp']}  •  ATK {stats['atk']}  •  DEF {stats['defense']}  •  "
-                f"CRIT {int(round(stats['crit'] * 100))}%\nSkill: {stats['skill_name']}"
+            hero_tip = build_rich_tooltip_html(
+                stats["name"],
+                subtitle=f"Rank {stats['rank']} • {stats['role']}"
+                + (" • 🔥 Heirloom" if (stats["has_weapon"] or stats["awakened"]) else ""),
+                bullets=[
+                    (f"HP {cur_hp}/{stats['max_hp']}", f"({int(round(100 * cur_hp / max(1, stats['max_hp'])))}%)"),
+                    (f"ATK {stats['atk']} • DEF {stats['defense']}", f"• CRIT {int(round(stats['crit'] * 100))}%"),
+                ],
+                description=f"{stats['skill_name']}: {stats['skill_desc']}",
+                accent_hex=border,
             )
+            p_lbl.setToolTip(hero_tip)
             slot.addWidget(p_lbl, alignment=Qt.AlignmentFlag.AlignCenter)
 
             hp_mini = QProgressBar()
@@ -3020,7 +3184,7 @@ class CampfireDialog(QDialog):
             hp_mini.setTextVisible(False)
             hp_mini.setMaximum(max(1, stats["max_hp"]))
             hp_mini.setValue(max(0, min(stats["max_hp"], cur_hp)))
-            hp_mini.setToolTip(f"{stats['name']} HP: {cur_hp}/{stats['max_hp']}")
+            hp_mini.setToolTip(hero_tip)
             slot.addWidget(hp_mini, alignment=Qt.AlignmentFlag.AlignCenter)
             self._party_portraits_row.addLayout(slot)
 
@@ -3092,7 +3256,16 @@ class CampfireDialog(QDialog):
                 tcol = RARITY_COLORS.get(tdef.rarity, "#56D4E0")
                 t_eff = " • ".join(x for x in tdef.stat_tags if x != "1 Fight")
                 pill = _make_pill(f"{tdef.name}: {t_eff}" if t_eff else tdef.name, tcol, "#102833")
-                pill.setToolTip(_wrap_tooltip_html(f"{tdef.name} — NEXT BATTLE ONLY\n{tdef.description}", 265))
+                pill.setToolTip(
+                    build_rich_tooltip_html(
+                        tdef.name,
+                        subtitle=f"{tdef.rarity.title()} War Tonic • NEXT BATTLE ONLY",
+                        bullets=[(x, "") for x in tdef.stat_tags],
+                        description=tdef.description,
+                        footer="Automatically consumed at the end of your next Skirmish or Boss battle.",
+                        accent_hex=tcol,
+                    )
+                )
                 r1.addWidget(pill)
         else:
             tnone = QLabel("None")
@@ -3106,11 +3279,15 @@ class CampfireDialog(QDialog):
             "#2B1722" if wheel_banishes > 0 else "#141821",
         )
         bpill.setToolTip(
-            _wrap_tooltip_html(
-                f"Wheel Banish Seals ({wheel_banishes}/{MAX_WHEEL_BANISHES}) — Cross out unwanted Relics "
-                "from the End-of-Continent Carry Wheel before spinning! Unused seals refund "
-                f"+{WHEEL_BANISH_REFUND_INSIGHT} Insight & +{WHEEL_BANISH_REFUND_SALVAGE} Salvage.",
-                265,
+            build_rich_tooltip_html(
+                f"Wheel Banish Seals ({wheel_banishes}/{MAX_WHEEL_BANISHES})",
+                subtitle="END-OF-CONTINENT CARRY WHEEL",
+                bullets=[
+                    ("Before Spinning:", "Cross out unwanted Relics from the Carry Wheel"),
+                    ("Unused Refund:", f"+{WHEEL_BANISH_REFUND_INSIGHT} Insight & +{WHEEL_BANISH_REFUND_SALVAGE} Salvage per unused seal"),
+                ],
+                footer="Stops appearing in Outposts once you hold 2/2.",
+                accent_hex="#E06C75",
             )
         )
         r1.addWidget(bpill)
@@ -3130,7 +3307,16 @@ class CampfireDialog(QDialog):
                 bcol = RARITY_COLORS.get(bdef.rarity, "#6BBF7A")
                 b_eff = " • ".join(x for x in bdef.stat_tags if x != "Until Boss Falls")
                 pill = _make_pill(f"{bdef.name}: {b_eff}" if b_eff else bdef.name, bcol, "#10291D")
-                pill.setToolTip(_wrap_tooltip_html(f"{bdef.name} — THIS REGION ONLY\n{bdef.description}", 265))
+                pill.setToolTip(
+                    build_rich_tooltip_html(
+                        bdef.name,
+                        subtitle=f"{bdef.rarity.title()} Region Blessing • THIS REGION ONLY",
+                        bullets=[(x, "") for x in bdef.stat_tags],
+                        description=bdef.description,
+                        footer="Remains active across every node until this Region Boss falls or resets.",
+                        accent_hex=bcol,
+                    )
+                )
                 r2.addWidget(pill)
         else:
             bnone = QLabel("None")
@@ -3522,6 +3708,30 @@ class CampfireDialog(QDialog):
                 self._render_outpost_fullscreen(offer)
                 return
 
+            if kind == "shrine":
+                self._decision_spotlight.overlay.set_active(False)
+                self._header.setVisible(False)
+                self._tabs.setVisible(False)
+                self._battle_stage_container.setVisible(True)
+                self._render_shrine_fullscreen(offer)
+                return
+
+            if kind == "convoy":
+                self._decision_spotlight.overlay.set_active(False)
+                self._header.setVisible(False)
+                self._tabs.setVisible(False)
+                self._battle_stage_container.setVisible(True)
+                self._render_convoy_fullscreen(offer)
+                return
+
+            if kind == "region_defeat":
+                self._decision_spotlight.overlay.set_active(False)
+                self._header.setVisible(False)
+                self._tabs.setVisible(False)
+                self._battle_stage_container.setVisible(True)
+                self._render_defeat_fullscreen(offer)
+                return
+
         # Normal Header + Tabs view visible
         self._battle_stage_container.setVisible(False)
         self._header.setVisible(True)
@@ -3634,13 +3844,17 @@ class CampfireDialog(QDialog):
                 if hstats["has_weapon"]:
                     badge_bits.append("⚔ Mythic Weapon")
                 hcard.setToolTip(
-                    _wrap_tooltip_html(
-                        f"{hstats['name']} ({'  •  '.join(badge_bits)})\n"
-                        f"HP {cur_hp}/{max_hp}  •  ATK {hstats['atk']}  •  DEF {hstats['defense']}  •  "
-                        f"CRIT {crit_pct}%  •  DODGE {dodge_pct}%\n"
-                        f"Skill: {skill_line}\n"
-                        "Click to open this Hero in Citadel & Guild.",
-                        285,
+                    build_rich_tooltip_html(
+                        hstats["name"],
+                        subtitle=" • ".join(badge_bits),
+                        bullets=[
+                            (f"HP {cur_hp}/{max_hp}", f"({int(round(hp_ratio * 100))}%)"),
+                            (f"ATK {hstats['atk']} • DEF {hstats['defense']}", f"• CRIT {crit_pct}% • DODGE {dodge_pct}%"),
+                        ],
+                        description=f"{hstats['skill_name']}: {hstats['skill_desc']}",
+                        footer="Click to inspect, promote, or swap this Hero in Citadel & Guild.",
+                        accent_hex=RARITY_COLORS["ultra_mythic"] if (hstats["has_weapon"] or hstats["awakened"]) else "#F6C85F",
+                        width_px=285,
                     )
                 )
 
@@ -4356,7 +4570,15 @@ class CampfireDialog(QDialog):
                 else:
                     pix = load_pixmap("emblems", "node_shrine", 76, 76, border_radius=10, border_hex="#475569" if bought else rcol)
 
-                tip_html = _wrap_tooltip_html(f"{name} ({rarity.title()})\n{cat_txt}\n{desc}", 275)
+                tip_html = build_rich_tooltip_html(
+                    name,
+                    subtitle=f"{rarity.title()} • {cat_txt}",
+                    bullets=[(t, "") for t in tags],
+                    description=desc,
+                    footer=f"Price: {price} Gold" if not bought else "Already purchased at this Outpost.",
+                    accent_hex=rcol,
+                    width_px=275,
+                )
                 already_active = False
                 target_missing = False
                 replace_warn = ""
@@ -4680,6 +4902,688 @@ class CampfireDialog(QDialog):
         bar.addWidget(leave_btn, 2)
 
         root.addLayout(bar)
+        self._battle_stage_layout.addWidget(outer, 1)
+
+    def _build_fullscreen_loadout_hp_bar(self) -> QFrame:
+        """Shared compact Loadout + Individual 3-Hero Live HP bar for Outpost, Shrine, and Convoy full-screen stages."""
+        st = self._state
+        cont = st.continent
+        loadout = QFrame()
+        loadout.setProperty("class", "gameCard")
+        ll = QHBoxLayout(loadout)
+        ll.setContentsMargins(10, 6, 10, 6)
+        ll.setSpacing(8)
+
+        relics = list(cont.expedition_relics) if cont else []
+        temp_polishes = cont.temp_relic_polish if cont else {}
+        pk_lbl = QLabel(f"🎒 {len(relics)}/{MAX_EXPEDITION_RELICS}:")
+        pk_lbl.setStyleSheet("font-size: 10.5px; font-weight: 800; color: #CBD5E1;")
+        ll.addWidget(pk_lbl)
+        if relics:
+            for rid in relics:
+                if rid not in RELICS:
+                    continue
+                rtier = int(st.citadel.forged_relic_levels.get(rid, 0))
+                rpol = int(temp_polishes.get(rid, 0))
+                rcol = RARITY_COLORS.get(RELICS[rid].rarity, "#CBD5E1")
+                tip_r = _build_relic_tooltip_html(rid, rtier, temp_polish=rpol, is_equipped=True, compact_footer=True)
+                rc_chip = QFrame()
+                rc_chip.setStyleSheet(f"QFrame {{ background: #101520; border: 1px solid {rcol}; border-radius: 5px; }}")
+                rc_chip.setToolTip(tip_r)
+                rcl = QHBoxLayout(rc_chip)
+                rcl.setContentsMargins(2, 2, 3 if rpol > 0 else 2, 2)
+                rcl.setSpacing(2)
+                ric = QLabel()
+                ric.setStyleSheet("border: none;")
+                ric.setPixmap(load_pixmap("relics", rid, 24, 24, border_radius=4))
+                ric.setToolTip(tip_r)
+                rcl.addWidget(ric)
+                if rpol > 0:
+                    pp = QLabel(f"+{rpol}")
+                    pp.setStyleSheet(
+                        "color: #F8FAFC; background: #26344D; border-radius: 3px; "
+                        "padding: 0px 3px; font-size: 8.5px; font-weight: 800; border: none;"
+                    )
+                    pp.setToolTip(tip_r)
+                    rcl.addWidget(pp)
+                ll.addWidget(rc_chip)
+        else:
+            none_r = QLabel("Empty")
+            none_r.setStyleSheet("font-size: 10px; color: #64748B;")
+            ll.addWidget(none_r)
+
+        ll.addSpacing(4)
+        t_list = list(cont.active_tonics) if cont else []
+        b_list = list(cont.active_region_blessings) if cont else []
+        t_pill = _make_pill(f"⚗ {len(t_list)}/{MAX_ACTIVE_TONICS}", "#94A3B8", "#121824")
+        t_pill.setToolTip(
+            build_rich_tooltip_html(
+                f"Active War Tonics ({len(t_list)}/{MAX_ACTIVE_TONICS})",
+                subtitle="CONSUMED AFTER NEXT BATTLE",
+                bullets=[(WAR_TONICS[t].name, f"— {WAR_TONICS[t].description}") for t in t_list if t in WAR_TONICS],
+                description="" if t_list else "No War Tonics equipped for your next fight.",
+                accent_hex="#56D4E0",
+            )
+        )
+        ll.addWidget(t_pill)
+
+        b_pill = _make_pill(f"✦ {len(b_list)}/{MAX_ACTIVE_REGION_BLESSINGS}", "#94A3B8", "#121824")
+        b_pill.setToolTip(
+            build_rich_tooltip_html(
+                f"Active Region Blessings ({len(b_list)}/{MAX_ACTIVE_REGION_BLESSINGS})",
+                subtitle="ACTIVE UNTIL REGION ENDS",
+                bullets=[(REGION_BLESSINGS[b].name, f"— {REGION_BLESSINGS[b].description}") for b in b_list if b in REGION_BLESSINGS],
+                description="" if b_list else "No Region Blessings active right now.",
+                accent_hex="#6BBF7A",
+            )
+        )
+        ll.addWidget(b_pill)
+        ll.addStretch(1)
+
+        if cont is not None:
+            hp_hdr = QLabel("♥ Squad:")
+            hp_hdr.setStyleSheet("font-size: 10.5px; font-weight: 800; color: #CBD5E1;")
+            ll.addWidget(hp_hdr)
+            for cid in st.citadel.active_party[:3]:
+                if cid not in GUILD_CLASSES:
+                    continue
+                hs = compute_hero_combat_stats(st, cid)
+                mhp = max(1, int(hs["max_hp"]))
+                chp = max(0, min(mhp, int(cont.hero_hp.get(cid, mhp))))
+                pct = chp / float(mhp)
+                hcol = "#6BBF7A" if pct >= 0.65 else ("#F6C85F" if pct >= 0.35 else "#E06C75")
+
+                hslot = QFrame()
+                hslot.setStyleSheet(
+                    f"QFrame {{ background: #101520; border: 1px solid {hcol}; border-radius: 6px; }}"
+                )
+                hslot.setToolTip(
+                    build_rich_tooltip_html(
+                        hs["name"],
+                        subtitle=f"Rank {hs['rank']} • {hs['role']}",
+                        bullets=[
+                            (f"HP {chp}/{mhp}", f"({int(round(pct * 100))}%)"),
+                            (f"ATK {hs['atk']} • DEF {hs['defense']}", f"• CRIT {int(round(hs['crit'] * 100))}%"),
+                        ],
+                        description=f"{hs['skill_name']}: {hs['skill_desc']}",
+                        accent_hex=hcol,
+                    )
+                )
+                hsl = QHBoxLayout(hslot)
+                hsl.setContentsMargins(4, 2, 6, 2)
+                hsl.setSpacing(5)
+                hpix = QLabel()
+                hpix.setStyleSheet("border: none;")
+                hpix.setPixmap(load_pixmap("heroes", cid, 24, 24, border_radius=4))
+                hsl.addWidget(hpix)
+                hcol_lay = QVBoxLayout()
+                hcol_lay.setSpacing(1)
+                htxt = QLabel(f"{chp}/{mhp}")
+                htxt.setStyleSheet(f"font-size: 9.5px; font-weight: 800; color: {hcol}; border: none;")
+                hcol_lay.addWidget(htxt)
+                hbar = QProgressBar()
+                hbar.setFixedSize(48, 5)
+                hbar.setTextVisible(False)
+                hbar.setMaximum(mhp)
+                hbar.setValue(chp)
+                hbar.setStyleSheet(
+                    "QProgressBar { background: #0B0F17; border: none; border-radius: 2px; } "
+                    f"QProgressBar::chunk {{ background: {hcol}; border-radius: 2px; }}"
+                )
+                hcol_lay.addWidget(hbar)
+                hsl.addLayout(hcol_lay)
+                ll.addWidget(hslot)
+        return loadout
+
+    def _render_shrine_fullscreen(self, offer: dict[str, Any]) -> None:
+        """Full-width, zero-scroll illustrated Shrine Dilemma stage with 2 side-by-side cards & live 3-Hero HP."""
+        st = self._state
+        outer = QWidget()
+        root = QVBoxLayout(outer)
+        root.setContentsMargins(24, 16, 24, 16)
+        root.setSpacing(14)
+
+        # 1. Atmospheric Shrine Header + Live Wallet
+        hdr = QFrame()
+        hdr.setStyleSheet("QFrame { background-color: #182030; border: 1.5px solid #3B4C6B; border-radius: 11px; }")
+        hl = QHBoxLayout(hdr)
+        hl.setContentsMargins(16, 12, 16, 12)
+        hl.setSpacing(14)
+
+        em = QLabel()
+        em.setStyleSheet("border: none; background: transparent;")
+        em.setPixmap(load_pixmap("emblems", "node_shrine", 54, 54, border_radius=10, border_hex="#56D4E0"))
+        hl.addWidget(em)
+
+        tcol = QVBoxLayout()
+        tcol.setSpacing(3)
+        eyebrow = QLabel("✦ ANCIENT SHRINE DILEMMA  •  CHOOSE ONE PATH")
+        eyebrow.setStyleSheet("font-size: 9.5px; font-weight: 800; color: #94A3B8; letter-spacing: 0.7px; border: none; background: transparent;")
+        tl = QLabel(str(offer.get("title", "Ancient Shrine")))
+        tl.setStyleSheet("font-size: 17px; font-weight: 800; color: #F8FAFC; border: none; background: transparent;")
+        sl = QLabel(str(offer.get("subtitle", "Weigh your sacrifice and claim your blessing.")))
+        sl.setWordWrap(True)
+        sl.setStyleSheet("font-size: 11.5px; font-style: italic; color: #CBD5E1; border: none; background: transparent;")
+        tcol.addWidget(eyebrow)
+        tcol.addWidget(tl)
+        tcol.addWidget(sl)
+        hl.addLayout(tcol, 1)
+
+        wallet = QHBoxLayout()
+        wallet.setSpacing(6)
+        wallet.addWidget(_make_pill(f"🪙 {int(st.resources.gold):,} Gold", "#F6C85F", "#2D2414"))
+        wallet.addWidget(_make_pill(f"🔥 {int(st.resources.grit):,} Grit", "#E06C75"))
+        wallet.addWidget(_make_pill(f"✦ {int(st.resources.insight):,} Insight", "#56D4E0"))
+        wallet.addWidget(_make_pill(f"◈ {int(st.resources.salvage):,} Salvage", "#C084FC"))
+        hl.addLayout(wallet)
+        root.addWidget(hdr)
+
+        if offer.get("heirloom_found"):
+            root.addWidget(self._render_heirloom_banner(offer["heirloom_found"]))
+            self._maybe_celebrate_heirloom(offer)
+
+        # 2. Two Spacious Side-by-Side Illustrated Dilemma Cards
+        choices_row = QHBoxLayout()
+        choices_row.setSpacing(18)
+
+        choice_art_map = {
+            "blood_oath": ("districts", "relic_forge", "#56D4E0", "◈ MYSTERY RARE+ RELIC  •  HP SACRIFICE"),
+            "buy_crate": ("districts", "relic_forge", "#56D4E0", "◈ SEALED RELIC CRATE  •  SPIN REEL"),
+            "harvest_dust": ("emblems", "res_salvage", "#6BBF7A", "✦ SAFE HARVEST  •  INSTANT RESOURCES"),
+            "escort_free": ("emblems", "res_gold", "#6BBF7A", "✦ SAFE AID  •  GOLD & HEAL"),
+            "light_beacon": ("emblems", "res_salvage", "#6BBF7A", "✦ SIGNAL DROP  •  SALVAGE & GOLD"),
+            "study_charts": ("emblems", "node_boss", "#56D4E0", "⚔ TACTICAL INTEL  •  WEAKEN BOSS WARDS"),
+            "temper_weapons": ("emblems", "res_grit", "#6BBF7A", "✦ SHRINE BLESSING  •  RESOURCES"),
+            "drink_spring": ("emblems", "res_insight", "#6BBF7A", "♥ RESTORATIVE SPRING  •  HEAL & INSIGHT"),
+        }
+
+        for ch in offer.get("choices", []):
+            cid = str(ch.get("choice_id", ""))
+            tags = [str(t) for t in ch.get("stat_tags", [])]
+            desc = str(ch.get("description", ""))
+            cost = ch.get("cost", {}) or {}
+            can_pay = (
+                st.resources.gold + 1e-6 >= cost.get("gold", 0)
+                and st.resources.grit + 1e-6 >= cost.get("grit", 0)
+                and st.resources.insight + 1e-6 >= cost.get("insight", 0)
+                and st.resources.salvage + 1e-6 >= cost.get("salvage", 0)
+            )
+            has_risk = any(t.startswith("-") for t in tags) or int(ch.get("hp_delta", 0)) < 0
+            art_cat, art_key, accent_hex, cat_badge = choice_art_map.get(
+                cid,
+                ("emblems", "node_shrine", "#56D4E0" if has_risk else "#6BBF7A", "✦ SHRINE CHOICE"),
+            )
+
+            card = QFrame()
+            card.setStyleSheet(
+                f"QFrame {{ background-color: #192030; border: 1.5px solid {accent_hex if can_pay else '#2A3346'}; "
+                "border-radius: 12px; }}"
+            )
+            card.setToolTip(
+                build_rich_tooltip_html(
+                    str(ch.get("label", "Shrine Choice")),
+                    subtitle=cat_badge,
+                    bullets=[(t, "") for t in tags],
+                    description=desc,
+                    footer="Shrine choices resolve immediately and unlock the Map." if can_pay else "Insufficient Gold for this offering.",
+                    accent_hex=accent_hex,
+                )
+            )
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(20, 16, 20, 16)
+            cl.setSpacing(10)
+
+            cat_lbl = QLabel(cat_badge)
+            cat_lbl.setStyleSheet(
+                "color: #94A3B8; background: #121824; border: 1px solid #2A354D; "
+                "border-radius: 5px; padding: 3px 8px; font-size: 9.5px; font-weight: 800;"
+            )
+            cl.addWidget(cat_lbl, alignment=Qt.AlignmentFlag.AlignCenter)
+
+            pic = QLabel()
+            pic.setStyleSheet("border: none; background: transparent;")
+            pic.setPixmap(load_pixmap(art_cat, art_key, 82, 82, border_radius=12, border_hex=accent_hex if can_pay else "#475569"))
+            cl.addWidget(pic, alignment=Qt.AlignmentFlag.AlignCenter)
+
+            title = QLabel(str(ch.get("label", "Choose")))
+            title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            title.setWordWrap(True)
+            title.setStyleSheet(f"font-size: 15px; font-weight: 800; color: {accent_hex if can_pay else '#64748B'}; border: none; background: transparent;")
+            cl.addWidget(title)
+
+            prow = QHBoxLayout()
+            prow.setSpacing(6)
+            prow.addStretch(1)
+            for tag in tags:
+                is_cost = tag.startswith("-") and "Boss" not in tag
+                pcol = "#E06C75" if is_cost else "#E2E8F0"
+                pbg = "#2B161D" if is_cost else "#111622"
+                pbdr = "#8B3B45" if is_cost else "#2E3A52"
+                plbl = QLabel(tag)
+                plbl.setStyleSheet(
+                    f"color: {pcol}; background: {pbg}; border: 1px solid {pbdr}; "
+                    "border-radius: 5px; padding: 3px 8px; font-size: 11px; font-weight: 700;"
+                )
+                prow.addWidget(plbl)
+            prow.addStretch(1)
+            cl.addLayout(prow)
+
+            dlbl = QLabel(desc)
+            dlbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            dlbl.setWordWrap(True)
+            dlbl.setStyleSheet("font-size: 11.5px; color: #CBD5E1; border: none; background: transparent;")
+            cl.addWidget(dlbl)
+            cl.addStretch(1)
+
+            btn_text = (
+                f"Choose — {ch.get('label', 'Select')}"
+                if can_pay
+                else f"Insufficient Gold (Need {int(cost.get('gold', 0))}G)"
+            )
+            btn = QPushButton(btn_text)
+            btn.setObjectName("shopBuyBtn")
+            btn.setMinimumHeight(40)
+            btn.setEnabled(can_pay)
+            btn.clicked.connect(lambda _c=False, c=cid: self._on_node_action(c))
+            cl.addWidget(btn)
+
+            choices_row.addWidget(card, 1)
+
+        root.addLayout(choices_row, 1)
+        root.addWidget(self._build_fullscreen_loadout_hp_bar())
+        self._battle_stage_layout.addWidget(outer, 1)
+
+    def _render_convoy_fullscreen(self, offer: dict[str, Any]) -> None:
+        """Full-width, zero-scroll illustrated Supply Convoy stage with 3 side-by-side crate cards & live 3-Hero HP."""
+        st = self._state
+        outer = QWidget()
+        root = QVBoxLayout(outer)
+        root.setContentsMargins(24, 16, 24, 16)
+        root.setSpacing(14)
+
+        # 1. Convoy Header + Live Wallet
+        hdr = QFrame()
+        hdr.setStyleSheet("QFrame { background-color: #182030; border: 1.5px solid #3B4C6B; border-radius: 11px; }")
+        hl = QHBoxLayout(hdr)
+        hl.setContentsMargins(16, 12, 16, 12)
+        hl.setSpacing(14)
+
+        em = QLabel()
+        em.setStyleSheet("border: none; background: transparent;")
+        em.setPixmap(load_pixmap("emblems", "node_convoy", 54, 54, border_radius=10, border_hex="#6BBF7A"))
+        hl.addWidget(em)
+
+        tcol = QVBoxLayout()
+        tcol.setSpacing(3)
+        eyebrow = QLabel("📦 CITADEL SUPPLY CONVOY  •  CLAIM 1 CRATE")
+        eyebrow.setStyleSheet("font-size: 9.5px; font-weight: 800; color: #94A3B8; letter-spacing: 0.7px; border: none; background: transparent;")
+        tl = QLabel(str(offer.get("title", "Supply Convoy")))
+        tl.setStyleSheet("font-size: 17px; font-weight: 800; color: #F8FAFC; border: none; background: transparent;")
+        sl = QLabel(str(offer.get("subtitle", "Citadel supply caravan arrived. Claim 1 crate:")))
+        sl.setStyleSheet("font-size: 11.5px; color: #CBD5E1; border: none; background: transparent;")
+        tcol.addWidget(eyebrow)
+        tcol.addWidget(tl)
+        tcol.addWidget(sl)
+        hl.addLayout(tcol, 1)
+
+        wallet = QHBoxLayout()
+        wallet.setSpacing(6)
+        wallet.addWidget(_make_pill(f"🪙 {int(st.resources.gold):,} Gold", "#F6C85F", "#2D2414"))
+        wallet.addWidget(_make_pill(f"🔥 {int(st.resources.grit):,} Grit", "#E06C75"))
+        wallet.addWidget(_make_pill(f"✦ {int(st.resources.insight):,} Insight", "#56D4E0"))
+        wallet.addWidget(_make_pill(f"◈ {int(st.resources.salvage):,} Salvage", "#C084FC"))
+        hl.addLayout(wallet)
+        root.addWidget(hdr)
+
+        # 2. Three Spacious Side-by-Side Supply Crate Cards
+        crates_row = QHBoxLayout()
+        crates_row.setSpacing(16)
+        crate_meta = {
+            "gold_salvage": ("res_gold", "#F6C85F", "📦 TREASURY & FORGE SUPPLY"),
+            "insight_pack": ("res_insight", "#56D4E0", "📦 ARCANE STUDY SUPPLY"),
+            "provisions_siege": ("res_grit", "#6BBF7A", "♥ FIELD RATIONS & SIEGE"),
+        }
+
+        for crate in offer.get("crates", []):
+            cid = str(crate.get("crate_id", ""))
+            tags = [str(t) for t in crate.get("stat_tags", [])]
+            desc = str(crate.get("description", ""))
+            em_key, accent_hex, cat_txt = crate_meta.get(cid, ("node_convoy", "#56D4E0", "📦 SUPPLY CRATE"))
+
+            card = QFrame()
+            card.setStyleSheet(
+                f"QFrame {{ background-color: #192030; border: 1.5px solid {accent_hex}; border-radius: 12px; }}"
+            )
+            card.setToolTip(
+                build_rich_tooltip_html(
+                    str(crate.get("label", "Supply Crate")),
+                    subtitle=cat_txt,
+                    bullets=[(t, "") for t in tags],
+                    description=desc,
+                    footer="Free Citadel supply drop — choose 1 crate to continue your climb.",
+                    accent_hex=accent_hex,
+                )
+            )
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(16, 14, 16, 14)
+            cl.setSpacing(9)
+
+            cat_lbl = QLabel(cat_txt)
+            cat_lbl.setStyleSheet(
+                "color: #94A3B8; background: #121824; border: 1px solid #2A354D; "
+                "border-radius: 5px; padding: 3px 8px; font-size: 9.5px; font-weight: 800;"
+            )
+            cl.addWidget(cat_lbl, alignment=Qt.AlignmentFlag.AlignCenter)
+
+            pic = QLabel()
+            pic.setStyleSheet("border: none; background: transparent;")
+            pic.setPixmap(load_pixmap("emblems", em_key, 80, 80, border_radius=12, border_hex=accent_hex))
+            cl.addWidget(pic, alignment=Qt.AlignmentFlag.AlignCenter)
+
+            title = QLabel(str(crate.get("label", "Supply Crate")))
+            title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            title.setWordWrap(True)
+            title.setStyleSheet(f"font-size: 14.5px; font-weight: 800; color: {accent_hex}; border: none; background: transparent;")
+            cl.addWidget(title)
+
+            prow = QHBoxLayout()
+            prow.setSpacing(5)
+            prow.addStretch(1)
+            for tag in tags:
+                plbl = QLabel(tag)
+                plbl.setStyleSheet(
+                    "color: #E2E8F0; background: #111622; border: 1px solid #2E3A52; "
+                    "border-radius: 5px; padding: 3px 8px; font-size: 10.5px; font-weight: 700;"
+                )
+                prow.addWidget(plbl)
+            prow.addStretch(1)
+            cl.addLayout(prow)
+
+            dlbl = QLabel(desc)
+            dlbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            dlbl.setWordWrap(True)
+            dlbl.setStyleSheet("font-size: 11px; color: #CBD5E1; border: none; background: transparent;")
+            cl.addWidget(dlbl)
+            cl.addStretch(1)
+
+            btn = QPushButton("Claim Supply Crate")
+            btn.setObjectName("shopBuyBtn")
+            btn.setMinimumHeight(38)
+            btn.clicked.connect(lambda _c=False, c=cid: self._on_node_action(c))
+            cl.addWidget(btn)
+
+            crates_row.addWidget(card, 1)
+
+        root.addLayout(crates_row, 1)
+        root.addWidget(self._build_fullscreen_loadout_hp_bar())
+        self._battle_stage_layout.addWidget(outer, 1)
+
+    def _render_defeat_fullscreen(self, offer: dict[str, Any]) -> None:
+        """Whole-frame zero-scroll Post-Defeat / Death Summary detailing Kept Relics, Dismantled Payouts & Expired Buffs."""
+        st = self._state
+        cont = st.continent
+        kept_ids = [r for r in offer.get("kept_relics", []) if r in RELICS]
+        dism_ids = [r for r in offer.get("dismantled_relics", []) if r in RELICS]
+        dism_payouts = offer.get("dismantled_payouts") or {}
+        kept_polish = offer.get("kept_temp_polish") or (cont.temp_relic_polish if cont else {})
+        cleared_blessings = [b for b in offer.get("cleared_blessings", []) if b in REGION_BLESSINGS]
+        cleared_tonics = [t for t in offer.get("cleared_tonics", []) if t in WAR_TONICS]
+        kept_banishes = int(offer.get("kept_banishes", getattr(cont, "wheel_banishes", 0) if cont else 0))
+        reg_num = int(offer.get("region_number", (cont.region_index + 1) if cont else 1))
+        cont_num = int(offer.get("continent_number", cont.number if cont else 1))
+        ins_total = int(offer.get("lessons_insight", 45))
+        sal_total = int(offer.get("lessons_salvage", 40))
+
+        outer = QWidget()
+        root = QVBoxLayout(outer)
+        root.setContentsMargins(22, 14, 22, 14)
+        root.setSpacing(11)
+
+        # 1. Crimson Post-Defeat Header Banner + Recovery Payout + Replay Button
+        hdr = QFrame()
+        hdr.setProperty("class", "gameCardDanger")
+        hl = QHBoxLayout(hdr)
+        hl.setContentsMargins(16, 11, 16, 11)
+        hl.setSpacing(14)
+
+        em = QLabel()
+        em.setStyleSheet("border: none; background: transparent;")
+        em.setPixmap(load_pixmap("emblems", "defeat_banner", 60, 60, border_radius=10, border_hex="#E06C75"))
+        hl.addWidget(em)
+
+        tcol = QVBoxLayout()
+        tcol.setSpacing(3)
+        eyebrow = QLabel(f"☠ EXPEDITION REPELLED  •  CONTINENT {cont_num} REGION {reg_num} REFRESHED")
+        eyebrow.setStyleSheet("font-size: 9.5px; font-weight: 800; color: #FF8A93; letter-spacing: 0.7px;")
+        tl = QLabel(str(offer.get("title", "Expedition Repelled")))
+        tl.setStyleSheet("font-size: 16.5px; font-weight: 800; color: #FFE4E6;")
+        sub_row = QHBoxLayout()
+        sub_row.setSpacing(6)
+        sub_row.addWidget(_make_pill(f"✦ +{ins_total} Insight Recovered", "#56D4E0", "#102833"))
+        sub_row.addWidget(_make_pill(f"◈ +{sal_total} Salvage Recovered", "#C084FC", "#241634"))
+        sub_row.addWidget(_make_pill("♥ Squad Restored 100%", "#6BBF7A", "#10291D"))
+        sub_row.addStretch(1)
+        tcol.addWidget(eyebrow)
+        tcol.addWidget(tl)
+        tcol.addLayout(sub_row)
+        hl.addLayout(tcol, 1)
+
+        if offer.get("battle_replay") is not None:
+            rep_btn = QPushButton("↻ Replay Battle")
+            rep_btn.setObjectName("shopBuyBtn")
+            rep_btn.setMinimumHeight(36)
+            rep_btn.clicked.connect(lambda _c=False: self._rewatch_battle())
+            hl.addWidget(rep_btn)
+        root.addWidget(hdr)
+
+        # 2. Two Balanced Side-by-Side Columns: Left = Kept Items, Right = Dismantled & Expired
+        cols = QHBoxLayout()
+        cols.setSpacing(14)
+
+        # --- Left Column: KEPT FOR RETRY ---
+        left_box = QFrame()
+        left_box.setStyleSheet("QFrame { background-color: #141C26; border: 1.5px solid #2A5C48; border-radius: 11px; }")
+        ll = QVBoxLayout(left_box)
+        ll.setContentsMargins(14, 12, 14, 12)
+        ll.setSpacing(8)
+
+        lhdr = QLabel(f"🛡 KEPT FOR RETRY ({len(kept_ids)} RELICS)  —  TOP 50% HIGHEST RARITY (MIN 2)")
+        lhdr.setStyleSheet("font-size: 11px; font-weight: 800; color: #6BBF7A; letter-spacing: 0.4px; border: none;")
+        ll.addWidget(lhdr)
+
+        if kept_ids:
+            for rid in kept_ids:
+                rdef = RELICS[rid]
+                rcol = RARITY_COLORS.get(rdef.rarity, "#CBD5E1")
+                rtier = int(st.citadel.forged_relic_levels.get(rid, 0))
+                rpol = int(kept_polish.get(rid, 0))
+
+                row = QFrame()
+                row.setStyleSheet(f"QFrame {{ background: #182330; border: 1px solid {rcol}; border-radius: 8px; }}")
+                row.setToolTip(_build_relic_tooltip_html(rid, rtier, temp_polish=rpol, is_equipped=True, compact_footer=True))
+                rl = QHBoxLayout(row)
+                rl.setContentsMargins(8, 6, 10, 6)
+                rl.setSpacing(9)
+
+                ric = QLabel()
+                ric.setStyleSheet("border: none;")
+                ric.setPixmap(load_pixmap("relics", rid, 34, 34, border_radius=6, border_hex=rcol))
+                rl.addWidget(ric)
+
+                rmid = QVBoxLayout()
+                rmid.setSpacing(1)
+                rnm = QLabel(rdef.name)
+                rnm.setStyleSheet(f"font-size: 12px; font-weight: 800; color: {rcol}; border: none;")
+                rmid.addWidget(rnm)
+                meta_parts = [rdef.rarity.title()]
+                if rtier > 0:
+                    meta_parts.append(f"Forge Lv {rtier}")
+                if rpol > 0:
+                    meta_parts.append(f"+{rpol} Temp Polish Kept")
+                rmeta = QLabel("  •  ".join(meta_parts))
+                rmeta.setStyleSheet("font-size: 10px; color: #94A3B8; font-weight: 600; border: none;")
+                rmid.addWidget(rmeta)
+                rl.addLayout(rmid, 1)
+
+                rl.addWidget(_make_pill("✓ KEPT", "#6BBF7A", "#10291D"))
+                ll.addWidget(row)
+        else:
+            empty_k = QLabel("No Expedition Relics were equipped on this attempt.")
+            empty_k.setStyleSheet("font-size: 11px; color: #64748B; border: none;")
+            ll.addWidget(empty_k)
+
+        if kept_banishes > 0:
+            ban_row = QFrame()
+            ban_row.setStyleSheet("QFrame { background: #191B28; border: 1px solid #3A4966; border-radius: 7px; }")
+            bl = QHBoxLayout(ban_row)
+            bl.setContentsMargins(9, 5, 9, 5)
+            bl.addWidget(QLabel(f"🚫 Wheel Banish Seals ({kept_banishes}/{MAX_WHEEL_BANISHES}) — Carried safely for Continent {cont_num}"))
+            bl.addStretch(1)
+            bl.addWidget(_make_pill("✓ KEPT", "#6BBF7A", "#10291D"))
+            ll.addWidget(ban_row)
+
+        ll.addStretch(1)
+        cols.addWidget(left_box, 1)
+
+        # --- Right Column: DISMANTLED & EXPIRED ---
+        right_box = QFrame()
+        right_box.setStyleSheet("QFrame { background-color: #1A1622; border: 1.5px solid #4A3856; border-radius: 11px; }")
+        rlay = QVBoxLayout(right_box)
+        rlay.setContentsMargins(14, 12, 14, 12)
+        rlay.setSpacing(8)
+
+        rhdr = QLabel(f"💨 DISMANTLED INTO LOOT ({len(dism_ids)} RELICS)  —  SCALED BY RARITY")
+        rhdr.setStyleSheet("font-size: 11px; font-weight: 800; color: #CBD5E1; letter-spacing: 0.4px; border: none;")
+        rlay.addWidget(rhdr)
+
+        if dism_ids:
+            for rid in dism_ids:
+                rdef = RELICS[rid]
+                rcol = RARITY_COLORS.get(rdef.rarity, "#CBD5E1")
+                rtier = int(st.citadel.forged_relic_levels.get(rid, 0))
+                pair = dism_payouts.get(rid)
+                if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                    p_ins, p_sal = int(pair[0]), int(pair[1])
+                else:
+                    p_ins, p_sal = relic_dismantle_payout(rid)
+
+                row = QFrame()
+                row.setStyleSheet("QFrame { background: #16131E; border: 1px dashed #475569; border-radius: 8px; }")
+                row.setToolTip(_build_relic_tooltip_html(rid, rtier, is_equipped=False, compact_footer=True))
+                dl = QHBoxLayout(row)
+                dl.setContentsMargins(8, 6, 10, 6)
+                dl.setSpacing(9)
+
+                dic = QLabel()
+                dic.setStyleSheet("border: none;")
+                dic.setPixmap(load_pixmap("relics", rid, 34, 34, border_radius=6, border_hex="#475569"))
+                dl.addWidget(dic)
+
+                dmid = QVBoxLayout()
+                dmid.setSpacing(1)
+                dnm = QLabel(f"{rdef.name}")
+                dnm.setStyleSheet(f"font-size: 11.5px; font-weight: 700; color: {rcol}; text-decoration: line-through; border: none;")
+                dmid.addWidget(dnm)
+                dmeta = QLabel(
+                    f"{rdef.rarity.title()} • Blueprint & Forge Lv {rtier} kept permanently"
+                    if rtier > 0
+                    else f"{rdef.rarity.title()} • Blueprint kept permanently in Citadel Forge"
+                )
+                dmeta.setStyleSheet("font-size: 9.5px; color: #94A3B8; border: none;")
+                dmid.addWidget(dmeta)
+                dl.addLayout(dmid, 1)
+
+                pay_pill = QLabel(f"+{p_ins}I / +{p_sal}S")
+                pay_pill.setStyleSheet(
+                    "color: #E2E8F0; background: #1F293B; border: 1px solid #475569; "
+                    "border-radius: 5px; padding: 2px 7px; font-size: 10px; font-weight: 800;"
+                )
+                dl.addWidget(pay_pill)
+                rlay.addWidget(row)
+        else:
+            prot = QFrame()
+            prot.setStyleSheet("QFrame { background: #13221D; border: 1px solid #2A5C48; border-radius: 8px; }")
+            pl = QVBoxLayout(prot)
+            pl.setContentsMargins(10, 8, 10, 8)
+            pt = QLabel("✓ Small Pack Protection Active (≤2 Relics) — 0 Relics Dismantled!")
+            pt.setStyleSheet("font-size: 11.5px; font-weight: 800; color: #6BBF7A; border: none;")
+            pd = QLabel(
+                f"You kept every carried Relic and still received the baseline Recovery Bonus (+{ins_total} Insight, +{sal_total} Salvage)."
+            )
+            pd.setWordWrap(True)
+            pd.setStyleSheet("font-size: 10.5px; color: #CBD5E1; border: none;")
+            pl.addWidget(pt)
+            pl.addWidget(pd)
+            rlay.addWidget(prot)
+
+        # Cleared Region Blessings & War Tonics notice (if any were active)
+        if cleared_blessings or cleared_tonics:
+            exp_hdr = QLabel("EXPIRED WITH REGION RESET:")
+            exp_hdr.setStyleSheet("font-size: 10px; font-weight: 800; color: #94A3B8; margin-top: 4px; border: none;")
+            rlay.addWidget(exp_hdr)
+            exp_row = QHBoxLayout()
+            exp_row.setSpacing(6)
+            for bid in cleared_blessings:
+                bdef = REGION_BLESSINGS[bid]
+                bp = _make_pill(f"✦ {bdef.name} (Expired)", "#94A3B8", "#141923")
+                bp.setToolTip(
+                    build_rich_tooltip_html(
+                        bdef.name,
+                        subtitle="REGION BLESSING • EXPIRED ON REGION RESET",
+                        description=bdef.description,
+                        accent_hex=RARITY_COLORS.get(bdef.rarity, "#6BBF7A"),
+                    )
+                )
+                exp_row.addWidget(bp)
+            for tid in cleared_tonics:
+                tdef = WAR_TONICS[tid]
+                tp = _make_pill(f"⚗ {tdef.name} (Cleared)", "#94A3B8", "#141923")
+                tp.setToolTip(
+                    build_rich_tooltip_html(
+                        tdef.name,
+                        subtitle="WAR TONIC • CLEARED ON DEFEAT",
+                        description=tdef.description,
+                        accent_hex=RARITY_COLORS.get(tdef.rarity, "#56D4E0"),
+                    )
+                )
+                exp_row.addWidget(tp)
+            exp_row.addStretch(1)
+            rlay.addLayout(exp_row)
+
+        rlay.addStretch(1)
+        cols.addWidget(right_box, 1)
+        root.addLayout(cols, 1)
+
+        # 3. Permanently Safe Strip
+        safe_bar = QFrame()
+        safe_bar.setStyleSheet("QFrame { background: #10211B; border: 1px solid #2A5C48; border-radius: 8px; }")
+        sl = QHBoxLayout(safe_bar)
+        sl.setContentsMargins(12, 7, 12, 7)
+        safe_txt = QLabel(
+            f"✓ PERMANENTLY SAFE (NEVER RESET):   Earlier Regions Cleared  •  Hero Ranks  •  Citadel Districts  •  "
+            f"Relic Forge Tiers (T0–T5)  •  Great Wonders  •  Ultra-Mythic Heirlooms"
+        )
+        safe_txt.setWordWrap(True)
+        safe_txt.setStyleSheet("font-size: 10.5px; font-weight: 700; color: #A7F3D0; border: none;")
+        sl.addWidget(safe_txt)
+        root.addWidget(safe_bar)
+
+        # 4. Bottom Action Buttons
+        cta_row = QHBoxLayout()
+        cta_row.setSpacing(12)
+        cit_btn = QPushButton("🏰 Open Citadel && Upgrade Squad →")
+        cit_btn.setObjectName("primaryBtn")
+        cit_btn.setMinimumHeight(40)
+        cit_btn.clicked.connect(lambda _c=False: self._on_node_action("continue", goto_citadel=True))
+        cta_row.addWidget(cit_btn, 2)
+
+        stay_btn = QPushButton(f"🗺 Return to Refreshed Region {reg_num}")
+        stay_btn.setObjectName("shopBuyBtn")
+        stay_btn.setMinimumHeight(40)
+        stay_btn.clicked.connect(lambda _c=False: self._on_node_action("continue", goto_citadel=False))
+        cta_row.addWidget(stay_btn, 1)
+        root.addLayout(cta_row)
+
         self._battle_stage_layout.addWidget(outer, 1)
 
     def _render_continent_ceremony_fullscreen(self, offer: dict[str, Any]) -> None:
@@ -6264,7 +7168,9 @@ class CampfireDialog(QDialog):
         _add_dbg_btn(9, 1, "🗺 Complete Continent (Current Pack)", lambda: self._dbg_jump(True))
         _add_dbg_btn(10, 0, "☄ Preview ≤1% Comet Crest Overlay", self._dbg_preview_comet)
         _add_dbg_btn(10, 1, "🚫 +2 Wheel Banish Seals", self._dbg_add_banishes)
-        _add_dbg_btn(11, 0, "♻ Reset Sandbox Database", self._dbg_reset_sandbox)
+        _add_dbg_btn(11, 0, "⛩ Preview Shrine Dilemma", self._dbg_preview_shrine)
+        _add_dbg_btn(11, 1, "📦 Preview Supply Convoy", self._dbg_preview_convoy)
+        _add_dbg_btn(12, 0, "♻ Reset Sandbox Database", self._dbg_reset_sandbox)
 
         self._debug_layout.addLayout(grid)
         self._debug_layout.addStretch(1)
@@ -6340,6 +7246,18 @@ class CampfireDialog(QDialog):
         self._crate_offer_token = None
         self._swap_offer_token = None
         msg = debug_trigger_relic_crate(self._state, self._config, calibration=self._calibration)
+        self._persist_and_refresh(f"[Sandbox] {msg}")
+        self._tabs.setCurrentIndex(0)
+
+    def _dbg_preview_shrine(self) -> None:
+        self._battle_revealed_id = None
+        msg = debug_preview_shrine(self._state, self._config, calibration=self._calibration)
+        self._persist_and_refresh(f"[Sandbox] {msg}")
+        self._tabs.setCurrentIndex(0)
+
+    def _dbg_preview_convoy(self) -> None:
+        self._battle_revealed_id = None
+        msg = debug_preview_convoy(self._state, self._config, calibration=self._calibration)
         self._persist_and_refresh(f"[Sandbox] {msg}")
         self._tabs.setCurrentIndex(0)
 

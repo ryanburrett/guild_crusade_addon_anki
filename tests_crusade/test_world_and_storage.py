@@ -208,8 +208,11 @@ class TestWorldAndPersistence(unittest.TestCase):
         self.assertIn("brass_compass", state.citadel.discovered_relics)
         self.assertEqual(state.continent.party_hp, state.continent.party_max_hp)
         self.assertEqual(state.citadel.districts["observatory"], 3)
-        self.assertGreaterEqual(state.resources.insight, 70.0)  # 2 dismantled relics * 35 Insight
-        self.assertGreaterEqual(state.resources.salvage, 60.0)  # 2 dismantled relics * 30 Salvage
+        # 2 dismantled Common Relics: 2 * (25 Insight, 20 Salvage) = 50 Insight, 40 Salvage
+        self.assertGreaterEqual(state.resources.insight, 50.0)
+        self.assertGreaterEqual(state.resources.salvage, 40.0)
+        self.assertEqual(state.active_node_offer["dismantled_payouts"]["brass_compass"], [25, 20])
+        self.assertEqual(state.active_node_offer["dismantled_payouts"]["iron_pauldron"], [25, 20])
 
         ok_res, _ = resolve_node_choice(state, "continue", cfg)
         self.assertTrue(ok_res)

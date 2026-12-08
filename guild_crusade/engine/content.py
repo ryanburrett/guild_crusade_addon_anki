@@ -1518,6 +1518,70 @@ RARITY_COLORS: dict[str, str] = {
 # Backwards-compatible alias used across tooltip helpers
 RELIC_RARITY_COLORS: dict[str, str] = RARITY_COLORS
 
+# Rarity-scaled dismantle payouts: (Insight, Salvage) — consistent across Defeat & 6/6 Pack Swap
+RELIC_DISMANTLE_PAYOUTS_BY_RARITY: dict[str, tuple[int, int]] = {
+    "common": (25, 20),
+    "uncommon": (35, 30),
+    "rare": (55, 45),
+    "mythic": (85, 75),
+}
+
+
+def relic_dismantle_payout(relic_id: str) -> tuple[int, int]:
+    """Return rarity-scaled (insight, salvage) payout for dismantling a Relic."""
+    rdef = RELICS.get(relic_id)
+    if rdef is None:
+        return RELIC_DISMANTLE_INSIGHT, RELIC_DISMANTLE_SALVAGE
+    return RELIC_DISMANTLE_PAYOUTS_BY_RARITY.get(
+        rdef.rarity, (RELIC_DISMANTLE_INSIGHT, RELIC_DISMANTLE_SALVAGE)
+    )
+
+
+def build_rich_tooltip_html(
+    title: str,
+    *,
+    subtitle: str = "",
+    bullets: tuple[tuple[str, str], ...] | list[tuple[str, str]] = (),
+    description: str = "",
+    footer: str = "",
+    accent_hex: str = "#F6C85F",
+    width_px: int = 270,
+) -> str:
+    """Unified rich HTML tooltip matching Relic Forge quality (title, scope line, stat bullets, italic flavour, footer)."""
+    parts: list[str] = [
+        f"<div style='width:{int(width_px)}px; color:#E2E8F0; font-size:11px; line-height:1.38;'>",
+        f"<div style='font-size:12px; font-weight:800; color:{accent_hex};'>{_html.escape(title)}</div>",
+    ]
+    if subtitle:
+        parts.append(
+            f"<div style='color:#94A3B8; font-size:10px; font-weight:700; margin-bottom:5px;'>"
+            f"{_html.escape(subtitle)}</div>"
+        )
+    if bullets:
+        b_lines: list[str] = []
+        for lead, tail in bullets:
+            if lead and tail:
+                b_lines.append(f"• <b style='color:#F8FAFC;'>{_html.escape(lead)}</b> {_html.escape(tail)}")
+            elif lead:
+                b_lines.append(f"• <b style='color:#F8FAFC;'>{_html.escape(lead)}</b>")
+            elif tail:
+                b_lines.append(f"• {_html.escape(tail)}")
+        if b_lines:
+            parts.append(f"<div style='margin-bottom:5px;'>{'<br>'.join(b_lines)}</div>")
+    if description:
+        escaped_desc = _html.escape(description).replace("\n", "<br>")
+        parts.append(
+            f"<div style='color:#CBD5E1; font-size:10.5px; font-style:italic;'>{escaped_desc}</div>"
+        )
+    if footer:
+        escaped_foot = _html.escape(footer).replace("\n", "<br>")
+        parts.append(
+            "<div style='margin-top:6px; padding-top:5px; border-top:1px solid #2A3346; "
+            f"color:#94A3B8; font-size:10px;'>{escaped_foot}</div>"
+        )
+    parts.append("</div>")
+    return "".join(parts)
+
 
 def build_relic_tooltip_html(
     relic_id: str,

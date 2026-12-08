@@ -880,9 +880,8 @@ class TestCombatAndProgression(unittest.TestCase):
     def test_six_relic_pack_cap_swap_and_dismantle_across_all_sources(self) -> None:
         from guild_crusade.engine.content import (
             MAX_EXPEDITION_RELICS,
-            RELIC_DISMANTLE_INSIGHT,
-            RELIC_DISMANTLE_SALVAGE,
             SHRINE_EVENTS,
+            relic_dismantle_payout,
         )
         from guild_crusade.engine.world import debug_grant_sample_relics, resolve_node_choice
 
@@ -926,8 +925,9 @@ class TestCombatAndProgression(unittest.TestCase):
         self.assertNotIn(old_slot0, state.continent.expedition_relics)
         self.assertIn(inc_outpost, state.citadel.discovered_relics)
         self.assertEqual(state.citadel.forged_relic_levels[old_slot0], 3)
-        self.assertAlmostEqual(state.resources.insight, ins0 + RELIC_DISMANTLE_INSIGHT)
-        self.assertAlmostEqual(state.resources.salvage, sal0 + RELIC_DISMANTLE_SALVAGE)
+        exp_i0, exp_s0 = relic_dismantle_payout(old_slot0)
+        self.assertAlmostEqual(state.resources.insight, ins0 + exp_i0)
+        self.assertAlmostEqual(state.resources.salvage, sal0 + exp_s0)
 
         # 3. Skirmish at 6/6: bare draft rejected, draft:dismantle keeps 6 pack + unlocks Forge BP + awards loot
         ins1, sal1 = state.resources.insight, state.resources.salvage
@@ -948,8 +948,9 @@ class TestCombatAndProgression(unittest.TestCase):
         self.assertIsNone(state.active_node_offer)
         self.assertEqual(state.continent.expedition_relics, pack_before)
         self.assertIn(inc_skirmish, state.citadel.discovered_relics)
-        self.assertAlmostEqual(state.resources.insight, ins1 + RELIC_DISMANTLE_INSIGHT)
-        self.assertAlmostEqual(state.resources.salvage, sal1 + RELIC_DISMANTLE_SALVAGE)
+        exp_i1, exp_s1 = relic_dismantle_payout(inc_skirmish)
+        self.assertAlmostEqual(state.resources.insight, ins1 + exp_i1)
+        self.assertAlmostEqual(state.resources.salvage, sal1 + exp_s1)
 
         # 4. Boss Victory (Region 1) at 6/6: bare draft rejected, draft:replace swaps & advances to Region 2
         old_slot1 = state.continent.expedition_relics[1]
@@ -995,8 +996,9 @@ class TestCombatAndProgression(unittest.TestCase):
         self.assertIsNone(state.active_node_offer)
         self.assertEqual(len(state.continent.expedition_relics), 6)
         self.assertEqual(state.continent.expedition_relics[2], shrine_rid)
-        self.assertAlmostEqual(state.resources.insight, ins2 + RELIC_DISMANTLE_INSIGHT)
-        self.assertAlmostEqual(state.resources.salvage, sal2 + RELIC_DISMANTLE_SALVAGE)
+        exp_i2, exp_s2 = relic_dismantle_payout(old_slot2)
+        self.assertAlmostEqual(state.resources.insight, ins2 + exp_i2)
+        self.assertAlmostEqual(state.resources.salvage, sal2 + exp_s2)
 
     def test_outpost_tonics_blessings_caravan_and_forgemaster_lifecycles(self) -> None:
         from guild_crusade.engine.content import (
@@ -1396,6 +1398,41 @@ class TestCombatAndProgression(unittest.TestCase):
                     )
             self.assertNotIn('"#C084FC" if rpol > 0', src)
             self.assertNotIn('"#C084FC" if int(r.get("temp_polish", 0)) > 0', src)
+
+        # 7. Rarity-scaled dismantle payouts, rich tooltip builder, & Shrine/Convoy sandbox previews
+        from guild_crusade.engine.content import build_rich_tooltip_html, relic_dismantle_payout
+        from guild_crusade.engine.world import debug_preview_convoy, debug_preview_shrine
+
+        self.assertEqual(relic_dismantle_payout("whetstone_charm"), (25, 20))     # common
+        self.assertEqual(relic_dismantle_payout("guild_banner"), (35, 30))        # uncommon
+        self.assertEqual(relic_dismantle_payout("aether_furnace"), (55, 45))      # rare
+        self.assertEqual(relic_dismantle_payout("starforged_sextant"), (85, 75))  # mythic
+
+        tip = build_rich_tooltip_html(
+            "Test Title",
+            subtitle="SUBTITLE",
+            bullets=[("+10", "ATK")],
+            description="Italic body",
+            footer="Footer note",
+            accent_hex="#56D4E0",
+        )
+        self.assertIn("Test Title", tip)
+        self.assertIn("#56D4E0", tip)
+        self.assertIn("Footer note", tip)
+
+        debug_preview_shrine(state, cfg)
+        assert state.active_node_offer is not None
+        self.assertEqual(state.active_node_offer["kind"], "shrine")
+        debug_preview_convoy(state, cfg)
+        assert state.active_node_offer is not None
+        self.assertEqual(state.active_node_offer["kind"], "convoy")
+
+        camp_src = (root / "campfire_dialog.py").read_text(encoding="utf-8")
+        self.assertIn("_RARITY_DUST_PALETTES", camp_src)
+        self.assertIn("def _render_defeat_fullscreen", camp_src)
+        self.assertIn("def _render_shrine_fullscreen", camp_src)
+        self.assertIn("def _render_convoy_fullscreen", camp_src)
+        self.assertIn("QToolTip {", camp_src)
 
 
 if __name__ == "__main__":

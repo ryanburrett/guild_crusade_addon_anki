@@ -21,7 +21,7 @@ from aqt.qt import (
     QWidget,
 )
 
-from ..engine.content import get_biome_for_region
+from ..engine.content import build_rich_tooltip_html, get_biome_for_region
 from ..engine.models import MapNode, RegionMap
 from ..engine.world import REGION_COLUMNS, REGION_ROWS, get_reachable_nodes
 from .assets import load_pixmap
@@ -152,7 +152,15 @@ class RegionMapCanvas(QWidget):
         if hit is not None and self._region is not None and hit in self._region.nodes:
             node = self._region.nodes[hit]
             _, _, kind_desc = NODE_META.get(node.kind, ("node_start", "#CBD5E1", node.kind))
-            extra = ""
+            bullets: list[tuple[str, str]] = []
+            footer = ""
+            node_accent = {
+                "boss": "#F6C85F",
+                "outpost": "#56D4E0",
+                "shrine": "#C084FC",
+                "convoy": "#6BBF7A",
+                "skirmish": "#E06C75",
+            }.get(node.kind, "#F6C85F")
             if node.kind == "boss":
                 biome = get_biome_for_region(self._continent_num, self._region.region_index)
                 skulls = _qualitative_skulls(self._continent_num, self._region.region_index)
@@ -161,38 +169,34 @@ class RegionMapCanvas(QWidget):
                     "escorts": "Boss + 2 Escorts",
                     "twins": "Twin Bosses",
                 }.get(self._region.boss_encounter_type, "Solo Titan")
-                extra = f"\nEncounter Format: {fmt_lbl}\nTrait: {biome.boss_trait_name} — {biome.boss_trait_desc}\nThreat Tier: {skulls}"
+                bullets.append(("Format:", fmt_lbl))
+                bullets.append(("Boss Trait:", f"{biome.boss_trait_name} — {biome.boss_trait_desc}"))
+                bullets.append(("Threat Tier:", skulls))
             elif node.kind == "skirmish":
                 enc_hint = {
                     "swarm": "5-Enemy Swarm (AoE shines here!)",
                     "pack": "3-Enemy Pack (Mixed frontline & backline)",
                     "duo": "2 Elite Foes (High individual HP/DEF)",
                 }.get(node.encounter_style, "Frontier Skirmish")
-                extra = f"\nEncounter: {enc_hint}"
-                if hit in self._reachable_ids:
-                    extra += (
-                        "\nClick to march here (uses 1 Banked Turn)"
-                        if self._can_spend_turn
-                        else (
-                            "\nFinish your pending choice on the right panel first →"
-                            if self._has_pending_choice
-                            else "\nBank a Turn through Anki reviews to march here"
-                        )
-                    )
-            elif hit in self._reachable_ids:
-                extra = (
-                    "\nClick to march here (uses 1 Banked Turn)"
+                bullets.append(("Encounter:", enc_hint))
+            if hit in self._reachable_ids:
+                footer = (
+                    "Click to march here (uses 1 Banked Turn)."
                     if self._can_spend_turn
                     else (
-                        "\nFinish your pending choice on the right panel first →"
+                        "Finish your pending choice first to unlock the Map."
                         if self._has_pending_choice
-                        else "\nBank a Turn through Anki reviews to march here"
+                        else "Bank a Turn through Anki reviews to march here."
                     )
                 )
-            tip_body = _html.escape(f"{kind_desc}{extra}").replace("\n", "<br>")
-            tip_html = (
-                "<div style='width:270px; color:#E2E8F0; font-size:11px; line-height:1.35;'>"
-                f"<b style='color:#F6C85F;'>{_html.escape(node.title)}</b><br>{tip_body}</div>"
+            tip_html = build_rich_tooltip_html(
+                node.title,
+                subtitle=f"{node.kind.upper()} NODE",
+                bullets=bullets,
+                description=kind_desc,
+                footer=footer,
+                accent_hex=node_accent,
+                width_px=275,
             )
             QToolTip.showText(event.globalPosition().toPoint(), tip_html, self)
         else:

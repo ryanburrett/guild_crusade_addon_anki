@@ -40,6 +40,7 @@ from .content import (
     eternal_spire_cost,
     get_biome_for_region,
     hero_promotion_cost,
+    relic_dismantle_payout,
     relic_temper_cost,
     resolve_foundation_tier,
 )
@@ -893,8 +894,19 @@ def _trigger_region_checkpoint_reset(
     dismantled_relics = [rid for _, rid in indexed[keep_count:]]
 
     dismantled_count = len(dismantled_relics)
-    lessons_insight = max(45, dismantled_count * 35)
-    lessons_salvage = max(40, dismantled_count * 30)
+    dismantled_payouts: dict[str, list[int]] = {}
+    sum_ins = 0
+    sum_sal = 0
+    for rid in dismantled_relics:
+        d_ins, d_sal = relic_dismantle_payout(rid)
+        dismantled_payouts[rid] = [d_ins, d_sal]
+        sum_ins += d_ins
+        sum_sal += d_sal
+    lessons_insight = max(45, sum_ins)
+    lessons_salvage = max(40, sum_sal)
+    cleared_blessings = list(cont.active_region_blessings)
+    cleared_tonics = list(cont.active_tonics)
+    kept_banishes = int(getattr(cont, "wheel_banishes", 0))
     cont.expedition_relics = kept_relics
     cont.active_region_blessings.clear()
     cont.active_tonics.clear()
@@ -902,6 +914,7 @@ def _trigger_region_checkpoint_reset(
     cont.temp_relic_polish = {
         rid: lvl for rid, lvl in cont.temp_relic_polish.items() if rid in kept_set and lvl > 0
     }
+    kept_temp_polish = dict(cont.temp_relic_polish)
     state.resources.add(ResourceBundle(insight=float(lessons_insight), salvage=float(lessons_salvage)))
 
     new_reset_count = cont.region.reset_count + 1
@@ -944,6 +957,11 @@ def _trigger_region_checkpoint_reset(
         "lessons_salvage": lessons_salvage,
         "kept_relics": kept_relics,
         "dismantled_relics": dismantled_relics,
+        "dismantled_payouts": dismantled_payouts,
+        "kept_temp_polish": kept_temp_polish,
+        "cleared_blessings": cleared_blessings,
+        "cleared_tonics": cleared_tonics,
+        "kept_banishes": kept_banishes,
         "kept_count": len(kept_relics),
         "dismantled_count": dismantled_count,
         "region_number": cont.region_index + 1,
@@ -1686,10 +1704,11 @@ def _apply_relic_with_pack_cap(
         state.citadel.discovered_relics.append(incoming_rid)
 
     if dismantle_incoming:
-        state.resources.add(ResourceBundle(insight=float(RELIC_DISMANTLE_INSIGHT), salvage=float(RELIC_DISMANTLE_SALVAGE)))
+        d_ins, d_sal = relic_dismantle_payout(incoming_rid)
+        state.resources.add(ResourceBundle(insight=float(d_ins), salvage=float(d_sal)))
         return (
             True,
-            f"Dismantled {rname} into +{RELIC_DISMANTLE_INSIGHT} Insight & +{RELIC_DISMANTLE_SALVAGE} Salvage (Blueprint kept)!",
+            f"Dismantled {rname} into +{d_ins} Insight & +{d_sal} Salvage (Blueprint kept)!",
         )
 
     if incoming_rid in cont.expedition_relics:
@@ -1702,13 +1721,14 @@ def _apply_relic_with_pack_cap(
     if replace_rid and replace_rid in cont.expedition_relics:
         idx = cont.expedition_relics.index(replace_rid)
         old_name = RELICS[replace_rid].name if replace_rid in RELICS else replace_rid
+        d_ins, d_sal = relic_dismantle_payout(replace_rid)
         cont.expedition_relics[idx] = incoming_rid
         cont.temp_relic_polish.pop(replace_rid, None)
-        state.resources.add(ResourceBundle(insight=float(RELIC_DISMANTLE_INSIGHT), salvage=float(RELIC_DISMANTLE_SALVAGE)))
+        state.resources.add(ResourceBundle(insight=float(d_ins), salvage=float(d_sal)))
         sync_hero_hp_map(state)
         return (
             True,
-            f"Swapped {old_name} → {rname} (+{RELIC_DISMANTLE_INSIGHT} Insight, +{RELIC_DISMANTLE_SALVAGE} Salvage)!",
+            f"Swapped {old_name} → {rname} (+{d_ins} Insight, +{d_sal} Salvage)!",
         )
 
     return False, f"Active Relic pack is full ({MAX_EXPEDITION_RELICS}/{MAX_EXPEDITION_RELICS}) — choose a Relic to replace or dismantle."
@@ -2950,3 +2970,92 @@ def debug_trigger_relic_crate(
             "crate_spun": False,
         }
     return f"Triggered Sealed Relic Crate spin ({RELICS[winner_rid].name})."
+
+
+def debug_preview_shrine(
+    state: CampaignState,
+    config: AddonConfig,
+    calibration: Optional[CollectionCalibration] = None,
+) -> str:
+    """Sandbox helper: open a Shrine Dilemma (cycling/random event) immediately."""
+    ensure_campaign_initialized(state, config, calibration)
+    assert state.continent is not None
+    seed = int(time.time() * 1000) & 0x7FFFFFFF
+    event = random.Random(seed).choice(SHRINE_EVENTS)
+    shrine_gold_scale = 1.0 + 0.12 * state.continent.ascension
+    choices_payload: list[dict[str, Any]] = []
+    for c in event.choices:
+        scaled_cost = dict(c.cost)
+        scaled_tags = list(c.stat_tags)
+        if "gold" in scaled_cost and scaled_cost["gold"] > 0:
+            scaled_g = max(25, int(round((scaled_cost["gold"] * shrine_gold_scale) / 5.0) * 5))
+            scaled_cost["gold"] = scaled_g
+            scaled_tags = [
+                f"-{scaled_g} Gold" if t.startswith("-") and "Gold" in t else t
+                for t in scaled_tags
+            ]
+        choices_payload.append(
+            {
+                "choice_id": c.choice_id,
+                "label": c.label,
+                "stat_tags": scaled_tags,
+                "description": c.description,
+                "cost": scaled_cost,
+                "hp_delta": c.hp_delta,
+            }
+        )
+    state.active_node_offer = {
+        "node_id": state.continent.region.current_node_id,
+        "kind": "shrine",
+        "event_id": event.event_id,
+        "title": f"[Sandbox] {event.title}",
+        "subtitle": event.prompt,
+        "heirloom_found": None,
+        "choices": choices_payload,
+        "ledger": {},
+    }
+    return f"Opened Sandbox Shrine: {event.title}."
+
+
+def debug_preview_convoy(
+    state: CampaignState,
+    config: AddonConfig,
+    calibration: Optional[CollectionCalibration] = None,
+) -> str:
+    """Sandbox helper: open a 3-Crate Supply Convoy screen immediately."""
+    ensure_campaign_initialized(state, config, calibration)
+    assert state.continent is not None
+    scale = 1.0 + 0.12 * state.continent.ascension + 0.06 * state.continent.region_index
+    state.active_node_offer = {
+        "node_id": state.continent.region.current_node_id,
+        "kind": "convoy",
+        "title": "[Sandbox] Imperial Supply Convoy",
+        "subtitle": "Citadel supply caravan arrived. Claim 1 crate:",
+        "crates": [
+            {
+                "crate_id": "gold_salvage",
+                "label": "Treasury & Salvage Crate",
+                "stat_tags": [f"+{round(85 * scale)} Gold", f"+{round(55 * scale)} Salvage"],
+                "description": "High-value expedition currency & reclamation dust.",
+                "reward": {"gold": round(85 * scale), "salvage": round(55 * scale)},
+            },
+            {
+                "crate_id": "insight_pack",
+                "label": "Arcane Insight Satchel",
+                "stat_tags": [f"+{round(75 * scale)} Insight", f"+{round(40 * scale)} Grit"],
+                "description": "Refined study essence for Hero Promotions & Citadel upgrades.",
+                "reward": {"insight": round(75 * scale), "grit": round(40 * scale)},
+            },
+            {
+                "crate_id": "provisions_siege",
+                "label": "Field Rations & Siege Charges",
+                "stat_tags": ["+45% Squad HP", "-15% Region Boss HP"],
+                "description": "Restores battered Heroes and weakens the Region Boss's outer wards.",
+                "reward": {},
+                "hp_delta": 45,
+                "boss_damage_pct": 0.15,
+            },
+        ],
+        "ledger": {},
+    }
+    return "Opened Sandbox Supply Convoy."

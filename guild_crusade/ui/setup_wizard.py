@@ -29,7 +29,13 @@ from aqt.qt import (
 )
 
 from ..anki_bridge import analyze_selected_decks, list_deck_summaries
-from ..engine.content import CORE_STARTER_IDS, GUILD_CLASSES, PRESTIGE_CLASS_IDS, resolve_foundation_tier
+from ..engine.content import (
+    CORE_STARTER_IDS,
+    GUILD_CLASSES,
+    PRESTIGE_CLASS_IDS,
+    build_rich_tooltip_html,
+    resolve_foundation_tier,
+)
 from ..engine.models import AddonConfig, CollectionCalibration, DeckProfile, DeckSummary
 from .assets import load_pixmap
 
@@ -37,6 +43,14 @@ WIZARD_QSS = """
 QDialog#GuildCrusadeWizard {
     background-color: #11151E;
     color: #E2E8F0;
+    font-family: "Segoe UI", sans-serif;
+}
+QToolTip {
+    background-color: #121826;
+    color: #E2E8F0;
+    border: 1px solid #33425E;
+    border-radius: 7px;
+    padding: 7px 9px;
     font-family: "Segoe UI", sans-serif;
 }
 QLabel {
@@ -500,9 +514,19 @@ class CampaignSetupWizard(QDialog):
         tl.addWidget(th)
         prow = QHBoxLayout()
         for pid in PRESTIGE_CLASS_IDS:
+            pdef = GUILD_CLASSES[pid]
             p_lbl = QLabel()
             p_lbl.setPixmap(load_pixmap("heroes", pid, 54, 54, border_radius=8, border_hex="#C084FC"))
-            p_lbl.setToolTip(f"{GUILD_CLASSES[pid].name}: {', '.join(GUILD_CLASSES[pid].stat_tags)}")
+            p_lbl.setToolTip(
+                build_rich_tooltip_html(
+                    pdef.name,
+                    subtitle=f"Prestige Class • {pdef.role}",
+                    bullets=[(t, "") for t in pdef.stat_tags],
+                    description=pdef.description,
+                    footer=f"Recruit in Citadel: {pdef.unlock_gold} Gold • {pdef.unlock_insight} Insight",
+                    accent_hex="#C084FC",
+                )
+            )
             prow.addWidget(p_lbl)
         tl.addLayout(prow)
         tsub = QLabel("Chronomancer • Obsidian Siegebreaker • Astral Warden\nRecruit via Citadel Insight & Gold.")

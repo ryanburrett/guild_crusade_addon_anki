@@ -29,6 +29,7 @@ from aqt.qt import (
     QWidget,
 )
 
+from ..engine.content import build_rich_tooltip_html
 from ..engine.economy import get_flow_tier
 from ..engine.models import AddonConfig, CometEncounter
 from .assets import load_pixmap
@@ -210,7 +211,19 @@ class TurnReadyBoxOverlay(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip("Click to open Campfire Turn • Drag to reposition")
+        self.setStyleSheet(
+            "QToolTip { background-color: #121826; color: #E2E8F0; border: 1px solid #33425E; "
+            "border-radius: 7px; padding: 7px 9px; font-family: 'Segoe UI', sans-serif; }"
+        )
+        self.setToolTip(
+            build_rich_tooltip_html(
+                "Expedition Turn Ready",
+                subtitle="GUILD CRUSADE",
+                footer="Click to open Campfire • Drag to reposition",
+                accent_hex="#F6C85F",
+                width_px=250,
+            )
+        )
 
         self._pulse_timer = QTimer(self)
         self._pulse_timer.setInterval(33)  # ~30fps smooth ambient amber border pulse
@@ -297,8 +310,17 @@ class TurnReadyBoxOverlay(QWidget):
             return
         self._config = config
         self._banked_turns = max(0, banked_turns)
-        base_tip = "Click to open Campfire Turn • Drag to reposition"
-        self.setToolTip(f"{tooltip_detail}\n{base_tip}" if tooltip_detail else base_tip)
+        detail_lines = [ln.strip() for ln in tooltip_detail.splitlines() if ln.strip()]
+        self.setToolTip(
+            build_rich_tooltip_html(
+                f"⚔ {self._banked_turns} Expedition Turn(s) Ready",
+                subtitle="GUILD CRUSADE",
+                bullets=[(ln, "") for ln in detail_lines],
+                footer="Click to open Campfire • Drag anywhere to reposition",
+                accent_hex="#F6C85F",
+                width_px=265,
+            )
+        )
 
         # Stay completely hidden when no turn is ready (zero counter clutter!)
         if not config.enabled or self._banked_turns <= 0:

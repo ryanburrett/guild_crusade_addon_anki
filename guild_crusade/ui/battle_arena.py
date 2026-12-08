@@ -38,7 +38,7 @@ from aqt.qt import (
     QWidget,
 )
 
-from ..engine.content import RARITY_COLORS, build_relic_tooltip_html
+from ..engine.content import RARITY_COLORS, build_relic_tooltip_html, build_rich_tooltip_html
 from .assets import load_pixmap
 
 _FRONTLINE_CLASSES = {"vanguard", "siegebreaker", "sentinel", "astral_warden"}
@@ -987,42 +987,42 @@ class BattleArenaWidget(QWidget):
 
         self._btn_1x = QPushButton("1×")
         self._btn_1x.setFixedWidth(44)
-        self._btn_1x.setToolTip("Normal battle speed (Key: 1)")
+        self._btn_1x.setToolTip(build_rich_tooltip_html("Normal Speed (1×)", subtitle="HOTKEY: 1", description="Play battle animations at standard pace.", accent_hex="#56D4E0", width_px=220))
         self._btn_1x.clicked.connect(lambda _c=False: self._set_speed(1.0, persist=True))
         ctrl.addWidget(self._btn_1x)
 
         self._btn_2x = QPushButton("2×")
         self._btn_2x.setFixedWidth(44)
-        self._btn_2x.setToolTip("Double battle speed (Key: 2)")
+        self._btn_2x.setToolTip(build_rich_tooltip_html("Fast Speed (2×)", subtitle="HOTKEY: 2", description="Play battle animations at double speed.", accent_hex="#56D4E0", width_px=220))
         self._btn_2x.clicked.connect(lambda _c=False: self._set_speed(2.0, persist=True))
         ctrl.addWidget(self._btn_2x)
 
         self._btn_4x = QPushButton("4×")
         self._btn_4x.setFixedWidth(44)
-        self._btn_4x.setToolTip("Quadruple battle speed (Key: 4)")
+        self._btn_4x.setToolTip(build_rich_tooltip_html("Turbo Speed (4×)", subtitle="HOTKEY: 4", description="Play battle animations at quadruple speed.", accent_hex="#56D4E0", width_px=220))
         self._btn_4x.clicked.connect(lambda _c=False: self._set_speed(4.0, persist=True))
         ctrl.addWidget(self._btn_4x)
 
         self._btn_pause = QPushButton("⏸ Pause")
         self._btn_pause.setFixedWidth(84)
-        self._btn_pause.setToolTip("Pause or Resume battle (Key: Space)")
+        self._btn_pause.setToolTip(build_rich_tooltip_html("Pause / Resume", subtitle="HOTKEY: SPACE", description="Freeze or resume live combat playback.", accent_hex="#F6C85F", width_px=220))
         self._btn_pause.clicked.connect(self._toggle_pause)
         ctrl.addWidget(self._btn_pause)
 
         self._btn_skip = QPushButton("Skip >>")
-        self._btn_skip.setToolTip("Fast-forward to end & reveal full Action Log (Key: S)")
+        self._btn_skip.setToolTip(build_rich_tooltip_html("Skip to Results", subtitle="HOTKEY: S", description="Fast-forward to battle end and reveal the full Action Log.", accent_hex="#F6C85F", width_px=235))
         self._btn_skip.clicked.connect(self.skip_to_end)
         ctrl.addWidget(self._btn_skip)
 
         self._btn_replay = QPushButton("↻ Replay")
-        self._btn_replay.setToolTip("Rewatch this battle (Key: R)")
+        self._btn_replay.setToolTip(build_rich_tooltip_html("Replay Battle", subtitle="HOTKEY: R", description="Watch this encounter from Round 1 again.", accent_hex="#56D4E0", width_px=220))
         self._btn_replay.clicked.connect(self._restart_replay)
         self._btn_replay.setVisible(False)
         ctrl.addWidget(self._btn_replay)
 
         self._btn_continue = QPushButton("Continue →")
         self._btn_continue.setObjectName("primaryBtn")
-        self._btn_continue.setToolTip("Close arena and claim spoils (Key: Enter)")
+        self._btn_continue.setToolTip(build_rich_tooltip_html("Continue", subtitle="HOTKEY: ENTER", description="Close the arena and proceed to your rewards.", accent_hex="#6BBF7A", width_px=220))
         self._btn_continue.clicked.connect(self._on_continue_clicked)
         self._btn_continue.setVisible(False)
         ctrl.addWidget(self._btn_continue)
@@ -1094,7 +1094,15 @@ class BattleArenaWidget(QWidget):
                 t_eff = " • ".join(t_tags[:2])
                 t_col = rarity_cols.get(str(t.get("rarity", "common")), "#56D4E0")
                 p = _pill(f"⚗ {t_name}: {t_eff}" if t_eff else f"⚗ {t_name}", t_col, "#102833")
-                p.setToolTip(_tip(t_name, "WAR TONIC • CONSUMED THIS BATTLE", str(t.get("description", ""))))
+                p.setToolTip(
+                    build_rich_tooltip_html(
+                        t_name,
+                        subtitle=f"{str(t.get('rarity', 'common')).title()} War Tonic • CONSUMED THIS BATTLE",
+                        bullets=[(x, "") for x in t_tags],
+                        description=str(t.get("description", "")),
+                        accent_hex=t_col,
+                    )
+                )
                 bl.addWidget(p)
 
         if blessings:
@@ -1104,7 +1112,15 @@ class BattleArenaWidget(QWidget):
                 b_eff = " • ".join(b_tags[:2])
                 b_col = rarity_cols.get(str(b.get("rarity", "common")), "#6BBF7A")
                 p = _pill(f"✦ {b_name}: {b_eff}" if b_eff else f"✦ {b_name}", b_col, "#10291D")
-                p.setToolTip(_tip(b_name, "REGION BLESSING • ACTIVE THIS REGION", str(b.get("description", ""))))
+                p.setToolTip(
+                    build_rich_tooltip_html(
+                        b_name,
+                        subtitle=f"{str(b.get('rarity', 'common')).title()} Region Blessing • ACTIVE THIS REGION",
+                        bullets=[(x, "") for x in b_tags],
+                        description=str(b.get("description", "")),
+                        accent_hex=b_col,
+                    )
+                )
                 bl.addWidget(p)
 
         if not tonics and not blessings:
