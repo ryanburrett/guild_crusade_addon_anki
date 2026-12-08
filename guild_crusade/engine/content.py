@@ -359,133 +359,133 @@ RELICS: dict[str, RelicDef] = {
     # --- 8 Common Relics: strictly 1 clean, unmistakable buff each ---
     "whetstone_charm": RelicDef(
         "whetstone_charm", "Whetstone Charm", "common", 55,
-        ("+2 Hero ATK",), "Adds +2 Attack to every Hero in your party for this Continent.",
+        ("+2 Hero ATK",), "A river-smoothed sharpening stone hung from every veteran's belt.",
         {"party_atk": 2.0},
     ),
     "iron_pauldron": RelicDef(
         "iron_pauldron", "Iron Pauldron", "common", 55,
-        ("+2 Hero DEF",), "Adds +2 Defense to every Hero, reducing incoming enemy hits.",
+        ("+2 Hero DEF",), "Hammered frontier plate scarred by a hundred border skirmishes.",
         {"armor_bonus": 2.0},
     ),
     "campfire_kettle": RelicDef(
         "campfire_kettle", "Campfire Kettle", "common", 55,
-        ("+12 Hero HP",), "Increases every Hero's Max HP by +12 for this Continent.",
+        ("+12 Hero HP",), "A soot-blackened copper pot that turns hardtack and rain into warmth.",
         {"max_hp_bonus": 12.0},
     ),
     "brass_compass": RelicDef(
         "brass_compass", "Brass Compass", "common", 55,
-        ("+4% Crit Chance",), "Increases every Hero's Critical Hit chance by +4%.",
+        ("+4% Crit Chance",), "Its needle trembles toward the slightest crack in an enemy's stance.",
         {"crit_bonus": 0.04},
     ),
     "merchant_seal": RelicDef(
         "merchant_seal", "Merchant's Wax Seal", "common", 50,
-        ("+16% Gold Yield",), "Grants +16% more Gold from every Anki card you review.",
+        ("+16% Gold Yield",), "Stamped in gilded crimson by the Wayfarer Trade Syndicate.",
         {"gold_mult": 0.16},
     ),
     "ink_stained_quill": RelicDef(
         "ink_stained_quill", "Ink-Stained Quill", "common", 50,
-        ("+18% Insight Yield",), "Grants +18% more Insight from Again & difficult card reviews.",
+        ("+18% Insight Yield",), "Every mistake inked in its margins becomes tomorrow's mastery.",
         {"insight_mult": 0.18},
     ),
     "lantern_oil": RelicDef(
         "lantern_oil", "Amber Lantern Oil", "common", 50,
-        ("+18% Grit Yield",), "Grants +18% more Grit from Hard & tough reviews.",
+        ("+18% Grit Yield",), "Burns steady and bright through the longest, hardest watch.",
         {"grit_mult": 0.18},
     ),
     "salvager_hook": RelicDef(
         "salvager_hook", "Salvager's Hook", "common", 55,
-        ("+22% Overdue Salvage",), "Grants +22% bonus Salvage whenever you clear overdue cards.",
+        ("+22% Overdue Salvage",), "Forged to haul forgotten treasures back out of buried ruins.",
         {"overdue_mult": 0.22},
     ),
-    # --- 6 Uncommon Relics: strictly 1 stronger focused buff each ---
+    # --- 8 Uncommon Relics: strictly 1 stronger focused buff each ---
     "guild_banner": RelicDef(
         "guild_banner", "Guild Battle Standard", "uncommon", 95,
-        ("+4 Hero ATK",), "Rallies the squad with +4 Attack for every Hero.",
+        ("+4 Hero ATK",), "Torn silk embroidered with the oaths of past expeditions.",
         {"party_atk": 4.0},
     ),
     "tempered_buckler": RelicDef(
         "tempered_buckler", "Tempered Buckler", "uncommon", 95,
-        ("+14 Start Shield",), "Every Hero begins each battle with a +14 damage-absorbing Shield.",
+        ("+14 Start Shield",), "Quenched in glacial run-off to turn aside the opening volley.",
         {"start_shield": 14.0},
     ),
     "scholars_monocle": RelicDef(
         "scholars_monocle", "Scholar's Monocle", "uncommon", 90,
-        ("+12% Skill Power",), "Boosts the damage, shields, and heals of all Hero Signature Skills by +12%.",
+        ("+12% Skill Power",), "A crystal lens ground in the Grand Observatory's upper spire.",
         {"skill_mult": 0.12},
     ),
     "wayfarer_cloak": RelicDef(
         "wayfarer_cloak", "Wayfarer's Cloak", "uncommon", 90,
-        ("+6% Dodge Chance",), "Gives every Hero +6% Dodge chance to evade incoming enemy strikes.",
+        ("+6% Dodge Chance",), "Woven from mist-dyed wool that blurs a traveller's silhouette.",
         {"dodge_bonus": 0.06},
     ),
     "silver_astrolabe": RelicDef(
         "silver_astrolabe", "Silver Astrolabe", "uncommon", 95,
-        ("+28% Salvage Yield",), "Grants +28% more Salvage across all reviews and overdue cards.",
+        ("+28% Salvage Yield",), "Nested silver rings tuned to locate sunken vaults and ancient wrecks.",
         {"salvage_mult": 0.28},
     ),
     "hourglass_vial": RelicDef(
         "hourglass_vial", "Hourglass Vial", "uncommon", 90,
-        ("+30% Flow Speed",), "Builds your study Flow State +30% faster as you review cards.",
+        ("+30% Flow Speed",), "Fine quartz sand that falls in quiet rhythm with deep concentration.",
         {"flow_gain_bonus": 0.30},
     ),
     "bloodfire_cleaver": RelicDef(
         "bloodfire_cleaver", "Bloodfire Cleaver", "uncommon", 95,
-        ("+20% Attack Cleave",), "Every Hero's basic attacks splash 20% damage onto another living enemy.",
+        ("+20% Attack Cleave",), "A jagged ember-etched edge that sends sparks arcing across packed ranks.",
         {"cleave_ratio": 0.20},
     ),
     "thornmail_sigil": RelicDef(
         "thornmail_sigil", "Thornmail Sigil", "uncommon", 90,
-        ("+6 Thorns Reflect",), "Reflects 6 damage back at any enemy that lands a hit on your Heroes.",
+        ("+6 Thorns Reflect",), "Briar-iron filigree that punishes every reckless blow.",
         {"thorns_damage": 6.0},
     ),
     # --- 6 Rare Relics: 2 synergistic buffs each ---
     "reapers_aegis": RelicDef(
         "reapers_aegis", "Reaper's Aegis", "rare", 155,
-        ("+10 Shield on KO", "+14 Hero HP"), "Grants +14 Max HP to all Heroes and +10 Shield to the killer whenever an enemy falls.",
+        ("+10 Shield on KO", "+14 Hero HP"), "An obsidian ward that drinks the fading resolve of fallen foes.",
         {"on_kill_shield": 10.0, "max_hp_bonus": 14.0},
     ),
     "aether_furnace": RelicDef(
         "aether_furnace", "Aether Furnace", "rare", 155,
-        ("+5 Hero ATK", "+3 Hero DEF"), "Portable battle forge granting +5 Attack and +3 Defense to all Heroes.",
+        ("+5 Hero ATK", "+3 Hero DEF"), "A humming pocket-brazier that tempers steel mid-march.",
         {"party_atk": 5.0, "armor_bonus": 3.0},
     ),
     "obsidian_codex": RelicDef(
         "obsidian_codex", "Obsidian Codex", "rare", 155,
-        ("+16% Skill Power", "+35% Insight"), "Forbidden archive supercharging Signature Skills (+16%) and Insight (+35%).",
+        ("+16% Skill Power", "+35% Insight"), "A clasped archive of forbidden margin notes from vanished scholars.",
         {"skill_mult": 0.16, "insight_mult": 0.35},
     ),
     "chronicle_prism": RelicDef(
         "chronicle_prism", "Chronicle Prism", "rare", 160,
-        ("+7% Crit Chance", "+25% Gold"), "Refracts study cadence into +7% Hero Crit Chance and +25% Gold.",
+        ("+7% Crit Chance", "+25% Gold"), "Splits lantern light into gilded facets that glint on hidden seams.",
         {"crit_bonus": 0.07, "gold_mult": 0.25},
     ),
     "reclaimers_crown": RelicDef(
         "reclaimers_crown", "Reclaimer's Crown", "rare", 165,
-        ("+20 Hero HP", "+40% Overdue Salvage"), "Bolsters every Hero by +20 Max HP and boosts Overdue Salvage by +40%.",
+        ("+20 Hero HP", "+40% Overdue Salvage"), "A weathered circlet worn by those who return for what was left behind.",
         {"max_hp_bonus": 20.0, "overdue_mult": 0.40},
     ),
     "vault_ledger": RelicDef(
         "vault_ledger", "Gilded Vault Ledger", "rare", 150,
-        ("+32% Gold", "-18% Outpost Prices"), "Master contract granting +32% Gold and 18% cheaper Outpost shops.",
+        ("+32% Gold", "-18% Outpost Prices"), "Every frontier quartermaster recognizes its counter-signed seal.",
         {"gold_mult": 0.32, "shop_discount": 0.18},
     ),
     # --- 3 Mythic Relics: 2-3 dramatic capstone buffs each ---
     "starforged_sextant": RelicDef(
         "starforged_sextant", "Starforged Sextant", "mythic", 240,
         ("+6 Hero ATK", "+8% Crit", "+25% All Yields"),
-        "Celestial relic granting +6 Attack, +8% Crit Chance, and +25% to all 4 review resources.",
+        "A celestial instrument hammered from fallen starlight to chart unknown skies.",
         {"party_atk": 6.0, "crit_bonus": 0.08, "gold_mult": 0.25, "grit_mult": 0.25, "insight_mult": 0.25, "salvage_mult": 0.25},
     ),
     "heart_of_the_atlas": RelicDef(
         "heart_of_the_atlas", "Heart of the Atlas", "mythic", 245,
         ("+28 Hero HP", "+7% Dodge", "+55% Overdue Salvage"),
-        "Living frontier core granting +28 Max HP, +7% Dodge, and +55% Overdue Salvage.",
+        "A warm crystalline core said to beat in time with every forgotten frontier.",
         {"max_hp_bonus": 28.0, "dodge_bonus": 0.07, "overdue_mult": 0.55},
     ),
     "crown_of_endurance": RelicDef(
         "crown_of_endurance", "Crown of Endurance", "mythic", 245,
         ("+6 Hero ATK", "+4 Hero DEF", "+20 Start Shield"),
-        "Sovereign crown granting +6 Attack, +4 Defense, and a +20 opening battle Shield.",
+        "Unbroken sovereign gold carried across countless winters without a single crack.",
         {"party_atk": 6.0, "armor_bonus": 4.0, "start_shield": 20.0},
     ),
 }
@@ -1570,7 +1570,7 @@ def build_relic_tooltip_html(
         f"<div style='font-size:12px; font-weight:800; color:{rcol};'>{_html.escape(rdef.name)}</div>"
         f"<div style='color:#94A3B8; font-size:10px; margin-bottom:5px;'>{' • '.join(status_bits)}</div>"
         f"<div style='margin-bottom:5px;'>{stats_html}</div>"
-        f"<div style='color:#CBD5E1; font-size:10.5px;'>{_html.escape(rdef.description)}</div>"
+        f"<div style='color:#94A3B8; font-size:10.5px; font-style:italic;'>{_html.escape(rdef.description)}</div>"
         f"{footer}"
         "</div>"
     )

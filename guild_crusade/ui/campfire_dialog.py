@@ -3632,12 +3632,8 @@ class CampfireDialog(QDialog):
                     rl.addWidget(_make_pill("★ CARRIED", "#F6C85F", "#3A2A12"))
                 elif is_ban:
                     rl.addWidget(_make_pill("✕ BANISHED", "#E06C75", "#3A1722"))
-                elif wheel_winner is None:
-                    tags = format_relic_live_tags(rid, rtier)
-                    if tags:
-                        rl.addWidget(_make_pill(tags[0][0], "#94A3B8"))
-                    if can_toggle:
-                        rl.addWidget(_make_pill("Banish", "#E06C75", "#24131B"))
+                elif wheel_winner is None and can_toggle:
+                    rl.addWidget(_make_pill("Banish", "#E06C75", "#24131B"))
 
                 right_col.addWidget(row_card)
 
