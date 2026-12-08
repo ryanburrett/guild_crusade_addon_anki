@@ -748,6 +748,76 @@ class TestCombatAndProgression(unittest.TestCase):
         self.assertTrue(ok, msg)
         self.assertIsNone(state.active_node_offer)
 
+    def test_outpost_buy_both_escalating_reroll_and_locked_purchased_slot(self) -> None:
+        from guild_crusade.engine.world import resolve_node_choice
+
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+        state.resources.gold = 5000.0
+        state.free_shop_rerolls = 0
+
+        # Build an outpost offer directly at an outpost node
+        outpost_node = next(n for n in state.continent.region.nodes.values() if n.kind == "outpost")
+        state.active_node_offer = {
+            "node_id": outpost_node.node_id,
+            "kind": "outpost",
+            "title": outpost_node.title,
+            "subtitle": "Test Outpost",
+            "items": [
+                {"relic_id": "whetstone_charm", "price_gold": 100, "bought": False},
+                {"relic_id": "iron_pauldron", "price_gold": 100, "bought": False},
+            ],
+            "rest_cost": 35,
+            "rest_heal_pct": 45,
+            "rested": False,
+            "reroll_cost": 25,
+            "reroll_count": 0,
+        }
+
+        # 1. First reroll costs 25G and escalates cost to 40G
+        g0 = state.resources.gold
+        ok1, _ = resolve_node_choice(state, "reroll", cfg)
+        self.assertTrue(ok1)
+        self.assertAlmostEqual(g0 - state.resources.gold, 25.0)
+        c1 = state.active_node_offer["reroll_cost"]
+        self.assertGreater(c1, 25)
+
+        # 2. Buy slot 0 -> succeeds, slot 1 stays buyable
+        slot0_id = state.active_node_offer["items"][0]["relic_id"]
+        slot1_before = state.active_node_offer["items"][1]["relic_id"]
+        ok_b0, _ = resolve_node_choice(state, f"buy:{slot0_id}", cfg)
+        self.assertTrue(ok_b0)
+        self.assertTrue(state.active_node_offer["items"][0]["bought"])
+        self.assertFalse(state.active_node_offer["items"][1]["bought"])
+
+        # 3. Reroll with 1 bought slot -> slot 0 stays locked/unchanged, only slot 1 refreshes, cost escalates again
+        g1 = state.resources.gold
+        ok2, _ = resolve_node_choice(state, "reroll", cfg)
+        self.assertTrue(ok2)
+        self.assertAlmostEqual(g1 - state.resources.gold, float(c1))
+        self.assertEqual(state.active_node_offer["items"][0]["relic_id"], slot0_id)
+        self.assertTrue(state.active_node_offer["items"][0]["bought"])
+        self.assertFalse(state.active_node_offer["items"][1]["bought"])
+        self.assertNotEqual(state.active_node_offer["items"][1]["relic_id"], slot0_id)
+        self.assertNotEqual(state.active_node_offer["items"][1]["relic_id"], slot1_before)
+        c2 = state.active_node_offer["reroll_cost"]
+        self.assertGreater(c2, c1)
+
+        # 4. Buy slot 1 -> succeeds! Both slots now owned
+        slot1_id = state.active_node_offer["items"][1]["relic_id"]
+        ok_b1, _ = resolve_node_choice(state, f"buy:{slot1_id}", cfg)
+        self.assertTrue(ok_b1)
+        self.assertTrue(all(it["bought"] for it in state.active_node_offer["items"]))
+
+        # 5. Reroll after both bought -> rejected and Gold untouched!
+        g2 = state.resources.gold
+        ok3, msg3 = resolve_node_choice(state, "reroll", cfg)
+        self.assertFalse(ok3)
+        self.assertIn("already been purchased", msg3)
+        self.assertAlmostEqual(state.resources.gold, g2)
+
 
 if __name__ == "__main__":
     unittest.main()

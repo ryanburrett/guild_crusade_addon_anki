@@ -1444,18 +1444,21 @@ class CampfireDialog(QDialog):
             self._decision_layout.addWidget(self._render_heirloom_banner(offer["heirloom_found"]))
 
         if kind == "outpost":
-            purchased = bool(offer.get("purchase_made", False))
-            for item in offer.get("items", []):
+            items = list(offer.get("items", []))
+            unbought_cnt = sum(1 for it in items if not it.get("bought"))
+            all_bought = unbought_cnt == 0
+
+            for item in items:
                 rid = item["relic_id"]
                 price = int(item["price_gold"])
                 bought = bool(item["bought"])
-                btn_lbl = "✓ Owned" if bought else ("1/Outpost Limit" if purchased else f"{price}G")
+                btn_lbl = "✓ Owned (Locked)" if bought else f"{price}G"
                 self._decision_layout.addWidget(
                     self._build_relic_card(
                         rid, btn_lbl,
-                        enabled=(not bought) and (not purchased) and st.resources.gold + 1e-6 >= price,
+                        enabled=(not bought) and st.resources.gold + 1e-6 >= price,
                         on_click=lambda r=rid: self._on_node_action(f"buy:{r}"),
-                        primary=(not bought) and (not purchased),
+                        primary=(not bought),
                     )
                 )
 
@@ -1471,13 +1474,29 @@ class CampfireDialog(QDialog):
             self._decision_layout.addWidget(rest_btn)
 
             act_row = QHBoxLayout()
-            if st.free_shop_rerolls > 0:
-                rr_btn = QPushButton(f"🎲 Free Reroll ({st.free_shop_rerolls})")
+            if all_bought:
+                rr_btn = QPushButton("✓ All Relics Bought")
+                rr_btn.setEnabled(False)
+                rr_btn.setToolTip("Both Outpost Relic slots have been purchased — Reroll is disabled.")
+            elif st.free_shop_rerolls > 0:
+                slot_lbl = "Unbought Slot" if unbought_cnt == 1 else "Stock"
+                rr_btn = QPushButton(f"🎲 Free Reroll {slot_lbl} ({st.free_shop_rerolls})")
                 rr_btn.setEnabled(True)
+                rr_btn.setToolTip(
+                    "Rerolls only the unbought Relic slot (purchased slot stays locked). Reroll cost rises each use."
+                    if unbought_cnt == 1
+                    else "Rerolls both unbought Relic slots. Reroll cost rises after each reroll."
+                )
             else:
                 rc = int(offer.get("reroll_cost", 25))
-                rr_btn = QPushButton(f"🎲 Reroll ({rc}G)")
+                slot_lbl = "Unbought Slot" if unbought_cnt == 1 else "Reroll"
+                rr_btn = QPushButton(f"🎲 {slot_lbl} ({rc}G)")
                 rr_btn.setEnabled(st.resources.gold + 1e-6 >= rc)
+                rr_btn.setToolTip(
+                    "Rerolls only the unbought Relic slot (purchased slot stays locked). Cost increases after each reroll."
+                    if unbought_cnt == 1
+                    else "Rerolls both unbought Relic slots. Cost increases after each reroll."
+                )
             rr_btn.clicked.connect(lambda _c=False: self._on_node_action("reroll"))
             act_row.addWidget(rr_btn)
 

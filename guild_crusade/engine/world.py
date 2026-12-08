@@ -1061,13 +1061,13 @@ def enter_map_node(
             "node_id": node_id,
             "kind": "outpost",
             "title": node.title,
-            "subtitle": "Purchase up to 1 Expedition Relic from this Outpost, or rest by the lantern fire.",
+            "subtitle": "Buy up to 2 Relics (both slots), reroll unbought slots, or rest by the lantern fire.",
             "items": items,
-            "purchase_made": False,
             "rest_cost": rest_cost,
             "rest_heal_pct": 45,
             "rested": False,
             "reroll_cost": 25,
+            "reroll_count": 0,
             "ledger": ledger.to_dict(),
         }
         return True, f"Arrived at {node.title}."
@@ -1474,33 +1474,52 @@ def resolve_node_choice(
             return True, f"Campfire Rest healed all Heroes for +{gained} total Vitality!"
 
         if action_id == "reroll":
+            items = list(offer.get("items", []))
+            unbought_indices = [i for i, it in enumerate(items) if not it.get("bought")]
+            if not unbought_indices:
+                return False, "All Relic slots at this Outpost have already been purchased."
+
+            reroll_count = int(offer.get("reroll_count", 0))
+            cur_cost = int(offer.get("reroll_cost", 25))
             if state.free_shop_rerolls > 0:
                 state.free_shop_rerolls -= 1
                 msg = "Used 1 Deep Flow free reroll!"
             else:
-                cost = ResourceBundle(gold=float(offer.get("reroll_cost", 25)))
+                cost = ResourceBundle(gold=float(cur_cost))
                 if not state.resources.spend(cost):
-                    return False, "Not enough Gold to reroll."
-                msg = f"Spent {int(cost.gold)} Gold to refresh offerings."
+                    return False, f"Not enough Gold to reroll (need {cur_cost}G)."
+                msg = f"Spent {cur_cost} Gold to refresh {'remaining slot' if len(unbought_indices) == 1 else 'offerings'}."
+
             mods = aggregate_party_and_citadel_mods(state)
             discount = mods.get("shop_discount", 0.0)
             price_scale = 2.20 + 0.30 * state.continent.ascension
-            new_relics = _pick_shop_relics(
-                state, count=2, rng_seed=int(time.time() * 1000) ^ len(state.continent.expedition_relics)
-            )
-            offer["items"] = [
-                {
-                    "relic_id": rid,
-                    "price_gold": max(35, round(RELICS[rid].cost_gold * price_scale * (1.0 - discount))),
+            # Pick fresh relics only for unbought slots; preserve purchased slots untouched!
+            prev_unbought_ids = {items[i]["relic_id"] for i in unbought_indices}
+            kept_bought_ids = {it["relic_id"] for it in items if it.get("bought")}
+            seed_val = int(time.time() * 1000) ^ (reroll_count * 97 + len(state.continent.expedition_relics) * 13)
+            candidates = _pick_shop_relics(state, count=len(unbought_indices) + 3, rng_seed=seed_val)
+            fresh = [rid for rid in candidates if rid not in kept_bought_ids and rid not in prev_unbought_ids]
+            if len(fresh) < len(unbought_indices):
+                for rid in candidates:
+                    if rid not in kept_bought_ids and rid not in fresh:
+                        fresh.append(rid)
+                    if len(fresh) >= len(unbought_indices):
+                        break
+
+            for slot_idx, new_rid in zip(unbought_indices, fresh):
+                items[slot_idx] = {
+                    "relic_id": new_rid,
+                    "price_gold": max(35, round(RELICS[new_rid].cost_gold * price_scale * (1.0 - discount))),
                     "bought": False,
                 }
-                for rid in new_relics
-            ]
+            offer["items"] = items
+            next_count = reroll_count + 1
+            offer["reroll_count"] = next_count
+            # Escalate reroll cost after each reroll: 25G -> 40G -> 70G -> 115G -> 185G...
+            offer["reroll_cost"] = max(cur_cost + 15, int(round((25.0 * (1.65 ** next_count)) / 5.0) * 5))
             return True, msg
 
         if action_id.startswith("buy:"):
-            if offer.get("purchase_made"):
-                return False, "You already purchased 1 Relic at this Outpost."
             target_rid = action_id.split(":", 1)[1]
             for item in offer.get("items", []):
                 if item["relic_id"] == target_rid and not item["bought"]:
@@ -1508,7 +1527,6 @@ def resolve_node_choice(
                     if not state.resources.spend(cost):
                         return False, "Not enough Gold for this Relic."
                     item["bought"] = True
-                    offer["purchase_made"] = True
                     rname = _grant_relic(state, target_rid)
                     return True, f"Acquired {rname} for {int(cost.gold)} Gold!"
             return False, "Item unavailable or already purchased."
