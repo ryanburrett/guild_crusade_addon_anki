@@ -532,6 +532,7 @@ class ContinentState:
     active_tonics: list[str] = field(default_factory=list)
     active_region_blessings: list[str] = field(default_factory=list)
     temp_relic_polish: dict[str, int] = field(default_factory=dict)
+    wheel_banishes: int = 0
     cards_in_continent: int = 0
     overdue_in_continent: int = 0
     turns_in_continent: int = 0
@@ -556,6 +557,7 @@ class ContinentState:
             "active_tonics": list(self.active_tonics),
             "active_region_blessings": list(self.active_region_blessings),
             "temp_relic_polish": {str(k): int(v) for k, v in self.temp_relic_polish.items() if int(v) > 0},
+            "wheel_banishes": max(0, int(self.wheel_banishes)),
             "cards_in_continent": self.cards_in_continent,
             "overdue_in_continent": self.overdue_in_continent,
             "turns_in_continent": self.turns_in_continent,
@@ -584,6 +586,7 @@ class ContinentState:
             temp_relic_polish={
                 str(k): max(0, int(v)) for k, v in data.get("temp_relic_polish", {}).items() if int(v) > 0
             },
+            wheel_banishes=max(0, int(data.get("wheel_banishes", 0))),
             cards_in_continent=int(data.get("cards_in_continent", 0)),
             overdue_in_continent=int(data.get("overdue_in_continent", 0)),
             turns_in_continent=int(data.get("turns_in_continent", 0)),

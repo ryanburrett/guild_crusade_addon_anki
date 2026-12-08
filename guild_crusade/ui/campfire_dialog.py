@@ -29,10 +29,12 @@ from aqt.qt import (
     QHBoxLayout,
     QLabel,
     QPainter,
+    QPainterPath,
     QPen,
     QPointF,
     QProgressBar,
     QPushButton,
+    QRadialGradient,
     QRectF,
     QScrollArea,
     QSpinBox,
@@ -53,11 +55,14 @@ from ..engine.content import (
     MAX_EXPEDITION_RELICS,
     MAX_OUTPOST_PURCHASES,
     MAX_RELIC_FORGE_TIER,
+    MAX_WHEEL_BANISHES,
     REGION_BLESSINGS,
     RELIC_DISMANTLE_INSIGHT,
     RELIC_DISMANTLE_SALVAGE,
     RELICS,
     WAR_TONICS,
+    WHEEL_BANISH_REFUND_INSIGHT,
+    WHEEL_BANISH_REFUND_SALVAGE,
     aggregate_party_and_citadel_mods,
     compute_hero_combat_stats,
     compute_party_combat_rating,
@@ -1097,6 +1102,280 @@ class RelicSwapDialog(QDialog):
         self._root.addWidget(self._dissolve_widget, 1)
 
 
+class _RelicWheelWidget(QWidget):
+    """Painted QPainter End-of-Continent Relic Carry Wheel with equal slices, ticking peg & 3.4s deceleration."""
+
+    def __init__(
+        self,
+        relic_ids: list[str],
+        winner_relic_id: Optional[str] = None,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setFixedSize(290, 290)
+        self._relic_ids: list[str] = list(relic_ids)
+        self._pixmaps: dict[str, Any] = {
+            rid: load_pixmap("relics", rid, 40, 40, border_radius=8, border_hex=RARITY_COLORS.get(RELICS[rid].rarity, "#CBD5E1"))
+            for rid in self._relic_ids
+            if rid in RELICS
+        }
+        self._rot_deg: float = 0.0
+        self._start_rot: float = 0.0
+        self._target_rot: float = 0.0
+        self._spinning: bool = False
+        self._elapsed_ms: int = 0
+        self._duration_ms: int = 3400
+        self._peg_kick: float = 0.0
+        self._last_tick_slice: int = -1
+        self._winner_rid: Optional[str] = winner_relic_id
+        self._celebrate_ms: int = 0
+        self._sparks: list[dict[str, float | QColor]] = []
+        self._on_finished: Optional[Callable[[], None]] = None
+
+        # If already spun (reopened dialog), park immediately on the winning slice!
+        if winner_relic_id and winner_relic_id in self._relic_ids:
+            n = max(1, len(self._relic_ids))
+            idx = self._relic_ids.index(winner_relic_id)
+            slice_deg = 360.0 / n
+            self._rot_deg = (90.0 - (idx + 0.5) * slice_deg) % 360.0
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(25)
+        self._timer.timeout.connect(self._tick)
+
+    def stop(self) -> None:
+        if self._timer.isActive():
+            self._timer.stop()
+
+    def closeEvent(self, event: Any) -> None:
+        self.stop()
+        super().closeEvent(event)
+
+    def start_spin(self, winner_rid: str, on_finished: Callable[[], None]) -> None:
+        if not self._relic_ids or winner_rid not in self._relic_ids:
+            on_finished()
+            return
+        self._winner_rid = winner_rid
+        self._on_finished = on_finished
+        n = len(self._relic_ids)
+        idx = self._relic_ids.index(winner_rid)
+        slice_deg = 360.0 / n
+        rng = random.Random(hash((winner_rid, n, int(self._rot_deg * 10))) & 0xFFFFFFFF)
+        jitter = rng.uniform(-0.24 * slice_deg, 0.24 * slice_deg) if n > 1 else 0.0
+        desired_mod = (90.0 - (idx + 0.5) * slice_deg - jitter) % 360.0
+        cur_mod = self._rot_deg % 360.0
+        cw_delta = (cur_mod - desired_mod) % 360.0
+        if cw_delta < 35.0:
+            cw_delta += 360.0
+        revs = 2.0 if n == 1 else 5.0
+        self._start_rot = self._rot_deg
+        self._target_rot = self._rot_deg - (revs * 360.0 + cw_delta)
+        self._duration_ms = 1200 if n == 1 else 3400
+        self._elapsed_ms = 0
+        self._celebrate_ms = 0
+        self._sparks = []
+        self._last_tick_slice = -1
+        self._spinning = True
+        self._timer.start()
+
+    def _spawn_celebration_sparks(self) -> None:
+        rng = random.Random(hash((self._winner_rid, 991)) & 0xFFFFFFFF)
+        rcol = (
+            RARITY_COLORS.get(RELICS[self._winner_rid].rarity, "#F6C85F")
+            if self._winner_rid and self._winner_rid in RELICS
+            else "#F6C85F"
+        )
+        palette = [QColor("#F6C85F"), QColor("#FFF0B3"), QColor("#56D4E0"), QColor(rcol)]
+        self._sparks = []
+        for _ in range(36):
+            ang = rng.uniform(0.0, math.tau)
+            spd = rng.uniform(42.0, 128.0)
+            self._sparks.append({
+                "vx": math.cos(ang) * spd,
+                "vy": math.sin(ang) * spd,
+                "size": rng.uniform(2.2, 4.8),
+                "col": rng.choice(palette),
+            })
+
+    def _tick(self) -> None:
+        if self._spinning:
+            self._elapsed_ms += 25
+            t = min(1.0, self._elapsed_ms / float(self._duration_ms))
+            # Smooth quintic ease-out for authentic suspense crawl on final slices
+            ease = 1.0 - ((1.0 - t) ** 5)
+            self._rot_deg = self._start_rot + (self._target_rot - self._start_rot) * ease
+
+            n = max(1, len(self._relic_ids))
+            slice_deg = 360.0 / n
+            cur_slice = int(((90.0 - self._rot_deg) % 360.0) // slice_deg) % n
+            if self._last_tick_slice != -1 and cur_slice != self._last_tick_slice:
+                self._peg_kick = 1.0
+            self._last_tick_slice = cur_slice
+            self._peg_kick *= 0.80
+
+            if t >= 1.0:
+                self._rot_deg = self._target_rot
+                self._spinning = False
+                self._peg_kick = 0.0
+                self._celebrate_ms = 1
+                self._spawn_celebration_sparks()
+            self.update()
+            return
+
+        if self._celebrate_ms > 0:
+            self._celebrate_ms += 25
+            if self._celebrate_ms >= 680:
+                self.stop()
+                cb = self._on_finished
+                self._on_finished = None
+                self.update()
+                if cb is not None:
+                    cb()
+                return
+            self.update()
+
+    def paintEvent(self, _event: Any) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        w = float(self.width())
+        h = float(self.height())
+        cx = w * 0.5
+        cy = h * 0.53
+        outer_r = min(w, h) * 0.43
+        wheel_rect = QRectF(cx - outer_r, cy - outer_r, outer_r * 2.0, outer_r * 2.0)
+
+        # Ambient golden glow behind wheel
+        glow = QRadialGradient(QPointF(cx, cy), outer_r * 1.15)
+        glow.setColorAt(0.70, QColor(246, 200, 95, 42))
+        glow.setColorAt(1.0, QColor(246, 200, 95, 0))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(glow)
+        painter.drawEllipse(QPointF(cx, cy), outer_r * 1.15, outer_r * 1.15)
+
+        n = len(self._relic_ids)
+        if n <= 0:
+            painter.setBrush(QColor("#1A2130"))
+            painter.setPen(QPen(QColor("#475569"), 2.0))
+            painter.drawEllipse(wheel_rect)
+            painter.end()
+            return
+
+        slice_deg = 360.0 / n
+        slice_fills = {
+            "common": ("#1B2333", "#232D40"),
+            "uncommon": ("#142922", "#1A352C"),
+            "rare": ("#15243A", "#1C304E"),
+            "mythic": ("#28183A", "#341F4C"),
+        }
+
+        # Draw each equal pie slice + embedded Relic artwork
+        for idx, rid in enumerate(self._relic_ids):
+            rdef = RELICS.get(rid)
+            rarity = rdef.rarity if rdef else "common"
+            rcol = QColor(RARITY_COLORS.get(rarity, "#CBD5E1"))
+            f_pair = slice_fills.get(rarity, ("#1B2333", "#232D40"))
+            fill_col = QColor(f_pair[idx % 2])
+            is_winner_parked = (not self._spinning) and (self._winner_rid == rid)
+            if is_winner_parked:
+                fill_col = QColor("#362B14")
+
+            start_deg = self._rot_deg + idx * slice_deg
+            if n == 1:
+                painter.setBrush(fill_col)
+                painter.setPen(QPen(QColor("#F6C85F"), 2.5))
+                painter.drawEllipse(wheel_rect)
+            else:
+                painter.setBrush(fill_col)
+                painter.setPen(QPen(QColor("#F6C85F") if is_winner_parked else QColor("#2E384E"), 2.2 if is_winner_parked else 1.4))
+                painter.drawPie(wheel_rect, int(round(start_deg * 16.0)), int(round(slice_deg * 16.0)))
+
+            # Subtle inner rarity accent arc near outer edge
+            arc_r = outer_r - 5.0
+            arc_rect = QRectF(cx - arc_r, cy - arc_r, arc_r * 2.0, arc_r * 2.0)
+            arc_col = QColor("#F6C85F") if is_winner_parked else rcol
+            arc_col.setAlpha(220 if is_winner_parked else 160)
+            painter.setPen(QPen(arc_col, 3.5))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            if n == 1:
+                painter.drawEllipse(arc_rect)
+            else:
+                painter.drawArc(arc_rect, int(round((start_deg + 2.5) * 16.0)), int(round((slice_deg - 5.0) * 16.0)))
+
+            # Relic icon placed cleanly along slice bisector
+            mid_deg = start_deg + slice_deg * 0.5
+            icon_r = 0.0 if n == 1 else (outer_r * (0.58 if n <= 4 else 0.63))
+            ix = cx + icon_r * math.cos(math.radians(mid_deg))
+            iy = cy - icon_r * math.sin(math.radians(mid_deg))
+            pm = self._pixmaps.get(rid)
+            if pm is not None and not pm.isNull():
+                sz = 56.0 if n == 1 else (42.0 if n <= 4 else 36.0)
+                painter.drawPixmap(
+                    QRectF(ix - sz * 0.5, iy - sz * 0.5, sz, sz),
+                    pm,
+                    QRectF(pm.rect()),
+                )
+
+        # Outer gilded brass rim + decorative rivets
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor("#F6C85F"), 4.0))
+        painter.drawEllipse(wheel_rect)
+        painter.setPen(Qt.PenStyle.NoPen)
+        for k in range(max(12, n * 2)):
+            ang = math.radians(self._rot_deg + (360.0 / max(12, n * 2)) * k)
+            rx = cx + outer_r * math.cos(ang)
+            ry = cy - outer_r * math.sin(ang)
+            painter.setBrush(QColor("#FFF0B3"))
+            painter.drawEllipse(QPointF(rx, ry), 2.3, 2.3)
+
+        # Center brass hub medallion (skipped if n == 1 so the single Relic shines in center)
+        if n > 1:
+            hub_r = 22.0
+            hub_grad = QRadialGradient(QPointF(cx - 4.0, cy - 4.0), hub_r * 1.4)
+            hub_grad.setColorAt(0.0, QColor("#FFF0B3"))
+            hub_grad.setColorAt(0.55, QColor("#D49B38"))
+            hub_grad.setColorAt(1.0, QColor("#5C3D12"))
+            painter.setBrush(hub_grad)
+            painter.setPen(QPen(QColor("#10141D"), 2.0))
+            painter.drawEllipse(QPointF(cx, cy), hub_r, hub_r)
+
+        # Top 12 o'clock golden pointer peg with realistic tick deflection
+        painter.save()
+        peg_pivot = QPointF(cx, cy - outer_r - 12.0)
+        painter.translate(peg_pivot)
+        painter.rotate(-24.0 * self._peg_kick)
+        peg = QPainterPath()
+        peg.moveTo(0.0, 22.0)
+        peg.lineTo(-10.0, 0.0)
+        peg.lineTo(10.0, 0.0)
+        peg.closeSubpath()
+        painter.setBrush(QColor("#F6C85F"))
+        painter.setPen(QPen(QColor("#10141D"), 1.8))
+        painter.drawPath(peg)
+        painter.setBrush(QColor("#FFF0B3"))
+        painter.drawEllipse(QPointF(0.0, 2.0), 4.0, 4.0)
+        painter.restore()
+
+        # Celebration sparks on landing!
+        if self._celebrate_ms > 0 and self._sparks:
+            ct = min(1.0, self._celebrate_ms / 680.0)
+            ease_c = 1.0 - ((1.0 - ct) ** 2)
+            origin = QPointF(cx, cy - outer_r * 0.55)
+            painter.setPen(Qt.PenStyle.NoPen)
+            for sp in self._sparks:
+                alpha = int(max(0.0, (1.0 - ct) * 240.0))
+                if alpha <= 2:
+                    continue
+                col = QColor(sp["col"])  # type: ignore[arg-type]
+                col.setAlpha(alpha)
+                painter.setBrush(col)
+                sx = origin.x() + float(sp["vx"]) * ease_c
+                sy = origin.y() + float(sp["vy"]) * ease_c
+                painter.drawEllipse(QPointF(sx, sy), float(sp["size"]) * (1.0 - 0.45 * ct), float(sp["size"]) * (1.0 - 0.45 * ct))
+        painter.end()
+
+
 def _district_bonus_lines(district_id: str, lvl: int) -> list[tuple[str, str]]:
     extra = max(0, lvl - 1)
     if district_id == "hall_of_heroes":
@@ -1158,6 +1437,10 @@ class CampfireDialog(QDialog):
         self._carry_offer_token: Optional[str] = None
         self._swap_offer_token: Optional[str] = None
         self._ceremony_spotlight: Optional[_SpotlightContainer] = None
+        self._wheel_widget: Optional[_RelicWheelWidget] = None
+        self._wheel_animating: bool = False
+        self._wheel_spin_btn: Optional[QPushButton] = None
+        self._wheel_pending_msg: str = ""
 
         # Citadel navigation & dynamic selection state
         self._citadel_subview: str = "party"  # "party" | "districts" | "relics" | "wonders"
@@ -1956,6 +2239,10 @@ class CampfireDialog(QDialog):
         if self._ceremony_spotlight is not None:
             self._ceremony_spotlight.overlay.stop()
             self._ceremony_spotlight = None
+        if self._wheel_widget is not None:
+            self._wheel_widget.stop()
+            self._wheel_widget = None
+        self._wheel_spin_btn = None
         _clear_layout(self._decision_layout)
         _clear_layout(self._battle_stage_layout)
         self._active_arena = None
@@ -2110,15 +2397,16 @@ class CampfireDialog(QDialog):
                     bg_grid.addWidget(_make_pill(btxt, bcol), idx // 4, idx % 4)
                 self._decision_layout.addWidget(buff_box)
 
-            # Active War Tonics (Next Battle Only) & Region Blessings (This Region Only) Strip
+            # Active War Tonics (Next Battle Only), Region Blessings (This Region Only) & Wheel Banish Seals Strip
             active_tonics = list(cont.active_tonics) if cont else []
             active_blessings = list(cont.active_region_blessings) if cont else []
-            if active_tonics or active_blessings:
+            wheel_banishes = int(getattr(cont, "wheel_banishes", 0)) if cont else 0
+            if active_tonics or active_blessings or wheel_banishes > 0:
                 tb_card = QFrame()
                 tb_card.setProperty("class", "gameCard")
                 tbl = QVBoxLayout(tb_card)
-                tbl.setContentsMargins(8, 6, 8, 6)
-                tbl.setSpacing(5)
+                tbl.setContentsMargins(8, 5, 8, 5)
+                tbl.setSpacing(4)
                 if active_tonics:
                     trow = QHBoxLayout()
                     trow.setSpacing(5)
@@ -2135,20 +2423,32 @@ class CampfireDialog(QDialog):
                         trow.addWidget(pill)
                     trow.addStretch(1)
                     tbl.addLayout(trow)
-                if active_blessings:
+                if active_blessings or wheel_banishes > 0:
                     brow = QHBoxLayout()
                     brow.setSpacing(5)
-                    blbl = QLabel(f"✦ THIS REGION ({len(active_blessings)}/{MAX_ACTIVE_REGION_BLESSINGS}):")
-                    blbl.setStyleSheet("font-size: 10px; font-weight: 800; color: #6BBF7A;")
-                    brow.addWidget(blbl)
-                    for bid in active_blessings:
-                        bdef = REGION_BLESSINGS.get(bid)
-                        if bdef is None:
-                            continue
-                        bcol = RARITY_COLORS.get(bdef.rarity, "#6BBF7A")
-                        pill = _make_pill(f"{bdef.name} ({bdef.stat_tags[0]})", bcol, "#10291D")
-                        pill.setToolTip(_wrap_tooltip_html(f"{bdef.name} — THIS REGION ONLY\n{bdef.description}", 260))
-                        brow.addWidget(pill)
+                    if active_blessings:
+                        blbl = QLabel(f"✦ THIS REGION ({len(active_blessings)}/{MAX_ACTIVE_REGION_BLESSINGS}):")
+                        blbl.setStyleSheet("font-size: 10px; font-weight: 800; color: #6BBF7A;")
+                        brow.addWidget(blbl)
+                        for bid in active_blessings:
+                            bdef = REGION_BLESSINGS.get(bid)
+                            if bdef is None:
+                                continue
+                            bcol = RARITY_COLORS.get(bdef.rarity, "#6BBF7A")
+                            pill = _make_pill(f"{bdef.name} ({bdef.stat_tags[0]})", bcol, "#10291D")
+                            pill.setToolTip(_wrap_tooltip_html(f"{bdef.name} — THIS REGION ONLY\n{bdef.description}", 260))
+                            brow.addWidget(pill)
+                    if wheel_banishes > 0:
+                        bpill = _make_pill(f"🚫 Wheel Banishes: {wheel_banishes}/{MAX_WHEEL_BANISHES}", "#E06C75", "#2B1722")
+                        bpill.setToolTip(
+                            _wrap_tooltip_html(
+                                f"Wheel Banish Seals ({wheel_banishes}/{MAX_WHEEL_BANISHES}) — Cross out unwanted Relics "
+                                "on the End-of-Continent Carry Wheel before spinning! Unused seals refund "
+                                f"+{WHEEL_BANISH_REFUND_INSIGHT} Insight & +{WHEEL_BANISH_REFUND_SALVAGE} Salvage.",
+                                265,
+                            )
+                        )
+                        brow.addWidget(bpill)
                     brow.addStretch(1)
                     tbl.addLayout(brow)
                 self._decision_layout.addWidget(tb_card)
@@ -2740,6 +3040,7 @@ class CampfireDialog(QDialog):
             "blessing": ("✦ BLESSING • THIS REGION ONLY", "#6BBF7A", "#10291D"),
             "caravan": ("📦 CARAVAN • INSTANT RESOURCE", "#F6C85F", "#332610"),
             "forgemaster": ("⚒ FORGEMASTER • THIS CONTINENT", "#C084FC", "#261836"),
+            "banish": ("🚫 BANISH SEAL • END OF CONTINENT", "#E06C75", "#2B1722"),
         }
 
         for idx, item in enumerate(items[:3]):
@@ -2804,6 +3105,8 @@ class CampfireDialog(QDialog):
                     pix = load_pixmap("emblems", em_k, 78, 78, border_radius=10, border_hex="#475569" if bought else rcol)
                 elif stype == "tonic":
                     pix = load_pixmap("emblems", "res_insight", 78, 78, border_radius=10, border_hex="#475569" if bought else rcol)
+                elif stype == "banish":
+                    pix = load_pixmap("emblems", "atlas_monument", 78, 78, border_radius=10, border_hex="#475569" if bought else "#E06C75")
                 else:
                     pix = load_pixmap("emblems", "node_shrine", 78, 78, border_radius=10, border_hex="#475569" if bought else rcol)
 
@@ -2832,13 +3135,16 @@ class CampfireDialog(QDialog):
                             target_missing = len(eq_set) == 0
                         else:
                             target_missing = not any(str(r) in eq_set for r in item.get("target_relic_ids", []))
+                    elif stype == "banish":
+                        already_active = int(getattr(cont, "wheel_banishes", 0)) >= MAX_WHEEL_BANISHES
 
                 if bought:
                     btn_lbl, can_buy = "✓ Bought", False
                 elif at_purchase_cap:
                     btn_lbl, can_buy = f"Limit ({max_purchases}/{max_purchases})", False
                 elif already_active:
-                    btn_lbl, can_buy = "✓ Already Active", False
+                    btn_lbl = f"✓ Max ({MAX_WHEEL_BANISHES}/{MAX_WHEEL_BANISHES})" if stype == "banish" else "✓ Already Active"
+                    can_buy = False
                 elif target_missing:
                     btn_lbl, can_buy = "Target Unowned", False
                 else:
@@ -2965,6 +3271,18 @@ class CampfireDialog(QDialog):
                 )
             )
         ll.addWidget(b_pill)
+
+        wb_cnt = int(getattr(cont, "wheel_banishes", 0)) if cont else 0
+        wb_pill = _make_pill(f"🚫 Banishes: {wb_cnt}/{MAX_WHEEL_BANISHES}", "#E06C75", "#2B1722")
+        wb_pill.setToolTip(
+            _wrap_tooltip_html(
+                f"Wheel Banish Seals ({wb_cnt}/{MAX_WHEEL_BANISHES}) — Cross out unwanted Relics from the "
+                "End-of-Continent Carry Wheel before spinning! Stops rolling in Outposts once you hold 2/2. "
+                f"Unused seals convert into +{WHEEL_BANISH_REFUND_INSIGHT} Insight & +{WHEEL_BANISH_REFUND_SALVAGE} Salvage.",
+                265,
+            )
+        )
+        ll.addWidget(wb_pill)
         ll.addStretch(1)
 
         if cont is not None:
@@ -3143,8 +3461,16 @@ class CampfireDialog(QDialog):
             kpi_grid.addWidget(tile, 0, idx)
         lay.addLayout(kpi_grid)
 
-        # 4. Interactive Carry-Forward Relic Icon Picker (Single 1×N Row — fits up to 6 Relics with ZERO scroll!)
-        needs_pick = bool(carry_ids) and (self._selected_carry_relic_id is None)
+        # 4. End-of-Continent Relic Carry Wheel + Banish Seals (Side-by-Side, Zero Scroll!)
+        banish_seals = min(MAX_WHEEL_BANISHES, max(0, int(offer.get("banish_seals", 0))))
+        banished_ids = [r for r in offer.get("banished_relics", []) if r in carry_ids]
+        remaining_ids = [r for r in carry_ids if r not in banished_ids]
+        wheel_winner = offer.get("wheel_result_relic_id")
+        if wheel_winner not in carry_ids:
+            wheel_winner = None
+        banish_refund = offer.get("banish_refund")
+        needs_spin = bool(carry_ids) and (wheel_winner is None or self._wheel_animating)
+
         picker_wrap = _SpotlightContainer()
         pw_lay = QVBoxLayout(picker_wrap)
         pw_lay.setContentsMargins(0, 0, 0, 0)
@@ -3153,91 +3479,178 @@ class CampfireDialog(QDialog):
         picker = QFrame()
         picker.setProperty("class", "gameCard")
         play = QVBoxLayout(picker)
-        play.setContentsMargins(12, 10, 12, 10)
+        play.setContentsMargins(14, 10, 14, 10)
         play.setSpacing(8)
 
         phdr = QHBoxLayout()
-        pt_txt = (
-            f"✦ STEP 1: CHOOSE 1 RELIC TO CARRY INTO CONTINENT {next_num}"
-            if needs_pick
-            else f"CARRY 1 RELIC INTO CONTINENT {next_num}"
-        )
+        if not carry_ids:
+            pt_txt = f"CARRY RELIC WHEEL — CONTINENT {next_num}"
+        elif wheel_winner is not None and not self._wheel_animating:
+            pt_txt = f"★ WHEEL RESULT: CARRYING {RELICS[wheel_winner].name.upper()} INTO CONTINENT {next_num}!"
+        else:
+            pt_txt = f"✦ SPIN THE RELIC CARRY WHEEL FOR CONTINENT {next_num}"
         pt = QLabel(pt_txt)
-        pt.setStyleSheet("font-size: 11.5px; font-weight: 800; color: #F6C85F; letter-spacing: 0.5px;")
-        pnote = QLabel("Unselected Relics reset • Citadel Forge levels kept")
-        pnote.setStyleSheet("font-size: 10px; font-weight: 600; color: #94A3B8;")
+        pt.setStyleSheet(
+            f"font-size: 11.5px; font-weight: 800; color: {'#6BBF7A' if (wheel_winner and not self._wheel_animating) else '#F6C85F'}; letter-spacing: 0.5px;"
+        )
         phdr.addWidget(pt)
         phdr.addStretch(1)
-        phdr.addWidget(pnote)
+
+        # Banish Seals Pips Indicator
+        seals_left = max(0, banish_seals - len(banished_ids))
+        pips_str = ("● " * seals_left + "○ " * (banish_seals - seals_left)).strip() if banish_seals > 0 else "None"
+        b_status = _make_pill(
+            f"🚫 Banish Seals: {pips_str} ({seals_left}/{banish_seals} left)"
+            if banish_seals > 0
+            else "🚫 Banish Seals: 0 (Buy at Outposts)",
+            "#E06C75" if seals_left > 0 else "#94A3B8",
+            "#2B1722" if seals_left > 0 else "#141821",
+        )
+        b_status.setToolTip(
+            _wrap_tooltip_html(
+                "Click any Relic on the right before spinning to cross it off the Wheel (click again to undo). "
+                f"Unused seals convert into +{WHEEL_BANISH_REFUND_INSIGHT} Insight & +{WHEEL_BANISH_REFUND_SALVAGE} Salvage.",
+                265,
+            )
+        )
+        phdr.addWidget(b_status)
         play.addLayout(phdr)
 
         if carry_ids:
-            rgrid = QGridLayout()
-            rgrid.setSpacing(8)
-            cols = max(1, min(MAX_EXPEDITION_RELICS, len(carry_ids)))
-            for idx, rid in enumerate(carry_ids):
+            split = QHBoxLayout()
+            split.setSpacing(16)
+
+            # Left: Gorgeous Animated QPainter Equal-Slice Wheel
+            wheel_col = QVBoxLayout()
+            wheel_col.setSpacing(4)
+            self._wheel_widget = _RelicWheelWidget(
+                relic_ids=remaining_ids if remaining_ids else carry_ids,
+                winner_relic_id=wheel_winner if not self._wheel_animating else None,
+            )
+            wheel_col.addWidget(self._wheel_widget, alignment=Qt.AlignmentFlag.AlignCenter)
+            chance_pct = round(100.0 / max(1, len(remaining_ids)), 1)
+            odds_lbl = QLabel(
+                f"{len(remaining_ids)} Relic(s) on Wheel  •  {chance_pct:.0f}% Equal Odds Each"
+                if wheel_winner is None
+                else f"★ Won: {RELICS[wheel_winner].name} (Citadel Forge levels never reset)"
+            )
+            odds_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            odds_lbl.setStyleSheet("font-size: 10px; font-weight: 700; color: #94A3B8;")
+            wheel_col.addWidget(odds_lbl)
+            split.addLayout(wheel_col)
+
+            # Right: Compact Clickable Relic List (Toggle Banishes) + Spin CTA
+            right_col = QVBoxLayout()
+            right_col.setSpacing(5)
+            sub_hint = QLabel(
+                "Click a Relic to Banish / Unbanish before spinning:"
+                if (wheel_winner is None and banish_seals > 0 and len(carry_ids) > 1)
+                else (
+                    "Your Continent Relics (hover any row for full details):"
+                    if wheel_winner is None
+                    else "Spin complete — carried Relic locked for next Continent:"
+                )
+            )
+            sub_hint.setStyleSheet("font-size: 10.5px; font-weight: 700; color: #CBD5E1;")
+            right_col.addWidget(sub_hint)
+
+            for rid in carry_ids:
                 rdef = RELICS[rid]
                 rcol = RARITY_COLORS.get(rdef.rarity, "#CBD5E1")
                 rtier = int(st.citadel.forged_relic_levels.get(rid, 0))
-                is_sel = rid == self._selected_carry_relic_id
-
-                slot = _ClickableCard(lambda r=rid: self._select_carry_relic(r))
-                slot.setStyleSheet(
-                    f"background: {'#242B18' if is_sel else '#141923'}; "
-                    f"border: {'2px solid #F6C85F' if is_sel else f'1px solid {rcol}'}; "
-                    "border-radius: 9px;"
+                is_ban = rid in banished_ids
+                is_win = (wheel_winner == rid) and (not self._wheel_animating)
+                can_toggle = (
+                    wheel_winner is None
+                    and not self._wheel_animating
+                    and (is_ban or (seals_left > 0 and len(remaining_ids) > 1))
                 )
-                slot.setToolTip(_build_relic_tooltip_html(rid, rtier, is_equipped=True, compact_footer=True))
-                sl = QVBoxLayout(slot)
-                sl.setContentsMargins(6, 7, 6, 6)
-                sl.setSpacing(4)
-                ic = QLabel()
-                ic.setPixmap(load_pixmap("relics", rid, 48, 48, border_radius=8, border_hex="#F6C85F" if is_sel else rcol))
-                sl.addWidget(ic, alignment=Qt.AlignmentFlag.AlignCenter)
 
-                nm = QLabel(rdef.name)
-                nm.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                nm.setWordWrap(True)
-                nm.setStyleSheet(f"font-size: 10px; font-weight: 800; color: {'#F6C85F' if is_sel else rcol};")
-                sl.addWidget(nm)
+                row_card = _ClickableCard(
+                    (lambda r=rid: self._on_node_action(f"toggle_banish:{r}")) if can_toggle else (lambda: None)
+                )
+                if not can_toggle:
+                    row_card.setCursor(Qt.CursorShape.ArrowCursor)
+                row_card.setStyleSheet(
+                    f"background: {'#2B2614' if is_win else ('#22151C' if is_ban else '#141923')}; "
+                    f"border: {'2px solid #F6C85F' if is_win else ('1px dashed #8B3B45' if is_ban else f'1px solid {rcol}')}; "
+                    "border-radius: 7px;"
+                )
+                row_card.setToolTip(_build_relic_tooltip_html(rid, rtier, is_equipped=True, compact_footer=True))
 
-                badge_txt = "★ CARRY" if is_sel else (f"Forge Lv {rtier}" if rtier > 0 else rdef.rarity.title())
-                badge_col = "#F6C85F" if is_sel else ("#6BBF7A" if rtier > 0 else "#94A3B8")
-                sl.addWidget(_make_pill(badge_txt, badge_col), alignment=Qt.AlignmentFlag.AlignCenter)
-                rgrid.addWidget(slot, idx // cols, idx % cols)
-            play.addLayout(rgrid)
+                rl = QHBoxLayout(row_card)
+                rl.setContentsMargins(7, 4, 8, 4)
+                rl.setSpacing(8)
 
-            # Live 1-line selection preview bar
-            if self._selected_carry_relic_id is not None:
-                sdef = RELICS[self._selected_carry_relic_id]
-                stier = int(st.citadel.forged_relic_levels.get(self._selected_carry_relic_id, 0))
-                sbar = QHBoxLayout()
-                sbar.setSpacing(6)
-                slbl = QLabel(f"★ Carrying: {sdef.name}")
-                slbl.setStyleSheet("font-size: 11px; font-weight: 800; color: #6BBF7A;")
-                sbar.addWidget(slbl)
-                for t_txt, t_col in format_relic_live_tags(self._selected_carry_relic_id, stier)[:3]:
-                    sbar.addWidget(_make_pill(t_txt, t_col))
-                sbar.addStretch(1)
-                play.addLayout(sbar)
+                ric = QLabel()
+                ric.setPixmap(load_pixmap("relics", rid, 30, 30, border_radius=5, border_hex="#F6C85F" if is_win else ("#64748B" if is_ban else rcol)))
+                rl.addWidget(ric)
+
+                rnm = QLabel(rdef.name + (f"  (Forge Lv {rtier})" if rtier > 0 else ""))
+                if is_ban:
+                    rnm.setStyleSheet("font-size: 11px; font-weight: 700; color: #64748B; text-decoration: line-through;")
+                elif is_win:
+                    rnm.setStyleSheet("font-size: 11.5px; font-weight: 800; color: #F6C85F;")
+                else:
+                    rnm.setStyleSheet(f"font-size: 11px; font-weight: 800; color: {rcol};")
+                rl.addWidget(rnm, 1)
+
+                if is_win:
+                    rl.addWidget(_make_pill("★ CARRIED", "#F6C85F", "#3A2A12"))
+                elif is_ban:
+                    rl.addWidget(_make_pill("✕ BANISHED", "#E06C75", "#3A1722"))
+                elif wheel_winner is None:
+                    tags = format_relic_live_tags(rid, rtier)
+                    if tags:
+                        rl.addWidget(_make_pill(tags[0][0], "#94A3B8"))
+                    if can_toggle:
+                        rl.addWidget(_make_pill("Banish", "#E06C75", "#24131B"))
+
+                right_col.addWidget(row_card)
+
+            right_col.addStretch(1)
+
+            # Refund notice if unused Banish Seals were converted on spin
+            if isinstance(banish_refund, dict) and banish_refund.get("count", 0) > 0 and not self._wheel_animating:
+                ref_lbl = QLabel(
+                    f"✦ {banish_refund['count']} unused Banish Seal(s) refunded: "
+                    f"+{banish_refund['insight']} Insight  •  +{banish_refund['salvage']} Salvage"
+                )
+                ref_lbl.setStyleSheet("font-size: 10.5px; font-weight: 700; color: #56D4E0;")
+                right_col.addWidget(ref_lbl)
+
+            # Spin Button (or Won summary pill)
+            if wheel_winner is None:
+                spin_lbl = (
+                    f"★ CLAIM GUARANTEED: {RELICS[remaining_ids[0]].name}"
+                    if len(remaining_ids) == 1
+                    else f"🎡 SPIN RELIC WHEEL ({len(remaining_ids)} Relics)"
+                )
+                spin_btn = QPushButton(spin_lbl)
+                spin_btn.setObjectName("primaryBtn")
+                spin_btn.setMinimumHeight(38)
+                spin_btn.clicked.connect(self._on_spin_continent_wheel)
+                self._wheel_spin_btn = spin_btn
+                right_col.addWidget(spin_btn)
             else:
-                hint = QLabel(f"✦ Click 1 Relic above to unlock Visit Citadel / Set Sail for Continent {next_num}")
-                hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                hint.setStyleSheet("font-size: 10.5px; font-weight: 800; color: #FFF0B3;")
-                play.addWidget(hint)
+                self._wheel_spin_btn = None
+
+            split.addLayout(right_col, 1)
+            play.addLayout(split)
         else:
+            self._wheel_widget = None
+            self._wheel_spin_btn = None
             empty_p = QLabel(f"No Relics carried — starting Continent {next_num} with a fresh pack.")
             empty_p.setStyleSheet("font-size: 11px; color: #94A3B8;")
             play.addWidget(empty_p)
 
         pw_lay.addWidget(picker)
         self._ceremony_spotlight = picker_wrap
-        picker_wrap.overlay.set_active(needs_pick)
+        picker_wrap.overlay.set_active(needs_spin)
         lay.addWidget(picker_wrap)
 
-        # 5. Bottom Action Row (explicitly shows locked reason + nudges Relic picker if clicked early!)
-        ready = not needs_pick
-        action_id = f"carry:{self._selected_carry_relic_id}" if self._selected_carry_relic_id else "continue"
+        # 5. Bottom Action Row (explicitly shows locked reason + nudges Wheel if clicked early!)
+        ready = not needs_spin
 
         def _nudge_picker() -> None:
             if self._ceremony_spotlight is not None:
@@ -3246,28 +3659,28 @@ class CampfireDialog(QDialog):
         cta_row = QHBoxLayout()
         cta_row.setSpacing(10)
 
-        cit_btn = QPushButton("🏰 Visit Citadel First" if ready else "🔒 Visit Citadel (Pick 1 Relic Above)")
+        cit_btn = QPushButton("🏰 Visit Citadel First" if ready else "🔒 Visit Citadel (Spin Wheel First)")
         cit_btn.setMinimumHeight(36)
         if ready:
-            cit_btn.clicked.connect(lambda _c=False, a=action_id: self._on_node_action(a, goto_citadel=True))
+            cit_btn.clicked.connect(lambda _c=False: self._on_node_action("continue", goto_citadel=True))
         else:
             cit_btn.setStyleSheet("color: #94A3B8; background: #141923; border: 1px dashed #475569;")
-            cit_btn.setToolTip(_wrap_tooltip_html("Click 1 Relic in the glowing picker above first to unlock this button.", 240))
+            cit_btn.setToolTip(_wrap_tooltip_html("Spin the Relic Carry Wheel above first to unlock this button.", 240))
             cit_btn.clicked.connect(lambda _c=False: _nudge_picker())
         cta_row.addWidget(cit_btn, 1)
 
         sail_btn = QPushButton(
             f"⛵ Set Sail for Continent {next_num}: {next_name} →"
             if ready
-            else f"🔒 Pick 1 Relic Above to Set Sail for Continent {next_num}"
+            else f"🔒 Spin Wheel Above to Set Sail for Continent {next_num}"
         )
         sail_btn.setMinimumHeight(36)
         if ready:
             sail_btn.setObjectName("primaryBtn")
-            sail_btn.clicked.connect(lambda _c=False, a=action_id: self._on_node_action(a, goto_citadel=False))
+            sail_btn.clicked.connect(lambda _c=False: self._on_node_action("continue", goto_citadel=False))
         else:
             sail_btn.setStyleSheet("color: #94A3B8; background: #141923; border: 1px dashed #475569;")
-            sail_btn.setToolTip(_wrap_tooltip_html("Click 1 Relic in the glowing picker above first to unlock departure.", 240))
+            sail_btn.setToolTip(_wrap_tooltip_html("Spin the Relic Carry Wheel above first to unlock departure.", 240))
             sail_btn.clicked.connect(lambda _c=False: _nudge_picker())
         cta_row.addWidget(sail_btn, 2)
 
@@ -3277,6 +3690,33 @@ class CampfireDialog(QDialog):
         outer_lay.addWidget(center)
         outer_lay.addStretch(1)
         self._battle_stage_layout.addWidget(outer, 1)
+
+    def _on_spin_continent_wheel(self) -> None:
+        """Lock the Wheel result in the engine immediately (anti-save-scum) and run the 3.4s spin animation."""
+        if self._wheel_animating:
+            return
+        ok, msg = resolve_node_choice(self._state, "spin_wheel", self._config, self._calibration)
+        if not ok:
+            self._status_message = msg
+            self._status_lbl.setText(msg)
+            return
+        self._storage.save_state(self._state)
+        self._on_state_changed()
+        offer = self._state.active_node_offer or {}
+        winner_rid = offer.get("wheel_result_relic_id")
+        self._wheel_pending_msg = msg
+        if self._wheel_widget is not None and winner_rid:
+            self._wheel_animating = True
+            if self._wheel_spin_btn is not None:
+                self._wheel_spin_btn.setText("🎡 Spinning...")
+                self._wheel_spin_btn.setEnabled(False)
+            self._wheel_widget.start_spin(str(winner_rid), on_finished=self._on_wheel_spin_finished)
+        else:
+            self._persist_and_refresh(msg)
+
+    def _on_wheel_spin_finished(self) -> None:
+        self._wheel_animating = False
+        self._persist_and_refresh(self._wheel_pending_msg or "Carry Relic Wheel finished!")
 
     def _rewatch_battle(self) -> None:
         self._battle_revealed_id = None
@@ -3297,6 +3737,10 @@ class CampfireDialog(QDialog):
         if self._ceremony_spotlight is not None:
             self._ceremony_spotlight.overlay.stop()
             self._ceremony_spotlight = None
+        if self._wheel_widget is not None:
+            self._wheel_widget.stop()
+            self._wheel_widget = None
+        self._wheel_animating = False
         self._active_arena = None
         _clear_layout(self._battle_stage_layout)
         super().closeEvent(event)
@@ -4385,7 +4829,8 @@ class CampfireDialog(QDialog):
         _add_dbg_btn(8, 1, "♥ Full Heal All Heroes", self._dbg_heal_all)
         _add_dbg_btn(9, 0, "🗺 Complete Continent (Current Pack)", lambda: self._dbg_jump(True))
         _add_dbg_btn(9, 1, "☄ Preview ≤1% Comet Crest Overlay", self._dbg_preview_comet)
-        _add_dbg_btn(10, 0, "♻ Reset Sandbox Database", self._dbg_reset_sandbox)
+        _add_dbg_btn(10, 0, "🚫 +2 Wheel Banish Seals", self._dbg_add_banishes)
+        _add_dbg_btn(10, 1, "♻ Reset Sandbox Database", self._dbg_reset_sandbox)
 
         self._debug_layout.addLayout(grid)
         self._debug_layout.addStretch(1)
@@ -4455,6 +4900,11 @@ class CampfireDialog(QDialog):
     def _dbg_add_free_rerolls(self) -> None:
         self._state.free_shop_rerolls = min(9, self._state.free_shop_rerolls + 3)
         self._persist_and_refresh(f"[Sandbox] Added +3 Free Shop Rerolls (now {self._state.free_shop_rerolls}).")
+
+    def _dbg_add_banishes(self) -> None:
+        if self._state.continent is not None:
+            self._state.continent.wheel_banishes = MAX_WHEEL_BANISHES
+        self._persist_and_refresh(f"[Sandbox] Set Wheel Banish Seals to {MAX_WHEEL_BANISHES}/{MAX_WHEEL_BANISHES}.")
 
     def _dbg_heal_all(self) -> None:
         sync_hero_hp_map(self._state, full_heal=True)

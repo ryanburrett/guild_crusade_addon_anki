@@ -322,9 +322,8 @@ class TestWorldAndPersistence(unittest.TestCase):
                 elif kind == "continent_complete":
                     carry_pool = offer.get("carry_relics", [])
                     if carry_pool:
-                        resolve_node_choice(state, f"carry:{carry_pool[0]}", cfg, cal)
-                    else:
-                        resolve_node_choice(state, "continue", cfg, cal)
+                        resolve_node_choice(state, "spin_wheel", cfg, cal)
+                    resolve_node_choice(state, "continue", cfg, cal)
                 elif kind == "boss_victory":
                     rid = offer["draft_relics"][0]
                     if len(state.continent.expedition_relics) >= MAX_EXPEDITION_RELICS:

@@ -742,15 +742,20 @@ class TestCombatAndProgression(unittest.TestCase):
         self.assertEqual(state.citadel.forged_relic_levels["aether_furnace"], 3)
         self.assertIn("aether_furnace", state.citadel.discovered_relics)
 
-        # Must select 1 Relic before departing when carry_relics is non-empty!
+        # Must spin the Relic Carry Wheel before departing when carry_relics is non-empty!
         from guild_crusade.engine.world import resolve_node_choice
         ok_skip, _ = resolve_node_choice(state, "continue", cfg)
         self.assertFalse(ok_skip)
 
-        ok, msg = resolve_node_choice(state, "carry:aether_furnace", cfg)
+        ok_spin, msg_spin = resolve_node_choice(state, "spin_wheel", cfg)
+        self.assertTrue(ok_spin, msg_spin)
+        winner = state.active_node_offer["wheel_result_relic_id"]
+        self.assertIn(winner, ("aether_furnace", "whetstone_charm"))
+
+        ok, msg = resolve_node_choice(state, "continue", cfg)
         self.assertTrue(ok, msg)
         self.assertIsNone(state.active_node_offer)
-        self.assertEqual(state.continent.expedition_relics, ["aether_furnace"])
+        self.assertEqual(state.continent.expedition_relics, [winner])
 
     def test_outpost_three_mystery_slots_reroll_all_and_purchase_cap(self) -> None:
         from guild_crusade.engine.content import MAX_OUTPOST_PURCHASES
@@ -826,28 +831,39 @@ class TestCombatAndProgression(unittest.TestCase):
         state.continent.expedition_relics = ["whetstone_charm", "aether_furnace", "brass_compass"]
         state.citadel.discovered_relics = list(state.continent.expedition_relics)
         state.citadel.forged_relic_levels = {"aether_furnace": 2}
+        # Give 2 Banish Seals so we can banish the other 2 Relics and guarantee aether_furnace on the Wheel!
+        state.continent.wheel_banishes = 2
         sync_hero_hp_map(state, full_heal=True)
 
         debug_launch_test_battle(state, cfg, is_boss=True, force_defeat=False)
-        # Unified 1-step flow: Region 5 Boss victory goes straight to full-screen continent_complete!
+        # Unified 1-step flow: Region 5 Boss victory goes straight to full-screen continent_complete Wheel!
         assert state.active_node_offer is not None
         self.assertEqual(state.active_node_offer["kind"], "continent_complete")
         self.assertIsNotNone(state.active_node_offer.get("battle_replay"))
         self.assertEqual(state.continent.number, 2)
         self.assertEqual(state.continent.expedition_relics, [])
+        self.assertEqual(state.active_node_offer["banish_seals"], 2)
         self.assertEqual(
             set(state.active_node_offer["carry_relics"]),
             {"whetstone_charm", "aether_furnace", "brass_compass"},
         )
 
-        # Cannot depart without selecting a relic, and cannot carry an unowned relic
+        # Cannot depart before spinning, and cannot banish all 3 (must keep >= 1!)
         ok_skip, _ = resolve_node_choice(state, "continue", cfg)
         self.assertFalse(ok_skip)
-        ok_bad, _ = resolve_node_choice(state, "carry:starforged_sextant", cfg)
-        self.assertFalse(ok_bad)
+        self.assertTrue(resolve_node_choice(state, "toggle_banish:whetstone_charm", cfg)[0])
+        self.assertTrue(resolve_node_choice(state, "toggle_banish:brass_compass", cfg)[0])
+        self.assertFalse(resolve_node_choice(state, "toggle_banish:aether_furnace", cfg)[0])
 
-        # Selecting aether_furnace equips it onto Continent 2 and closes the ceremony!
-        ok_c, msg_c = resolve_node_choice(state, "carry:aether_furnace", cfg)
+        # Spin Wheel -> guaranteed to land on aether_furnace, then continue equips it onto Continent 2!
+        ok_sp, msg_sp = resolve_node_choice(state, "spin_wheel", cfg)
+        self.assertTrue(ok_sp, msg_sp)
+        self.assertEqual(state.active_node_offer["wheel_result_relic_id"], "aether_furnace")
+        # Anti-save-scum: cannot re-spin or toggle banishes after spin!
+        self.assertFalse(resolve_node_choice(state, "spin_wheel", cfg)[0])
+        self.assertFalse(resolve_node_choice(state, "toggle_banish:whetstone_charm", cfg)[0])
+
+        ok_c, msg_c = resolve_node_choice(state, "continue", cfg)
         self.assertTrue(ok_c, msg_c)
         self.assertIsNone(state.active_node_offer)
         self.assertEqual(state.continent.expedition_relics, ["aether_furnace"])
@@ -1169,6 +1185,91 @@ class TestCombatAndProgression(unittest.TestCase):
         self.assertEqual(state.active_node_offer["kind"], "relic_swap")
         self.assertEqual(len(state.continent.expedition_relics), 6)
         self.assertNotIn(state.active_node_offer["incoming_relic_id"], state.continent.expedition_relics)
+
+    def test_continent_wheel_banishes_outpost_cap_and_unused_refund(self) -> None:
+        from guild_crusade.engine.content import (
+            MAX_WHEEL_BANISHES,
+            WHEEL_BANISH_REFUND_INSIGHT,
+            WHEEL_BANISH_REFUND_SALVAGE,
+        )
+        from guild_crusade.engine.world import (
+            _generate_outpost_slots,
+            debug_advance_stage,
+            resolve_node_choice,
+        )
+
+        self.assertEqual(MAX_WHEEL_BANISHES, 2)
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+        state.resources.gold = 2000.0
+        state.continent.expedition_relics = ["whetstone_charm", "aether_furnace", "brass_compass"]
+
+        # 1. Banish Seals appear in Outpost rolls when < 2/2, and NEVER roll once at 2/2!
+        saw_banish = False
+        for s in range(1, 60):
+            rolled = _generate_outpost_slots(state, rng_seed=s * 173, discount=0.0, count=3)
+            if any(x["slot_type"] == "banish" for x in rolled):
+                saw_banish = True
+                break
+        self.assertTrue(saw_banish)
+
+        # Buy 2 Banish Seals via Outpost offer -> 2/2 cap reached; 3rd buy rejected & Outpost stops rolling banish!
+        state.active_node_offer = {
+            "node_id": state.continent.region.current_node_id,
+            "kind": "outpost",
+            "title": "Banish Shop",
+            "purchases_used": 0,
+            "max_purchases": 3,
+            "reroll_cost": 25,
+            "reroll_count": 0,
+            "items": [
+                {"slot_type": "banish", "banish_id": "wheel_banish_seal", "name": "Wheel Banish Seal", "rarity": "rare", "price_gold": 155, "bought": False},
+                {"slot_type": "banish", "banish_id": "wheel_banish_seal", "name": "Wheel Banish Seal", "rarity": "rare", "price_gold": 155, "bought": False},
+                {"slot_type": "banish", "banish_id": "wheel_banish_seal", "name": "Wheel Banish Seal", "rarity": "rare", "price_gold": 155, "bought": False},
+            ],
+        }
+        self.assertTrue(resolve_node_choice(state, "buy_slot:0", cfg)[0])
+        self.assertTrue(resolve_node_choice(state, "buy_slot:1", cfg)[0])
+        self.assertEqual(state.continent.wheel_banishes, 2)
+        self.assertFalse(resolve_node_choice(state, "buy_slot:2", cfg)[0])
+
+        for s in range(1, 60):
+            rolled = _generate_outpost_slots(state, rng_seed=s * 211, discount=0.0, count=3)
+            self.assertTrue(all(x["slot_type"] != "banish" for x in rolled))
+
+        # Roundtrip persistence of wheel_banishes
+        rt = CampaignState.from_dict(state.to_dict())
+        assert rt.continent is not None
+        self.assertEqual(rt.continent.wheel_banishes, 2)
+
+        # 2. Complete Continent with 2 Banish Seals, use only 1 -> unused 1 Seal refunds +35I / +30S on spin!
+        debug_advance_stage(state, cfg, whole_continent=True)
+        assert state.active_node_offer is not None
+        self.assertEqual(state.active_node_offer["banish_seals"], 2)
+        # New Continent resets wheel_banishes to 0
+        self.assertEqual(state.continent.wheel_banishes, 0)
+
+        # Toggle banish on and off cleanly
+        self.assertTrue(resolve_node_choice(state, "toggle_banish:whetstone_charm", cfg)[0])
+        self.assertEqual(state.active_node_offer["banished_relics"], ["whetstone_charm"])
+        self.assertTrue(resolve_node_choice(state, "toggle_banish:whetstone_charm", cfg)[0])
+        self.assertEqual(state.active_node_offer["banished_relics"], [])
+        self.assertTrue(resolve_node_choice(state, "toggle_banish:brass_compass", cfg)[0])
+
+        ins0, sal0 = state.resources.insight, state.resources.salvage
+        ok_sp, _ = resolve_node_choice(state, "spin_wheel", cfg)
+        self.assertTrue(ok_sp)
+        winner = state.active_node_offer["wheel_result_relic_id"]
+        self.assertIn(winner, ("whetstone_charm", "aether_furnace"))
+        self.assertNotEqual(winner, "brass_compass")
+        self.assertAlmostEqual(state.resources.insight, ins0 + WHEEL_BANISH_REFUND_INSIGHT)
+        self.assertAlmostEqual(state.resources.salvage, sal0 + WHEEL_BANISH_REFUND_SALVAGE)
+
+        ok_go, _ = resolve_node_choice(state, "continue", cfg)
+        self.assertTrue(ok_go)
+        self.assertEqual(state.continent.expedition_relics, [winner])
 
 
 if __name__ == "__main__":

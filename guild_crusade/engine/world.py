@@ -22,6 +22,7 @@ from .content import (
     MAX_EXPEDITION_RELICS,
     MAX_OUTPOST_PURCHASES,
     MAX_RELIC_FORGE_TIER,
+    MAX_WHEEL_BANISHES,
     MONUMENT_NAMES,
     REGION_BLESSINGS,
     RELIC_DISMANTLE_INSIGHT,
@@ -29,6 +30,9 @@ from .content import (
     RELICS,
     SHRINE_EVENTS,
     WAR_TONICS,
+    WHEEL_BANISH_BASE_GOLD,
+    WHEEL_BANISH_REFUND_INSIGHT,
+    WHEEL_BANISH_REFUND_SALVAGE,
     aggregate_party_and_citadel_mods,
     compute_hero_combat_stats,
     compute_party_combat_rating,
@@ -1213,16 +1217,40 @@ def _generate_outpost_slots(
                 "bought": False,
             }
 
+        if cat == "banish":
+            if int(getattr(cont, "wheel_banishes", 0)) >= MAX_WHEEL_BANISHES:
+                return None
+            key = "banish:wheel_banish_seal"
+            if key in used_keys or (not allow_avoided and key in avoid):
+                return None
+            used_keys.add(key)
+            return {
+                "slot_type": "banish",
+                "banish_id": "wheel_banish_seal",
+                "name": "Wheel Banish Seal",
+                "rarity": "rare",
+                "duration_badge": "END OF CONTINENT",
+                "stat_tags": ["Cross Out 1 Wheel Relic", f"Max {MAX_WHEEL_BANISHES}/Continent"],
+                "description": (
+                    "Banish 1 unwanted Relic from the End-of-Continent Carry Wheel before spinning. "
+                    f"Unused seals convert into +{WHEEL_BANISH_REFUND_INSIGHT} Insight & +{WHEEL_BANISH_REFUND_SALVAGE} Salvage."
+                ),
+                "price_gold": max(65, round(WHEEL_BANISH_BASE_GOLD * spec_price_scale * (1.0 - discount))),
+                "bought": False,
+            }
+
         return None
 
     cat_weights_base: list[tuple[str, float]] = [
-        ("relic", 35.0),
-        ("tonic", 18.0),
-        ("blessing", 17.0),
-        ("caravan", 15.0),
+        ("relic", 32.0),
+        ("tonic", 15.0),
+        ("blessing", 15.0),
+        ("caravan", 13.0),
     ]
     if equipped:
-        cat_weights_base.append(("forgemaster", 15.0))
+        cat_weights_base.append(("forgemaster", 12.0))
+    if int(getattr(cont, "wheel_banishes", 0)) < MAX_WHEEL_BANISHES:
+        cat_weights_base.append(("banish", 13.0))
 
     for _ in range(count):
         cats = [c for c, _ in cat_weights_base]
@@ -1254,6 +1282,8 @@ def _slot_identity_key(slot: dict[str, Any]) -> str:
         return f"caravan:{slot.get('trade_id', '')}"
     if st == "forgemaster":
         return f"forgemaster:{slot.get('polish_id', '')}"
+    if st == "banish":
+        return "banish:wheel_banish_seal"
     return ""
 
 
@@ -1733,6 +1763,7 @@ def _advance_region_or_continent(
     prev_overdue = cont.overdue_in_continent
     prev_turns = cont.turns_in_continent
     prev_resets = cont.resets_in_continent
+    prev_banishes = min(MAX_WHEEL_BANISHES, max(0, int(getattr(cont, "wheel_banishes", 0))))
 
     mon_name = MONUMENT_NAMES[(prev_num - 1) % len(MONUMENT_NAMES)]
     mon_passive = "Permanent +4% to all 4 yields, +2 Hero ATK & +8 Hero HP."
@@ -1780,6 +1811,10 @@ def _advance_region_or_continent(
         "turns_taken": prev_turns,
         "resets_in_continent": prev_resets,
         "carry_relics": carry_candidates,
+        "banish_seals": prev_banishes,
+        "banished_relics": [],
+        "wheel_result_relic_id": None,
+        "banish_refund": None,
         "next_continent_number": next_num,
         "next_continent_name": state.continent.name,
         "prev_scale": round(prev_scale, 2),
@@ -1974,6 +2009,19 @@ def resolve_node_choice(
                 t_txt = f"ALL {len(targets)} equipped Relics" if target_all else " & ".join(RELICS[r].name for r in targets)
                 return True, f"Field Polish: +{tier_bonus} Temp Tier on {t_txt} for This Continent ({int(cost.gold)}G)!"
 
+            if stype == "banish":
+                cur_b = int(getattr(state.continent, "wheel_banishes", 0))
+                if cur_b >= MAX_WHEEL_BANISHES:
+                    return False, f"Wheel Banish Seals already at max ({MAX_WHEEL_BANISHES}/{MAX_WHEEL_BANISHES})."
+                state.resources.spend(cost)
+                state.continent.wheel_banishes = cur_b + 1
+                slot["bought"] = True
+                offer["purchases_used"] = purchases_used + 1
+                return (
+                    True,
+                    f"Acquired Wheel Banish Seal ({state.continent.wheel_banishes}/{MAX_WHEEL_BANISHES}) ({int(cost.gold)}G)!",
+                )
+
             return False, "Unknown Outpost offering."
         return False, "Unknown Outpost action."
 
@@ -2113,20 +2161,70 @@ def resolve_node_choice(
 
     if kind == "continent_complete":
         carry_pool = [r for r in offer.get("carry_relics", []) if r in RELICS]
-        if action_id.startswith("carry:"):
+        banish_seals = min(MAX_WHEEL_BANISHES, max(0, int(offer.get("banish_seals", 0))))
+        banished = [r for r in offer.get("banished_relics", []) if r in carry_pool]
+        wheel_winner = offer.get("wheel_result_relic_id")
+
+        if action_id.startswith("toggle_banish:"):
+            if wheel_winner is not None:
+                return False, "The Carry Wheel has already been spun!"
             rid = action_id.split(":", 1)[1]
             if rid not in carry_pool:
-                return False, "Select 1 of your carried Relics to bring into the next Continent."
-            rname = _grant_relic(state, rid)
-            sync_hero_hp_map(state, full_heal=True)
-            state.active_node_offer = None
-            return True, f"Carried {rname} into Continent {state.continent.number}: {state.continent.name}!"
-        if action_id == "continue":
+                return False, "Relic is not on the Carry Wheel."
+            if rid in banished:
+                banished.remove(rid)
+                offer["banished_relics"] = banished
+                return True, f"Restored {RELICS[rid].name} onto the Carry Wheel."
+            if len(banished) >= banish_seals:
+                return False, f"All {banish_seals} Wheel Banish Seal(s) are already placed."
+            if len(carry_pool) - len(banished) <= 1:
+                return False, "At least 1 Relic must remain on the Carry Wheel!"
+            banished.append(rid)
+            offer["banished_relics"] = banished
+            return True, f"Banished {RELICS[rid].name} from the Carry Wheel ({len(banished)}/{banish_seals} used)."
+
+        if action_id == "spin_wheel":
+            if not carry_pool:
+                return False, "No Relics to spin — ready to set sail!"
+            if wheel_winner is not None:
+                return False, "The Carry Wheel has already been spun!"
+            remaining = [r for r in carry_pool if r not in banished]
+            if not remaining:
+                remaining = list(carry_pool)
+            rng_spin = random.Random(time.time_ns() ^ (state.total_turns_resolved * 7919) ^ (len(remaining) * 97))
+            winner_rid = remaining[0] if len(remaining) == 1 else rng_spin.choice(remaining)
+            offer["wheel_result_relic_id"] = winner_rid
+
+            unused = max(0, banish_seals - len(banished))
+            refund_note = ""
+            if unused > 0:
+                ref_ins = unused * WHEEL_BANISH_REFUND_INSIGHT
+                ref_sal = unused * WHEEL_BANISH_REFUND_SALVAGE
+                state.resources.add(ResourceBundle(insight=float(ref_ins), salvage=float(ref_sal)))
+                offer["banish_refund"] = {"count": unused, "insight": ref_ins, "salvage": ref_sal}
+                refund_note = f" Unused Banish Seal(s) converted into +{ref_ins} Insight & +{ref_sal} Salvage!"
+            else:
+                offer["banish_refund"] = None
+
+            return True, f"Wheel landed on {RELICS[winner_rid].name}!{refund_note}"
+
+        if action_id == "continue" or action_id.startswith("carry:"):
             if carry_pool:
-                return False, "Select 1 Relic to carry forward before departing."
+                if wheel_winner is None or wheel_winner not in carry_pool:
+                    return False, "Spin the Relic Carry Wheel before departing!"
+                rname = _grant_relic(state, wheel_winner)
+                sync_hero_hp_map(state, full_heal=True)
+                state.active_node_offer = None
+                return True, f"Carried {rname} into Continent {state.continent.number}: {state.continent.name}!"
+            # No Relics carried: refund any unused Banish Seals cleanly on departure
+            if banish_seals > 0 and offer.get("banish_refund") is None:
+                ref_ins = banish_seals * WHEEL_BANISH_REFUND_INSIGHT
+                ref_sal = banish_seals * WHEEL_BANISH_REFUND_SALVAGE
+                state.resources.add(ResourceBundle(insight=float(ref_ins), salvage=float(ref_sal)))
+                offer["banish_refund"] = {"count": banish_seals, "insight": ref_ins, "salvage": ref_sal}
             state.active_node_offer = None
             return True, f"Set sail for Continent {state.continent.number}: {state.continent.name}!"
-        return False, "Select 1 Relic to carry forward before departing."
+        return False, "Spin the Relic Carry Wheel before departing!"
 
     if kind == "boss_victory":
         if action_id.startswith("draft:"):
@@ -2484,15 +2582,24 @@ def debug_preview_continent_complete(
     assert state.continent is not None
     state.active_node_offer = None
 
-    # Ensure a rich mix of Relics (including tempered ones) so the Carry-Forward Picker shines
-    if len(state.continent.expedition_relics) < 4:
-        for rid in ("starforged_sextant", "aether_furnace", "reapers_aegis", "bloodfire_cleaver", "whetstone_charm"):
+    # Ensure a rich mix of Relics (including tempered ones) + 2 Banish Seals so the Spinning Wheel shines
+    if len(state.continent.expedition_relics) < 6:
+        for rid in (
+            "starforged_sextant",
+            "aether_furnace",
+            "reapers_aegis",
+            "bloodfire_cleaver",
+            "whetstone_charm",
+            "brass_compass",
+        ):
             if rid not in state.continent.expedition_relics:
                 _grant_relic(state, rid)
-            if len(state.continent.expedition_relics) >= 5:
+            if len(state.continent.expedition_relics) >= 6:
                 break
         state.citadel.forged_relic_levels.setdefault("aether_furnace", 2)
         state.citadel.forged_relic_levels.setdefault("whetstone_charm", 3)
+    if state.continent.wheel_banishes < 1:
+        state.continent.wheel_banishes = MAX_WHEEL_BANISHES
 
     if state.continent.cards_in_continent < 250:
         state.continent.cards_in_continent = 1_450
