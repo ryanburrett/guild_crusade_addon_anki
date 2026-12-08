@@ -876,17 +876,29 @@ class TestWorldAndPersistence(unittest.TestCase):
         camp_src = (ui_dir / "campfire_dialog.py").read_text(encoding="utf-8")
 
         fx_tree = ast.parse(fx_src, filename=str(ui_dir / "node_effects.py"))
-        fx_classes = {n.name for n in fx_tree.body if isinstance(n, ast.ClassDef)}
+        fx_classes = {n.name: n for n in fx_tree.body if isinstance(n, ast.ClassDef)}
         self.assertTrue(
             {
+                "RarePrismaticCard",
                 "ShrineStageBackdrop",
                 "ShrineEntranceOverlay",
                 "ShrineResolveOverlay",
                 "ConvoyStageBackdrop",
                 "ConvoyCrateDropCover",
                 "ConvoyResolveOverlay",
-            }.issubset(fx_classes)
+            }.issubset(fx_classes.keys())
         )
+        # Regression checks: centered resize sync + crash-safe deferred callbacks after deleteLater()
+        self.assertIn("_sync_to_parent", fx_src)
+        for ov_name in ("ShrineEntranceOverlay", "ShrineResolveOverlay", "ConvoyCrateDropCover", "ConvoyResolveOverlay"):
+            skip_fn = next(
+                n for n in fx_classes[ov_name].body if isinstance(n, ast.FunctionDef) and n.name == "skip_now"
+            )
+            skip_src = ast.get_source_segment(fx_src, skip_fn) or ""
+            self.assertIn("self.deleteLater()", skip_src)
+            self.assertIn("QTimer.singleShot(0, cb)", skip_src)
+            self.assertLess(skip_src.index("self.deleteLater()"), skip_src.index("QTimer.singleShot(0, cb)"))
+
         fx_ids = {
             *(n.id for n in ast.walk(fx_tree) if isinstance(n, ast.Name)),
             *(alias.name for n in ast.walk(fx_tree) if isinstance(n, ast.ImportFrom) for alias in n.names),
@@ -895,8 +907,16 @@ class TestWorldAndPersistence(unittest.TestCase):
         self.assertNotIn("QGraphicsBlurEffect", fx_ids)
         self.assertIn("ShrineStageBackdrop", camp_src)
         self.assertIn("ConvoyStageBackdrop", camp_src)
+        self.assertIn("RarePrismaticCard", camp_src)
+        self.assertIn('"rare_box"', camp_src)
+        self.assertNotIn('"blood_oath": ("districts", "relic_forge", "#E06C75"', camp_src)
         self.assertIn("rarity_weights", camp_src)
         self.assertIn("winner_heirloom", camp_src)
+
+        # Verify painted scenic backdrops exist for both Supply Convoy and Ancient Shrine
+        scenes_dir = Path(__file__).resolve().parents[1] / "guild_crusade" / "assets" / "scenes"
+        self.assertTrue((scenes_dir / "convoy_caravan.jpg").is_file())
+        self.assertTrue((scenes_dir / "ancient_shrine.jpg").is_file())
 
 
 if __name__ == "__main__":

@@ -121,6 +121,7 @@ from .node_effects import (
     SHRINE_MOOD_COLORS,
     ConvoyCrateDropCover,
     ConvoyStageBackdrop,
+    RarePrismaticCard,
     ShrineStageBackdrop,
     install_hover_tracker,
 )
@@ -1027,29 +1028,35 @@ class RelicCrateSpinDialog(QDialog):
         hdr.setStyleSheet("font-size: 15px; font-weight: 800; color: #F6C85F; letter-spacing: 0.7px;")
         self._root.addWidget(hdr)
 
+        # Color-coded Rarity Odds Pill Row (celebrating Rare / Mythic / Ultra-Mythic rates instead of muted grey!)
         if self._rarity_weights:
-            tier_names = {
-                "common": "Common",
-                "uncommon": "Uncommon",
-                "rare": "Rare",
-                "mythic": "Mythic",
-                "ultra_mythic": "Ultra-Mythic",
+            odds_row = QHBoxLayout()
+            odds_row.setSpacing(6)
+            odds_row.addStretch(1)
+            tier_meta = {
+                "common": ("COMMON", RARITY_COLORS["common"], "#151B28"),
+                "uncommon": ("UNCOMMON", RARITY_COLORS["uncommon"], "#13241D"),
+                "rare": ("RARE", RARITY_COLORS["rare"], "#132532"),
+                "mythic": ("MYTHIC", RARITY_COLORS["mythic"], "#241634"),
+                "ultra_mythic": ("ULTRA-MYTHIC", RARITY_COLORS["ultra_mythic"], "#331416"),
             }
-            parts = []
             for tk in ("common", "uncommon", "rare", "mythic", "ultra_mythic"):
                 wv = float(self._rarity_weights.get(tk, 0.0))
                 if wv > 0.0:
+                    t_lbl, t_col, t_bg = tier_meta[tk]
                     pct_s = f"{int(wv)}%" if abs(wv - round(wv)) < 1e-6 else f"{wv:g}%"
-                    parts.append(f"{pct_s} {tier_names[tk]}")
-            odds_txt = " • ".join(parts)
-            sub_txt = f"Odds: {odds_txt}   (Click reel after 1s to skip)"
-        else:
-            sub_txt = f"Unsealing from {len(self._pool_ids)} available Relics…  (Click reel after 1s to skip)"
+                    odds_row.addWidget(_make_pill(f"{pct_s} {t_lbl}", t_col, t_bg))
+            odds_row.addStretch(1)
+            self._root.addLayout(odds_row)
 
-        sub = QLabel(sub_txt)
+        sub = QLabel(
+            "Spinning odds-weighted Relic reel…  (Click reel after 1s to skip)"
+            if self._rarity_weights
+            else f"Unsealing from {len(self._pool_ids)} available Relics…  (Click reel after 1s to skip)"
+        )
         sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
         sub.setWordWrap(True)
-        sub.setStyleSheet("font-size: 11px; color: #94A3B8;")
+        sub.setStyleSheet("font-size: 11px; color: #CBD5E1;")
         self._sub_lbl = sub
         self._root.addWidget(sub)
 
@@ -5136,7 +5143,7 @@ class CampfireDialog(QDialog):
         # 1. Atmospheric Shrine Header + Live Wallet
         hdr = QFrame()
         hdr.setStyleSheet(
-            f"QFrame {{ background-color: rgba(24, 32, 48, 232); border: 1.5px solid {mood_hex}; border-radius: 11px; }}"
+            f"QFrame {{ background-color: rgba(16, 22, 34, 192); border: 1.5px solid {mood_hex}; border-radius: 11px; }}"
         )
         hl = QHBoxLayout(hdr)
         hl.setContentsMargins(16, 12, 16, 12)
@@ -5174,13 +5181,14 @@ class CampfireDialog(QDialog):
             root.addWidget(self._render_heirloom_banner(offer["heirloom_found"]))
             self._maybe_celebrate_heirloom(offer)
 
-        # 2. Two Spacious Side-by-Side Illustrated Dilemma Cards with Live Hover Resonance & Resolution Burst
+        # 2. Framed Side-by-Side Illustrated Dilemma Cards flanking the open spinning Shrine Altar
         choices_row = QHBoxLayout()
-        choices_row.setSpacing(18)
+        choices_row.setSpacing(14)
+        choices_row.addStretch(1)
 
         choice_art_map = {
-            "blood_oath": ("districts", "relic_forge", "#E06C75", "◈ MYSTERY RARE+ RELIC  •  HP SACRIFICE", "sacrifice"),
-            "buy_crate": ("districts", "relic_forge", "#C084FC", "◈ SEALED RELIC CRATE  •  SPIN REEL", "crate"),
+            "blood_oath": ("districts", "relic_forge", "#8B9CF6", "◈ RARE+ RELIC BOX  •  74% RARE / 26% MYTHIC", "rare_box"),
+            "buy_crate": ("districts", "relic_forge", "#8B9CF6", "◈ RARE+ RELIC BOX  •  74% RARE / 26% MYTHIC", "rare_box"),
             "harvest_dust": ("emblems", "res_salvage", "#6BBF7A", "✦ SAFE HARVEST  •  INSTANT RESOURCES", "blessing"),
             "escort_free": ("emblems", "res_gold", "#6BBF7A", "♥ SAFE AID  •  GOLD & HEAL", "heal"),
             "light_beacon": ("emblems", "res_salvage", "#6BBF7A", "✦ SIGNAL DROP  •  SALVAGE & GOLD", "blessing"),
@@ -5240,53 +5248,78 @@ class CampfireDialog(QDialog):
                 and st.resources.salvage + 1e-6 >= cost.get("salvage", 0)
             )
             has_risk = any(t.startswith("-") for t in tags) or int(ch.get("hp_delta", 0)) < 0
-            default_eff = "sacrifice" if int(ch.get("hp_delta", 0)) < 0 else ("heal" if int(ch.get("hp_delta", 0)) > 0 else "blessing")
+            is_rare_box = bool(ch.get("grant_relic_rarity")) or cid in ("blood_oath", "buy_crate")
+            default_eff = "rare_box" if is_rare_box else ("heal" if int(ch.get("hp_delta", 0)) > 0 else "blessing")
             art_cat, art_key, accent_hex, cat_badge, eff_kind = choice_art_map.get(
                 cid,
-                ("emblems", "node_shrine", "#56D4E0" if has_risk else "#6BBF7A", "✦ SHRINE CHOICE", default_eff),
+                ("emblems", "node_shrine", "#8B9CF6" if is_rare_box else ("#56D4E0" if has_risk else "#6BBF7A"), "✦ SHRINE CHOICE", default_eff),
             )
 
-            card = QFrame()
-            card.setStyleSheet(
-                f"QFrame {{ background-color: rgba(25, 32, 48, 236); border: 1.5px solid {accent_hex if can_pay else '#2A3346'}; "
-                "border-radius: 12px; }}"
-            )
+            card: QFrame
+            if is_rare_box:
+                card = RarePrismaticCard(active=can_pay, radius=12)
+                card.setStyleSheet("QFrame { background: transparent; border: none; }")
+            else:
+                card = QFrame()
+                card.setStyleSheet(
+                    f"QFrame {{ background-color: rgba(18, 24, 38, 198); border: 1.5px solid {accent_hex if can_pay else '#2A3346'}; "
+                    "border-radius: 12px; }}"
+                )
+            card.setFixedWidth(325)
+            card.setMaximumHeight(350)
             card.setToolTip(
                 build_rich_tooltip_html(
                     str(ch.get("label", "Shrine Choice")),
                     subtitle=cat_badge,
-                    bullets=[(t, "") for t in tags],
+                    bullets=(
+                        [
+                            ("74% Rare Relic", "(Sky Cyan tier)"),
+                            ("26% Mythic Relic", "(Royal Purple tier)"),
+                            *[(t, "") for t in tags if "Rare+" not in t],
+                        ]
+                        if is_rare_box
+                        else [(t, "") for t in tags]
+                    ),
                     description=desc,
-                    footer="Shrine choices resolve immediately and unlock the Map." if can_pay else "Insufficient Gold for this offering.",
-                    accent_hex=accent_hex,
+                    footer="Unseals an odds-weighted Rare/Mythic Relic spin!" if (is_rare_box and can_pay) else (
+                        "Shrine choices resolve immediately and unlock the Map." if can_pay else "Insufficient Gold for this offering."
+                    ),
+                    accent_hex="#56D4E0" if is_rare_box else accent_hex,
                 )
             )
             side_dir = -1 if idx == 0 else 1
             install_hover_tracker(
                 card,
-                on_enter=lambda s=side_dir, hx=accent_hex, ok=can_pay: outer.set_hover_focus(s, hx if ok else None),
+                on_enter=lambda s=side_dir, hx=("#C084FC" if is_rare_box else accent_hex), ok=can_pay: outer.set_hover_focus(s, hx if ok else None),
                 on_leave=lambda: outer.set_hover_focus(0, None),
             )
             cl = QVBoxLayout(card)
-            cl.setContentsMargins(20, 16, 20, 16)
-            cl.setSpacing(10)
+            cl.setContentsMargins(16, 12, 16, 12)
+            cl.setSpacing(8)
 
             cat_lbl = QLabel(cat_badge)
-            cat_lbl.setStyleSheet(
-                "color: #94A3B8; background: #121824; border: 1px solid #2A354D; "
-                "border-radius: 5px; padding: 3px 8px; font-size: 9.5px; font-weight: 800;"
-            )
+            if is_rare_box and can_pay:
+                cat_lbl.setStyleSheet(
+                    "color: #BAE6FD; background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #142B3B, stop:1 #2A1940); "
+                    "border: 1px solid #8B9CF6; border-radius: 5px; padding: 3px 9px; font-size: 9.5px; font-weight: 800;"
+                )
+            else:
+                cat_lbl.setStyleSheet(
+                    "color: #94A3B8; background: #121824; border: 1px solid #2A354D; "
+                    "border-radius: 5px; padding: 3px 8px; font-size: 9.5px; font-weight: 800;"
+                )
             cl.addWidget(cat_lbl, alignment=Qt.AlignmentFlag.AlignCenter)
 
             pic = QLabel()
             pic.setStyleSheet("border: none; background: transparent;")
-            pic.setPixmap(load_pixmap(art_cat, art_key, 82, 82, border_radius=12, border_hex=accent_hex if can_pay else "#475569"))
+            pic.setPixmap(load_pixmap(art_cat, art_key, 82, 82, border_radius=12, border_hex=("#56D4E0" if is_rare_box else accent_hex) if can_pay else "#475569"))
             cl.addWidget(pic, alignment=Qt.AlignmentFlag.AlignCenter)
 
             title = QLabel(str(ch.get("label", "Choose")))
             title.setAlignment(Qt.AlignmentFlag.AlignCenter)
             title.setWordWrap(True)
-            title.setStyleSheet(f"font-size: 15px; font-weight: 800; color: {accent_hex if can_pay else '#64748B'}; border: none; background: transparent;")
+            title_col = "#9CEBFF" if (is_rare_box and can_pay) else (accent_hex if can_pay else "#64748B")
+            title.setStyleSheet(f"font-size: 15px; font-weight: 800; color: {title_col}; border: none; background: transparent;")
             cl.addWidget(title)
 
             prow = QHBoxLayout()
@@ -5294,9 +5327,13 @@ class CampfireDialog(QDialog):
             prow.addStretch(1)
             for tag in tags:
                 is_cost = tag.startswith("-") and "Boss" not in tag
-                pcol = "#E06C75" if is_cost else "#E2E8F0"
-                pbg = "#2B161D" if is_cost else "#111622"
-                pbdr = "#8B3B45" if is_cost else "#2E3A52"
+                is_rare_tag = "Rare+" in tag or "Relic" in tag
+                if is_cost:
+                    pcol, pbg, pbdr = "#E06C75", "#2B161D", "#8B3B45"
+                elif is_rare_tag and is_rare_box:
+                    pcol, pbg, pbdr = "#E9D5FF", "#1E1F3A", "#8B9CF6"
+                else:
+                    pcol, pbg, pbdr = "#E2E8F0", "#111622", "#2E3A52"
                 plbl = QLabel(tag)
                 plbl.setStyleSheet(
                     f"color: {pcol}; background: {pbg}; border: 1px solid {pbdr}; "
@@ -5330,14 +5367,20 @@ class CampfireDialog(QDialog):
 
             shrine_cards.append(card)
             shrine_btns.append(btn)
-            choices_row.addWidget(card, 1)
+            choices_row.addWidget(card)
+            if idx == 0 and len(choices_list) >= 2:
+                # Wide open central window so the painted runic altar & spinning rune seal shine between the cards!
+                choices_row.addStretch(3)
 
             if play_intro:
                 deal_covers.append(
                     _CardDealCover(card, delay_ms=340 + idx * 120, rarity_hex=accent_hex, on_skip_all=_skip_all_deals)
                 )
 
-        root.addLayout(choices_row, 1)
+        choices_row.addStretch(1)
+        root.addStretch(2)
+        root.addLayout(choices_row)
+        root.addStretch(2)
         root.addWidget(self._build_fullscreen_loadout_hp_bar())
         self._battle_stage_layout.addWidget(outer, 1)
 
@@ -5362,7 +5405,7 @@ class CampfireDialog(QDialog):
         hdr_bdr = "#C084FC" if has_contraband else "#3B4C6B"
         hdr = QFrame()
         hdr.setStyleSheet(
-            f"QFrame {{ background-color: rgba(24, 32, 48, 232); border: 1.5px solid {hdr_bdr}; border-radius: 11px; }}"
+            f"QFrame {{ background-color: rgba(16, 22, 34, 192); border: 1.5px solid {hdr_bdr}; border-radius: 11px; }}"
         )
         hl = QHBoxLayout(hdr)
         hl.setContentsMargins(16, 12, 16, 12)
@@ -5404,9 +5447,10 @@ class CampfireDialog(QDialog):
         hl.addLayout(wallet)
         root.addWidget(hdr)
 
-        # 2. Side-by-Side Supply Crate Cards (3 Core Crates + optional 5% Imperial Contraband Jackpot Crate!)
+        # 2. Framed Supply Crate Cards nestled cleanly over the lower Caravan Campfire vista
         crates_row = QHBoxLayout()
-        crates_row.setSpacing(14 if len(crates_list) >= 4 else 16)
+        crates_row.setSpacing(14 if len(crates_list) >= 4 else 18)
+        crates_row.addStretch(1)
         crate_meta = {
             "gold_salvage": ("emblems", "res_gold", "#F6C85F", "📦 TREASURY & FORGE SUPPLY", "treasury"),
             "insight_pack": ("emblems", "res_insight", "#56D4E0", "📦 ARCANE STUDY SUPPLY", "insight"),
@@ -5464,10 +5508,8 @@ class CampfireDialog(QDialog):
 
             card: QFrame
             if is_contra:
-                card = _ParticleAuraFrame("mythic", active=True, radius=12)
-                card.setStyleSheet(
-                    "QFrame { background-color: rgba(31, 21, 46, 240); border: 2px solid #C084FC; border-radius: 12px; }"
-                )
+                card = RarePrismaticCard(active=True, radius=12)
+                card.setStyleSheet("QFrame { background: transparent; border: none; }")
                 tip_html = build_rich_tooltip_html(
                     "Imperial Contraband Crate",
                     subtitle="RARE 5% FREE JACKPOT • ODDS-WEIGHTED SPIN",
@@ -5486,7 +5528,7 @@ class CampfireDialog(QDialog):
             else:
                 card = QFrame()
                 card.setStyleSheet(
-                    f"QFrame {{ background-color: rgba(25, 32, 48, 236); border: 1.5px solid {accent_hex}; border-radius: 12px; }}"
+                    f"QFrame {{ background-color: rgba(18, 24, 38, 198); border: 1.5px solid {accent_hex}; border-radius: 12px; }}"
                 )
                 tip_html = build_rich_tooltip_html(
                     str(crate.get("label", "Supply Crate")),
@@ -5496,6 +5538,8 @@ class CampfireDialog(QDialog):
                     footer="Free Citadel supply drop — choose 1 crate to continue your climb.",
                     accent_hex=accent_hex,
                 )
+            card.setFixedWidth(238 if n_crates >= 4 else 264)
+            card.setMaximumHeight(320)
             card.setToolTip(tip_html)
 
             norm_x = 0.0 if n_crates == 1 else ((idx / float(n_crates - 1)) * 2.0 - 1.0)
@@ -5506,8 +5550,8 @@ class CampfireDialog(QDialog):
             )
 
             cl = QVBoxLayout(card)
-            cl.setContentsMargins(14 if n_crates >= 4 else 16, 13, 14 if n_crates >= 4 else 16, 13)
-            cl.setSpacing(8)
+            cl.setContentsMargins(12 if n_crates >= 4 else 14, 11, 12 if n_crates >= 4 else 14, 11)
+            cl.setSpacing(7)
 
             cat_lbl = QLabel(cat_txt)
             cat_lbl.setStyleSheet(
@@ -5519,7 +5563,7 @@ class CampfireDialog(QDialog):
 
             pic = QLabel()
             pic.setStyleSheet("border: none; background: transparent;")
-            pic_sz = 72 if n_crates >= 4 else 80
+            pic_sz = 64 if n_crates >= 4 else 70
             pic.setPixmap(load_pixmap(art_cat, em_key, pic_sz, pic_sz, border_radius=12, border_hex=accent_hex))
             cl.addWidget(pic, alignment=Qt.AlignmentFlag.AlignCenter)
 
@@ -5536,11 +5580,11 @@ class CampfireDialog(QDialog):
             prow.setSpacing(4)
             prow.addStretch(1)
             if is_contra:
-                for pt, pc in (("60% C", "#CBD5E1"), ("25% U", "#6BBF7A"), ("10% R", "#56D4E0"), ("5% M+", "#C084FC")):
+                for pt, pc in (("60% C", "#CBD5E1"), ("25% U", "#6BBF7A"), ("10% R", "#56D4E0"), ("5% M", "#C084FC"), (".01% UM", "#FF5A36")):
                     plbl = QLabel(pt)
                     plbl.setStyleSheet(
-                        f"color: {pc}; background: #111622; border: 1px solid #2E3A52; "
-                        "border-radius: 5px; padding: 2px 5px; font-size: 9.5px; font-weight: 800;"
+                        f"color: {pc}; background: #111622; border: 1px solid {pc}; "
+                        "border-radius: 5px; padding: 2px 4px; font-size: 9px; font-weight: 800;"
                     )
                     prow.addWidget(plbl)
             else:
@@ -5571,7 +5615,7 @@ class CampfireDialog(QDialog):
 
             convoy_cards.append(card)
             convoy_btns.append(btn)
-            crates_row.addWidget(card, 1)
+            crates_row.addWidget(card)
 
             if play_intro:
                 delay_ms = 420 if is_contra else (idx * 130)
@@ -5585,7 +5629,10 @@ class CampfireDialog(QDialog):
                 )
                 outer.register_drop_cover(cov)
 
-        root.addLayout(crates_row, 1)
+        crates_row.addStretch(1)
+        root.addStretch(3)
+        root.addLayout(crates_row)
+        root.addStretch(1)
         root.addWidget(self._build_fullscreen_loadout_hp_bar())
         self._battle_stage_layout.addWidget(outer, 1)
 

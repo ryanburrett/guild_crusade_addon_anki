@@ -1,7 +1,8 @@
-"""Pure-QPainter Animation & Ambient Backdrop Widgets for Ancient Shrine & Supply Convoy Nodes.
+"""Pure-QPainter Animation & Scenic Backdrop Widgets for Ancient Shrine & Supply Convoy Nodes.
 
-All effects are pure QPainter (zero QGraphicsOpacityEffect / QGraphicsBlurEffect) for crisp
-Windows Qt6 rendering, with strict timer cleanup on hide/close/stop and non-reentrant callbacks.
+All effects are pure QPainter (no Qt graphics-effect layers) for crisp Windows Qt6 rendering,
+with strict timer cleanup on hide/close/stop, automatic full-stage resize sync, and
+crash-safe deferred callbacks.
 """
 
 from __future__ import annotations
@@ -13,11 +14,13 @@ from typing import Any, Callable, Optional
 from aqt.qt import (
     QColor,
     QEvent,
+    QFrame,
     QLinearGradient,
     QObject,
     QPainter,
     QPainterPath,
     QPen,
+    QPixmap,
     QPointF,
     QRadialGradient,
     QRectF,
@@ -25,6 +28,8 @@ from aqt.qt import (
     QTimer,
     QWidget,
 )
+
+from .assets import load_pixmap
 
 # Per-shrine ambient color moods (coherent with Guild Crusade's 5-tier painted palette)
 SHRINE_MOOD_COLORS: dict[str, str] = {
@@ -64,7 +69,7 @@ def install_hover_tracker(
     on_enter: Callable[[], None],
     on_leave: Callable[[], None],
 ) -> _HoverTracker:
-    """Attach hover enter/leave callbacks to any card widget (QFrame or _ParticleAuraFrame)."""
+    """Attach hover enter/leave callbacks to any card widget (QFrame / RarePrismaticCard / _ParticleAuraFrame)."""
     return _HoverTracker(target, on_enter, on_leave)
 
 
@@ -82,13 +87,141 @@ def _lerp_color(c1: QColor, c2: QColor, t: float, alpha: int) -> QColor:
     )
 
 
+def _draw_diamond(painter: QPainter, cx: float, cy: float, r: float) -> None:
+    p = QPainterPath()
+    p.moveTo(cx, cy - r)
+    p.lineTo(cx + r * 0.78, cy)
+    p.lineTo(cx, cy + r)
+    p.lineTo(cx - r * 0.78, cy)
+    p.closeSubpath()
+    painter.drawPath(p)
+
+
+class RarePrismaticCard(QFrame):
+    """Custom Cyan (#56D4E0) <-> Royal Purple (#C084FC) card for Mystery Rare+ Relic Boxes.
+
+    Visually bridges Rare and Mythic tiers with a subtle animated gradient border and
+    drifting dual-tone diamond sparkles while keeping card content effortlessly readable.
+    """
+
+    def __init__(self, active: bool = True, radius: int = 12, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._active = bool(active)
+        self._radius = float(radius)
+        self._phase = 0.0
+
+        rng = random.Random(hash((id(self), 7331)) & 0xFFFFFFFF)
+        self._motes: list[dict[str, float]] = [
+            {
+                "u": rng.uniform(0.0, 1.0),
+                "spd": rng.uniform(0.0014, 0.0032),
+                "sz": rng.uniform(2.2, 4.0),
+                "ph": rng.uniform(0.0, math.tau),
+                "is_purple": 1.0 if idx % 2 == 0 else 0.0,
+            }
+            for idx in range(12)
+        ]
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(38)
+        self._timer.timeout.connect(self._tick)
+        if self._active:
+            self._timer.start()
+
+    def stop(self) -> None:
+        if self._timer.isActive():
+            self._timer.stop()
+
+    def hideEvent(self, event: Any) -> None:
+        self.stop()
+        super().hideEvent(event)
+
+    def closeEvent(self, event: Any) -> None:
+        self.stop()
+        super().closeEvent(event)
+
+    def _tick(self) -> None:
+        self._phase = (self._phase + 0.045) % (math.tau * 100.0)
+        for m in self._motes:
+            m["u"] = (m["u"] + m["spd"]) % 1.0
+            m["ph"] += 0.11
+        self.update()
+
+    def _edge_pt(self, u: float, w: float, h: float, inset: float = 5.0) -> QPointF:
+        perim = 2.0 * (w + h)
+        d = (u % 1.0) * perim
+        if d < w:
+            return QPointF(inset + (d / max(1.0, w)) * (w - 2.0 * inset), inset)
+        d -= w
+        if d < h:
+            return QPointF(w - inset, inset + (d / max(1.0, h)) * (h - 2.0 * inset))
+        d -= h
+        if d < w:
+            return QPointF(w - inset - (d / max(1.0, w)) * (w - 2.0 * inset), h - inset)
+        d -= w
+        return QPointF(inset, h - inset - (d / max(1.0, h)) * (h - 2.0 * inset))
+
+    def paintEvent(self, event: Any) -> None:
+        super().paintEvent(event)
+        w = float(self.width())
+        h = float(self.height())
+        if w < 24 or h < 24:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        # Diagonal Cyan <-> Royal Purple inner sheen & gradient border (translucent glass so backdrop breathes!)
+        shift = 0.5 + 0.5 * math.sin(self._phase * 0.65)
+        bg_grad = QLinearGradient(0.0, 0.0, w, h)
+        bg_grad.setColorAt(0.0, QColor(18, 30, 48, 206))
+        bg_grad.setColorAt(0.50, QColor(22, 24, 44, 206))
+        bg_grad.setColorAt(1.0, QColor(32, 19, 50, 206))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(bg_grad)
+        painter.drawRoundedRect(QRectF(1.0, 1.0, w - 2.0, h - 2.0), self._radius, self._radius)
+
+        if self._active:
+            border_grad = QLinearGradient(w * (0.15 * shift), 0.0, w * (1.0 - 0.15 * shift), h)
+            border_grad.setColorAt(0.0, QColor("#56D4E0"))
+            border_grad.setColorAt(0.50, QColor("#8B9CF6"))
+            border_grad.setColorAt(1.0, QColor("#C084FC"))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(border_grad, 2.0))
+            painter.drawRoundedRect(QRectF(1.2, 1.2, w - 2.4, h - 2.4), self._radius, self._radius)
+
+            # Soft outer prismatic halo
+            halo_grad = QLinearGradient(0.0, 0.0, w, h)
+            halo_grad.setColorAt(0.0, QColor(86, 212, 224, int(34 + 22 * shift)))
+            halo_grad.setColorAt(1.0, QColor(192, 132, 252, int(34 + 22 * (1.0 - shift))))
+            painter.setPen(QPen(halo_grad, 4.5))
+            painter.drawRoundedRect(QRectF(3.0, 3.0, w - 6.0, h - 6.0), max(4.0, self._radius - 2.0), max(4.0, self._radius - 2.0))
+
+            # Dual-tone Cyan & Purple diamond sparkles gliding along frame border
+            painter.setPen(Qt.PenStyle.NoPen)
+            for m in self._motes:
+                pt = self._edge_pt(m["u"], w, h, inset=5.5)
+                tw = 0.40 + 0.60 * math.sin(m["ph"])
+                a = int(75 + 145 * tw)
+                col = QColor(192, 132, 252, a) if m["is_purple"] > 0.5 else QColor(86, 212, 224, a)
+                painter.setBrush(QColor(col.red(), col.green(), col.blue(), a // 3))
+                painter.drawEllipse(pt, m["sz"] * 1.65, m["sz"] * 1.65)
+                painter.setBrush(col)
+                _draw_diamond(painter, pt.x(), pt.y(), m["sz"])
+        else:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor("#2A3346"), 1.5))
+            painter.drawRoundedRect(QRectF(1.0, 1.0, w - 2.0, h - 2.0), self._radius, self._radius)
+
+        painter.end()
+
+
 # ============================================================================
 # ANCIENT SHRINE ANIMATION SUITE
 # ============================================================================
 
 
 class ShrineEntranceOverlay(QWidget):
-    """~800ms skippable arcane rune-seal ignition overlay that expands to reveal Shrine cards."""
+    """~800ms centered, skippable arcane rune-seal ignition overlay expanding into Shrine cards."""
 
     def __init__(
         self,
@@ -103,13 +236,14 @@ class ShrineEntranceOverlay(QWidget):
         self._duration_ms = 800
         self._done = False
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setGeometry(parent.rect())
+        parent.installEventFilter(self)
+        self._sync_to_parent()
 
         rng = random.Random(hash((accent_hex, 719)) & 0xFFFFFFFF)
         self._motes: list[dict[str, float]] = [
             {
                 "ang": rng.uniform(0.0, math.tau),
-                "dist": rng.uniform(95.0, 230.0),
+                "dist": rng.uniform(95.0, 235.0),
                 "sz": rng.uniform(2.0, 4.4),
                 "spd": rng.uniform(0.75, 1.35),
             }
@@ -121,6 +255,24 @@ class ShrineEntranceOverlay(QWidget):
         self._timer.timeout.connect(self._tick)
         self._timer.start()
         self.show()
+        self.raise_()
+
+    def _sync_to_parent(self) -> None:
+        p = self.parentWidget()
+        if p is not None and p.width() > 0 and p.height() > 0:
+            if self.geometry() != p.rect():
+                self.setGeometry(p.rect())
+
+    def eventFilter(self, obj: Any, event: Any) -> bool:
+        if obj is self.parentWidget() and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            if not self._done:
+                self._sync_to_parent()
+                self.raise_()
+        return super().eventFilter(obj, event)
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        self._sync_to_parent()
         self.raise_()
 
     def stop(self) -> None:
@@ -138,9 +290,9 @@ class ShrineEntranceOverlay(QWidget):
         self.hide()
         cb = self._on_finished
         self._on_finished = None
-        if cb is not None:
-            cb()
         self.deleteLater()
+        if cb is not None:
+            QTimer.singleShot(0, cb)
 
     def mousePressEvent(self, event: Any) -> None:
         self.skip_now()
@@ -153,6 +305,7 @@ class ShrineEntranceOverlay(QWidget):
     def _tick(self) -> None:
         if self._done:
             return
+        self._sync_to_parent()
         self._elapsed_ms += 20
         if self._elapsed_ms >= self._duration_ms:
             self.skip_now()
@@ -160,6 +313,7 @@ class ShrineEntranceOverlay(QWidget):
         self.update()
 
     def paintEvent(self, _event: Any) -> None:
+        self._sync_to_parent()
         w = float(self.width())
         h = float(self.height())
         if w < 20 or h < 20:
@@ -171,19 +325,17 @@ class ShrineEntranceOverlay(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-        # Dark mystic veil that parts smoothly after ignition (t > 0.45)
+        # Dark mystic veil that parts smoothly after ignition (t > 0.42)
         veil_alpha = int(208 * (1.0 - max(0.0, (t - 0.42) / 0.58) ** 1.3))
         if veil_alpha > 2:
             painter.fillRect(QRectF(0.0, 0.0, w, h), QColor(10, 14, 24, veil_alpha))
 
-        # Phase 1 (0..0.46): Seal charges & rotates; Phase 2 (0.46..1.0): Seal expands into shockwave
         charge = min(1.0, t / 0.46)
         burst = max(0.0, (t - 0.46) / 0.54)
         burst_ease = 1.0 - ((1.0 - burst) ** 3)
         fade_out = max(0.0, 1.0 - burst * 1.15)
 
-        # Radial ignition halo
-        halo_r = 75.0 + 65.0 * charge + 220.0 * burst_ease
+        halo_r = 78.0 + 65.0 * charge + 230.0 * burst_ease
         halo = QRadialGradient(QPointF(cx, cy), halo_r)
         c_core = QColor(self._accent)
         c_core.setAlpha(int(120 * (0.35 + 0.65 * charge) * fade_out))
@@ -195,9 +347,8 @@ class ShrineEntranceOverlay(QWidget):
         painter.setBrush(halo)
         painter.drawEllipse(QPointF(cx, cy), halo_r, halo_r)
 
-        # Concentric rotating arcane rune rings
         if fade_out > 0.02:
-            ring_r = (34.0 + 54.0 * (1.0 - (1.0 - charge) ** 2)) + 150.0 * burst_ease
+            ring_r = (36.0 + 56.0 * (1.0 - (1.0 - charge) ** 2)) + 160.0 * burst_ease
             pen_col = QColor(self._accent)
             pen_col.setAlpha(int(235 * fade_out))
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -209,7 +360,6 @@ class ShrineEntranceOverlay(QWidget):
             painter.setPen(QPen(pen_in, 1.4, Qt.PenStyle.DashLine))
             painter.drawEllipse(QPointF(cx, cy), inner_r, inner_r)
 
-            # Rotating 6-point hexagram & 12 rune ticks
             rot = t * 1.9
             painter.setPen(QPen(pen_col, 1.6))
             for k in range(12):
@@ -233,7 +383,6 @@ class ShrineEntranceOverlay(QWidget):
                 painter.setPen(QPen(c_tri, 1.35))
                 painter.drawPath(path)
 
-        # Converging motes (charge) -> exploding outward sparks (burst)
         painter.setPen(Qt.PenStyle.NoPen)
         for m in self._motes:
             if burst <= 0.0:
@@ -254,7 +403,6 @@ class ShrineEntranceOverlay(QWidget):
             sz = m["sz"] * (1.0 - 0.35 * burst)
             painter.drawEllipse(QPointF(px, py), sz, sz)
 
-        # Expanding crisp shockwave ring on burst
         if burst > 0.0:
             sw_r = 75.0 + burst_ease * max(w, h) * 0.56
             sw_a = int(210 * ((1.0 - burst) ** 1.4))
@@ -269,7 +417,7 @@ class ShrineEntranceOverlay(QWidget):
 
 
 class ShrineResolveOverlay(QWidget):
-    """~550ms outcome-aware Shrine ritual burst on choice click (heal / sacrifice / boss_ward / crate)."""
+    """~550-600ms outcome-aware Shrine ritual burst (rare_box prismatic / heal / boss_ward / blessing)."""
 
     def __init__(
         self,
@@ -286,16 +434,15 @@ class ShrineResolveOverlay(QWidget):
         self._effect_kind = effect_kind
         self._on_finished = on_finished
         self._elapsed_ms = 0
-        self._duration_ms = 550
+        self._duration_ms = 600 if effect_kind == "rare_box" else 550
         self._done = False
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setGeometry(parent.rect())
 
         palette_map = {
+            "rare_box": ("#56D4E0", "#C084FC"),   # Custom Rare <-> Mythic prismatic surge
             "heal": ("#6BBF7A", "#A7F3D0"),
-            "sacrifice": ("#E06C75", "#FF8A93"),
             "boss_ward": ("#56D4E0", "#C084FC"),
-            "crate": ("#F6C85F", "#C084FC"),
             "blessing": (accent_hex, "#F8FAFC"),
         }
         p1, p2 = palette_map.get(effect_kind, (accent_hex, "#F8FAFC"))
@@ -303,16 +450,17 @@ class ShrineResolveOverlay(QWidget):
         self._secondary = QColor(p2)
 
         rng = random.Random(hash((effect_kind, accent_hex, int(chosen_rect.x()))) & 0xFFFFFFFF)
+        spark_cnt = 44 if effect_kind == "rare_box" else 34
         self._sparks: list[dict[str, float]] = [
             {
                 "ang": rng.uniform(0.0, math.tau),
-                "spd": rng.uniform(55.0, 195.0),
+                "spd": rng.uniform(58.0, 210.0),
                 "ox": rng.uniform(-chosen_rect.width() * 0.35, chosen_rect.width() * 0.35),
                 "oy": rng.uniform(-chosen_rect.height() * 0.35, chosen_rect.height() * 0.35),
-                "sz": rng.uniform(2.2, 5.0),
-                "alt": 1.0 if idx % 3 == 0 else 0.0,
+                "sz": rng.uniform(2.4, 5.4),
+                "alt": 1.0 if idx % 2 == 0 else 0.0,
             }
-            for idx in range(34)
+            for idx in range(spark_cnt)
         ]
 
         self._timer = QTimer(self)
@@ -337,9 +485,9 @@ class ShrineResolveOverlay(QWidget):
         self.hide()
         cb = self._on_finished
         self._on_finished = None
-        if cb is not None:
-            cb()
         self.deleteLater()
+        if cb is not None:
+            QTimer.singleShot(0, cb)
 
     def mousePressEvent(self, event: Any) -> None:
         self.skip_now()
@@ -366,71 +514,99 @@ class ShrineResolveOverlay(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-        # 1. Dim / dissolve unchosen card(s) smoothly
+        # 1. Dim unchosen card(s) smoothly
         dim_a = int(185 * min(1.0, t * 2.2))
         painter.setPen(Qt.PenStyle.NoPen)
         for ur in self._unchosen_rects:
             painter.setBrush(QColor(11, 15, 24, dim_a))
             painter.drawRoundedRect(ur.adjusted(-2.0, -2.0, 2.0, 2.0), 12.0, 12.0)
 
-        # 2. Chosen card radiant aura pulse
         c = self._chosen_rect.center()
-        glow_r = max(self._chosen_rect.width(), self._chosen_rect.height()) * (0.55 + 0.50 * ease)
+        # 2. Chosen card radiant aura pulse
+        glow_r = max(self._chosen_rect.width(), self._chosen_rect.height()) * (0.55 + 0.55 * ease)
         grad = QRadialGradient(c, glow_r)
-        g_core = QColor(self._primary)
-        g_core.setAlpha(int(125 * fade))
-        g_edge = QColor(self._primary)
-        g_edge.setAlpha(0)
-        grad.setColorAt(0.0, g_core)
-        grad.setColorAt(1.0, g_edge)
+        if self._effect_kind == "rare_box":
+            grad.setColorAt(0.0, QColor(86, 212, 224, int(135 * fade)))
+            grad.setColorAt(0.50, QColor(192, 132, 252, int(105 * fade)))
+            grad.setColorAt(1.0, QColor(192, 132, 252, 0))
+        else:
+            g_core = QColor(self._primary)
+            g_core.setAlpha(int(125 * fade))
+            g_edge = QColor(self._primary)
+            g_edge.setAlpha(0)
+            grad.setColorAt(0.0, g_core)
+            grad.setColorAt(1.0, g_edge)
         painter.setBrush(grad)
         painter.drawEllipse(c, glow_r, glow_r)
 
-        # Crisp luminous frame flash on the chosen card
-        frame_c = QColor(self._primary)
-        frame_c.setAlpha(int(245 * fade))
+        # Luminous frame flash on chosen card
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(frame_c, 3.2))
+        if self._effect_kind == "rare_box":
+            f_grad = QLinearGradient(self._chosen_rect.topLeft(), self._chosen_rect.bottomRight())
+            f_grad.setColorAt(0.0, QColor(86, 212, 224, int(250 * fade)))
+            f_grad.setColorAt(1.0, QColor(192, 132, 252, int(250 * fade)))
+            painter.setPen(QPen(f_grad, 3.6))
+        else:
+            frame_c = QColor(self._primary)
+            frame_c.setAlpha(int(245 * fade))
+            painter.setPen(QPen(frame_c, 3.2))
         painter.drawRoundedRect(self._chosen_rect, 12.0, 12.0)
 
-        # 3. Tailored shockwave ring(s)
-        ring_r = 28.0 + ease * 210.0
-        ring_c = QColor(self._secondary if self._effect_kind == "boss_ward" else self._primary)
-        ring_c.setAlpha(int(220 * (1.0 - t)))
-        painter.setPen(QPen(ring_c, max(1.2, 3.6 * (1.0 - t))))
+        # 3. Tailored shockwave ring(s) & prismatic diamond prism on rare_box
+        ring_r = 28.0 + ease * 225.0
+        ring_c = QColor(self._secondary if self._effect_kind in ("boss_ward", "rare_box") else self._primary)
+        ring_c.setAlpha(int(225 * (1.0 - t)))
+        painter.setPen(QPen(ring_c, max(1.2, 3.8 * (1.0 - t))))
         painter.drawEllipse(c, ring_r, ring_r)
-        if self._effect_kind in ("boss_ward", "crate", "sacrifice"):
+
+        if self._effect_kind == "rare_box":
+            # Dual counter-rotating Cyan + Royal Purple arcane diamonds expanding from center
+            for dir_sign, col_base, r_scale in ((1.0, self._primary, 1.0), (-1.0, self._secondary, 0.76)):
+                dr = (26.0 + 150.0 * ease) * r_scale
+                ang0 = dir_sign * t * 1.4
+                dpath = QPainterPath()
+                for k in range(4):
+                    a = ang0 + k * (math.tau / 4.0)
+                    pt = QPointF(c.x() + math.cos(a) * dr, c.y() + math.sin(a) * dr)
+                    if k == 0:
+                        dpath.moveTo(pt)
+                    else:
+                        dpath.lineTo(pt)
+                dpath.closeSubpath()
+                dc = QColor(col_base)
+                dc.setAlpha(int(230 * (1.0 - t)))
+                painter.setPen(QPen(dc, 2.4))
+                painter.drawPath(dpath)
+        elif self._effect_kind == "boss_ward":
             r2 = 16.0 + ease * 135.0
             c2 = QColor(self._primary)
             c2.setAlpha(int(180 * (1.0 - t)))
             painter.setPen(QPen(c2, 2.0, Qt.PenStyle.DashLine))
             painter.drawEllipse(c, r2, r2)
 
-        # 4. Outcome particles (rising heal motes vs radial burst vs crimson pulse)
+        # 4. Outcome particles (diamond prismatic motes for rare_box, rising heal motes, or radial burst)
         painter.setPen(Qt.PenStyle.NoPen)
         for sp in self._sparks:
             col = QColor(self._secondary if sp["alt"] > 0.5 else self._primary)
-            col.setAlpha(int(235 * (1.0 - t)))
+            col.setAlpha(int(240 * (1.0 - t)))
             painter.setBrush(col)
             if self._effect_kind == "heal":
                 px = c.x() + sp["ox"]
                 py = c.y() + sp["oy"] - ease * (60.0 + sp["spd"] * 0.55)
-            elif self._effect_kind == "sacrifice":
-                # Subtle inward pull then sharp burst out
-                k = (-0.25 * (1.0 - t) + 1.15 * ease)
-                px = c.x() + math.cos(sp["ang"]) * sp["spd"] * k
-                py = c.y() + math.sin(sp["ang"]) * sp["spd"] * k
             else:
                 px = c.x() + math.cos(sp["ang"]) * sp["spd"] * ease
                 py = c.y() + math.sin(sp["ang"]) * sp["spd"] * ease
-            sz = sp["sz"] * (1.0 - 0.4 * t)
-            painter.drawEllipse(QPointF(px, py), sz, sz)
+            sz = sp["sz"] * (1.0 - 0.38 * t)
+            if self._effect_kind == "rare_box":
+                _draw_diamond(painter, px, py, sz * 1.25)
+            else:
+                painter.drawEllipse(QPointF(px, py), sz, sz)
 
         painter.end()
 
 
 class ShrineStageBackdrop(QWidget):
-    """Full-stage living Arcane Shrine canvas: rotating rune seal, drifting embers & card hover resonance."""
+    """Full-stage living Arcane Shrine canvas: painted sanctuary art, rotating rune seal, embers & hover resonance."""
 
     def __init__(
         self,
@@ -442,23 +618,26 @@ class ShrineStageBackdrop(QWidget):
         self._base_col = QColor(self._base_hex)
         self._target_col = QColor(self._base_hex)
         self._cur_col = QColor(self._base_hex)
-        self._target_focus = 0.0  # -1.0 left, 0.0 center, +1.0 right
+        self._target_focus = 0.0
         self._cur_focus = 0.0
         self._phase = 0.0
         self._entrance: Optional[ShrineEntranceOverlay] = None
         self._resolve: Optional[ShrineResolveOverlay] = None
+        self._bg_cache_size: tuple[int, int] = (0, 0)
+        self._bg_pixmap: Optional[QPixmap] = None
 
         rng = random.Random(hash((event_id, 4219)) & 0xFFFFFFFF)
         self._embers: list[dict[str, float]] = [
             {
-                "x": rng.uniform(0.04, 0.96),
-                "y": rng.uniform(0.05, 0.98),
-                "vy": rng.uniform(0.0020, 0.0048),
-                "sway": rng.uniform(0.004, 0.014),
+                "x": rng.uniform(0.02, 0.98),
+                "y": rng.uniform(0.02, 0.98),
+                "vy": rng.uniform(0.0022, 0.0058),
+                "sway": rng.uniform(0.005, 0.018),
                 "ph": rng.uniform(0.0, math.tau),
-                "sz": rng.uniform(1.6, 3.6),
+                "sz": rng.uniform(1.8, 4.4),
+                "diamond": 1.0 if idx % 3 == 0 else 0.0,
             }
-            for _ in range(26)
+            for idx in range(56)
         ]
 
         self._timer = QTimer(self)
@@ -466,8 +645,16 @@ class ShrineStageBackdrop(QWidget):
         self._timer.timeout.connect(self._tick)
         self._timer.start()
 
+    def _get_scene_pixmap(self, w: int, h: int) -> Optional[QPixmap]:
+        if w < 32 or h < 32:
+            return None
+        if self._bg_pixmap is None or self._bg_cache_size != (w, h):
+            pm = load_pixmap("scenes", "ancient_shrine", w, h)
+            self._bg_pixmap = pm if not pm.isNull() else None
+            self._bg_cache_size = (w, h)
+        return self._bg_pixmap
+
     def set_hover_focus(self, side: int, accent_hex: Optional[str] = None) -> None:
-        """Shift the rune seal's focus glow gently toward the hovered dilemma card (-1 left, 0 none, +1 right)."""
         self._target_focus = float(max(-1, min(1, side)))
         self._target_col = QColor(accent_hex) if accent_hex else QColor(self._base_col)
 
@@ -517,9 +704,23 @@ class ShrineStageBackdrop(QWidget):
         if self._timer.isActive():
             self._timer.stop()
         if self._entrance is not None:
-            self._entrance.stop()
+            try:
+                self._entrance.stop()
+            except RuntimeError:
+                pass
+            self._entrance = None
         if self._resolve is not None:
-            self._resolve.stop()
+            try:
+                self._resolve.stop()
+            except RuntimeError:
+                pass
+            self._resolve = None
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        if self._entrance is not None and self._entrance.is_active():
+            self._entrance.setGeometry(self.rect())
+            self._entrance.raise_()
 
     def hideEvent(self, event: Any) -> None:
         self.stop()
@@ -531,10 +732,10 @@ class ShrineStageBackdrop(QWidget):
 
     def resizeEvent(self, event: Any) -> None:
         super().resizeEvent(event)
-        if self._entrance is not None and self._entrance.isVisible():
+        if self._entrance is not None and self._entrance.is_active():
             self._entrance.setGeometry(self.rect())
             self._entrance.raise_()
-        if self._resolve is not None and self._resolve.isVisible():
+        if self._resolve is not None and self._resolve.is_active():
             self._resolve.setGeometry(self.rect())
             self._resolve.raise_()
 
@@ -556,79 +757,103 @@ class ShrineStageBackdrop(QWidget):
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
-        # 1. Deep dark shrine backdrop with subtle ambient radial glow shifting toward hovered card
+        # 1. Painted Ancient Shrine Sanctuary backdrop + light vignette so arches & altar stay vivid
         painter.fillRect(QRectF(0.0, 0.0, w, h), QColor("#111724"))
+        scene_pm = self._get_scene_pixmap(int(w), int(h))
+        if scene_pm is not None:
+            painter.drawPixmap(0, 0, scene_pm)
+            painter.fillRect(QRectF(0.0, 0.0, w, h), QColor(10, 14, 24, 72))
+
+        # Subtle radial mood glow shifting toward hovered card
         cx = w * (0.50 + 0.14 * self._cur_focus)
         cy = h * 0.48
         pulse = 0.5 + 0.5 * math.sin(self._phase * 1.4)
-
-        bg_r = max(w, h) * 0.58
+        bg_r = max(w, h) * 0.56
         bg_grad = QRadialGradient(QPointF(cx, cy), bg_r)
         c_in = QColor(self._cur_col)
-        c_in.setAlpha(int(36 + 14 * pulse + 16 * abs(self._cur_focus)))
+        c_in.setAlpha(int(58 + 24 * pulse + 22 * abs(self._cur_focus)))
         c_out = QColor(self._cur_col)
         c_out.setAlpha(0)
         bg_grad.setColorAt(0.0, c_in)
-        bg_grad.setColorAt(0.62, QColor(self._cur_col.red(), self._cur_col.green(), self._cur_col.blue(), 10))
+        bg_grad.setColorAt(0.55, QColor(self._cur_col.red(), self._cur_col.green(), self._cur_col.blue(), 18))
         bg_grad.setColorAt(1.0, c_out)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(bg_grad)
         painter.drawRect(QRectF(0.0, 0.0, w, h))
 
-        # 2. Slow-breathing concentric arcane rune circle etched behind the dilemma cards
+        # 2. Prominent luminous spinning concentric arcane rune seal visible in the open shrine sanctuary!
         ring_cx = w * 0.50 + 18.0 * self._cur_focus
-        ring_cy = h * 0.50
-        outer_r = min(w, h) * 0.36
-        inner_r = outer_r * 0.72
-        alpha_base = int(28 + 14 * pulse + 16 * abs(self._cur_focus))
+        ring_cy = h * 0.48
+        outer_r = min(w, h) * 0.28
+        mid_r = outer_r * 0.78
+        inner_r = outer_r * 0.52
+        alpha_base = int(92 + 34 * pulse + 28 * abs(self._cur_focus))
         rune_col = QColor(self._cur_col)
-        rune_col.setAlpha(alpha_base)
+        rune_col.setAlpha(min(220, alpha_base))
 
+        # Soft glow ring behind main rune circle
+        glow_pen = QColor(self._cur_col)
+        glow_pen.setAlpha(min(110, alpha_base // 2))
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(rune_col, 1.5))
+        painter.setPen(QPen(glow_pen, 6.0))
+        painter.drawEllipse(QPointF(ring_cx, ring_cy), outer_r, outer_r)
+
+        painter.setPen(QPen(rune_col, 2.0))
         painter.drawEllipse(QPointF(ring_cx, ring_cy), outer_r, outer_r)
 
         rune_dash = QColor(self._cur_col)
-        rune_dash.setAlpha(max(12, alpha_base - 8))
-        painter.setPen(QPen(rune_dash, 1.2, Qt.PenStyle.DashLine))
+        rune_dash.setAlpha(min(185, max(36, alpha_base - 14)))
+        painter.setPen(QPen(rune_dash, 1.5, Qt.PenStyle.DashLine))
+        painter.drawEllipse(QPointF(ring_cx, ring_cy), mid_r, mid_r)
+        painter.setPen(QPen(rune_col, 1.3))
         painter.drawEllipse(QPointF(ring_cx, ring_cy), inner_r, inner_r)
 
-        rot = self._phase * 0.25
-        for k in range(12):
-            a = rot + k * (math.tau / 12.0)
-            p1 = QPointF(ring_cx + math.cos(a) * (outer_r - 7.0), ring_cy + math.sin(a) * (outer_r - 7.0))
-            p2 = QPointF(ring_cx + math.cos(a) * (outer_r + 5.0), ring_cy + math.sin(a) * (outer_r + 5.0))
-            painter.setPen(QPen(rune_col, 1.4))
+        rot = self._phase * 0.42
+        for k in range(16):
+            a = rot + k * (math.tau / 16.0)
+            tick_in = outer_r - (11.0 if k % 2 == 0 else 6.0)
+            p1 = QPointF(ring_cx + math.cos(a) * tick_in, ring_cy + math.sin(a) * tick_in)
+            p2 = QPointF(ring_cx + math.cos(a) * (outer_r + 6.0), ring_cy + math.sin(a) * (outer_r + 6.0))
+            painter.setPen(QPen(rune_col, 1.8 if k % 2 == 0 else 1.2))
             painter.drawLine(p1, p2)
 
-        # Counter-rotating inner mystic hexagram
         for tri_off in (0.0, math.pi):
             path = QPainterPath()
             for v in range(3):
-                a = -rot * 0.75 + tri_off + v * (math.tau / 3.0)
-                pt = QPointF(ring_cx + math.cos(a) * inner_r, ring_cy + math.sin(a) * inner_r)
+                a = -rot * 0.85 + tri_off + v * (math.tau / 3.0)
+                pt = QPointF(ring_cx + math.cos(a) * mid_r, ring_cy + math.sin(a) * mid_r)
                 if v == 0:
                     path.moveTo(pt)
                 else:
                     path.lineTo(pt)
             path.closeSubpath()
-            painter.setPen(QPen(rune_dash, 1.1))
+            painter.setPen(QPen(rune_dash, 1.5))
             painter.drawPath(path)
 
-        # 3. Gently drifting ambient shrine embers / motes
+        # Center pulsing diamond sigil
+        core_c = QColor(248, 250, 252, int(90 + 60 * pulse))
+        painter.setBrush(core_c)
+        painter.setPen(QPen(rune_col, 1.4))
+        _draw_diamond(painter, ring_cx, ring_cy, 12.0 + 3.0 * pulse)
+
+        # 3. Rich drifting ambient shrine embers & arcane diamond motes
         painter.setPen(Qt.PenStyle.NoPen)
         for em in self._embers:
             ex = (em["x"] + math.sin(em["ph"]) * em["sway"]) * w
             ey = em["y"] * h
-            twinkle = 0.45 + 0.55 * math.sin(em["ph"] * 1.7)
-            ea = int((42 + 68 * twinkle))
+            twinkle = 0.40 + 0.60 * math.sin(em["ph"] * 1.7)
+            ea = int(80 + 135 * twinkle)
             ec = QColor(self._cur_col)
             ec.setAlpha(ea)
             painter.setBrush(QColor(ec.red(), ec.green(), ec.blue(), ea // 3))
-            painter.drawEllipse(QPointF(ex, ey), em["sz"] * 2.0, em["sz"] * 2.0)
+            painter.drawEllipse(QPointF(ex, ey), em["sz"] * 2.2, em["sz"] * 2.2)
             painter.setBrush(ec)
-            painter.drawEllipse(QPointF(ex, ey), em["sz"] * 0.85, em["sz"] * 0.85)
+            if em.get("diamond", 0.0) > 0.5:
+                _draw_diamond(painter, ex, ey, em["sz"] * 1.15)
+            else:
+                painter.drawEllipse(QPointF(ex, ey), em["sz"] * 0.9, em["sz"] * 0.9)
 
         painter.end()
 
@@ -660,8 +885,8 @@ class ConvoyCrateDropCover(QWidget):
         self._elapsed_ms = 0
         self._done = False
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setGeometry(parent_card.rect())
         parent_card.installEventFilter(self)
+        self._sync_to_parent()
 
         rng = random.Random(hash((accent_hex, delay_ms, is_contraband)) & 0xFFFFFFFF)
         self._dust: list[dict[str, float]] = [
@@ -681,6 +906,12 @@ class ConvoyCrateDropCover(QWidget):
         self.show()
         self.raise_()
 
+    def _sync_to_parent(self) -> None:
+        p = self.parentWidget()
+        if p is not None and p.width() > 0 and p.height() > 0:
+            if self.geometry() != p.rect():
+                self.setGeometry(p.rect())
+
     def stop(self) -> None:
         if self._timer.isActive():
             self._timer.stop()
@@ -696,14 +927,15 @@ class ConvoyCrateDropCover(QWidget):
         self.hide()
         cb = self._on_done
         self._on_done = None
-        if cb is not None:
-            cb()
         self.deleteLater()
+        if cb is not None:
+            QTimer.singleShot(0, cb)
 
     def eventFilter(self, obj: Any, event: Any) -> bool:
-        if obj is self.parentWidget() and event.type() == QEvent.Type.Resize:
-            self.setGeometry(self.parentWidget().rect())  # type: ignore[union-attr]
-            self.raise_()
+        if obj is self.parentWidget() and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            if not self._done:
+                self._sync_to_parent()
+                self.raise_()
         return super().eventFilter(obj, event)
 
     def mousePressEvent(self, event: Any) -> None:
@@ -720,6 +952,7 @@ class ConvoyCrateDropCover(QWidget):
     def _tick(self) -> None:
         if self._done:
             return
+        self._sync_to_parent()
         self._elapsed_ms += 20
         if self._elapsed_ms >= self._delay_ms + self._drop_ms:
             self.skip_now()
@@ -727,6 +960,7 @@ class ConvoyCrateDropCover(QWidget):
         self.update()
 
     def paintEvent(self, _event: Any) -> None:
+        self._sync_to_parent()
         w = float(self.width())
         h = float(self.height())
         if w < 10 or h < 10:
@@ -735,15 +969,13 @@ class ConvoyCrateDropCover(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
         if self._elapsed_ms < self._delay_ms:
-            # Waiting for sequential drop beat: dark sealed silhouette
-            painter.setBrush(QColor("#141B29"))
+            painter.setBrush(QColor(20, 27, 41, 220))
             painter.setPen(QPen(QColor("#2A354D"), 1.2, Qt.PenStyle.DashLine))
             painter.drawRoundedRect(QRectF(0.0, 0.0, w, h), 12.0, 12.0)
             painter.end()
             return
 
         t = max(0.0, min(1.0, (self._elapsed_ms - self._delay_ms) / float(self._drop_ms)))
-        # Crisp downward reveal wipe (heavy crate slamming down into slot)
         wipe = min(1.0, t / 0.55)
         wipe_ease = 1.0 - ((1.0 - wipe) ** 3)
         cover_y = h * wipe_ease
@@ -752,11 +984,9 @@ class ConvoyCrateDropCover(QWidget):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.drawRoundedRect(QRectF(0.0, cover_y, w, h - cover_y), 10.0, 10.0)
 
-        # Thud impact dust puff + edge gleam (t >= 0.45)
         if t >= 0.42:
             dt = (t - 0.42) / 0.58
             d_ease = 1.0 - ((1.0 - dt) ** 2)
-            # Edge impact flash
             edge_a = int(235 * (1.0 - dt))
             ec = QColor("#F6C85F" if self._is_contraband else self._accent)
             ec.setAlpha(edge_a)
@@ -764,18 +994,16 @@ class ConvoyCrateDropCover(QWidget):
             painter.setPen(QPen(ec, 3.0 if self._is_contraband else 2.2))
             painter.drawRoundedRect(QRectF(1.5, 1.5, w - 3.0, h - 3.0), 12.0, 12.0)
 
-            # Contraband special golden/violet flare sweep
             if self._is_contraband:
                 flare_r = max(w, h) * (0.25 + 0.55 * d_ease)
                 fg = QRadialGradient(QPointF(w * 0.5, h * 0.42), flare_r)
-                fg.setColorAt(0.0, QColor(246, 200, 95, int(130 * (1.0 - dt))))
-                fg.setColorAt(0.55, QColor(192, 132, 252, int(85 * (1.0 - dt))))
+                fg.setColorAt(0.0, QColor(86, 212, 224, int(125 * (1.0 - dt))))
+                fg.setColorAt(0.55, QColor(192, 132, 252, int(95 * (1.0 - dt))))
                 fg.setColorAt(1.0, QColor(192, 132, 252, 0))
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(fg)
                 painter.drawRoundedRect(QRectF(0.0, 0.0, w, h), 12.0, 12.0)
 
-            # Bottom thud dust puffs
             painter.setPen(Qt.PenStyle.NoPen)
             for dp in self._dust:
                 da = int(175 * (1.0 - dt))
@@ -792,7 +1020,7 @@ class ConvoyCrateDropCover(QWidget):
 
 
 class ConvoyResolveOverlay(QWidget):
-    """~480ms wax-seal / iron-latch unseal burst when claiming a Supply Convoy crate."""
+    """~480-580ms wax-seal / iron-latch unseal burst when claiming a Supply Convoy crate."""
 
     def __init__(
         self,
@@ -809,7 +1037,7 @@ class ConvoyResolveOverlay(QWidget):
         self._effect_kind = effect_kind
         self._on_finished = on_finished
         self._elapsed_ms = 0
-        self._duration_ms = 480
+        self._duration_ms = 580 if effect_kind == "contraband" else 480
         self._done = False
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setGeometry(parent.rect())
@@ -818,7 +1046,7 @@ class ConvoyResolveOverlay(QWidget):
             "treasury": ("#F6C85F", "#C084FC"),
             "insight": ("#56D4E0", "#F6C85F"),
             "provisions": ("#6BBF7A", "#F6A84C"),
-            "contraband": ("#F6C85F", "#C084FC"),
+            "contraband": ("#56D4E0", "#C084FC"),
         }
         p1, p2 = palette_map.get(effect_kind, (accent_hex, "#F8FAFC"))
         self._primary = QColor(p1)
@@ -828,11 +1056,11 @@ class ConvoyResolveOverlay(QWidget):
         self._sparks: list[dict[str, float]] = [
             {
                 "ang": rng.uniform(0.0, math.tau),
-                "spd": rng.uniform(55.0, 185.0),
-                "sz": rng.uniform(2.2, 4.8),
-                "alt": 1.0 if idx % 3 == 0 else 0.0,
+                "spd": rng.uniform(55.0, 195.0),
+                "sz": rng.uniform(2.2, 5.0),
+                "alt": 1.0 if idx % 2 == 0 else 0.0,
             }
-            for idx in range(30)
+            for idx in range(38 if effect_kind == "contraband" else 30)
         ]
 
         self._timer = QTimer(self)
@@ -857,9 +1085,9 @@ class ConvoyResolveOverlay(QWidget):
         self.hide()
         cb = self._on_finished
         self._on_finished = None
-        if cb is not None:
-            cb()
         self.deleteLater()
+        if cb is not None:
+            QTimer.singleShot(0, cb)
 
     def mousePressEvent(self, event: Any) -> None:
         self.skip_now()
@@ -886,7 +1114,6 @@ class ConvoyResolveOverlay(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-        # Dim unchosen crates
         dim_a = int(175 * min(1.0, t * 2.4))
         painter.setPen(Qt.PenStyle.NoPen)
         for ur in self._unchosen_rects:
@@ -894,11 +1121,10 @@ class ConvoyResolveOverlay(QWidget):
             painter.drawRoundedRect(ur.adjusted(-2.0, -2.0, 2.0, 2.0), 12.0, 12.0)
 
         c = self._chosen_rect.center()
-        # Unseal flash halo
-        halo_r = max(self._chosen_rect.width(), self._chosen_rect.height()) * (0.45 + 0.45 * ease)
+        halo_r = max(self._chosen_rect.width(), self._chosen_rect.height()) * (0.45 + 0.48 * ease)
         grad = QRadialGradient(c, halo_r)
         g_in = QColor(self._primary)
-        g_in.setAlpha(int(120 * fade))
+        g_in.setAlpha(int(125 * fade))
         g_out = QColor(self._primary)
         g_out.setAlpha(0)
         grad.setColorAt(0.0, g_in)
@@ -906,20 +1132,18 @@ class ConvoyResolveOverlay(QWidget):
         painter.setBrush(grad)
         painter.drawEllipse(c, halo_r, halo_r)
 
-        # Crisp border highlight + cracked wax-seal octagon ring
         fc = QColor(self._primary)
         fc.setAlpha(int(240 * fade))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(QPen(fc, 3.0))
         painter.drawRoundedRect(self._chosen_rect, 12.0, 12.0)
 
-        ring_r = 24.0 + ease * 175.0
+        ring_r = 24.0 + ease * 185.0
         rc = QColor(self._secondary if self._effect_kind == "contraband" else self._primary)
         rc.setAlpha(int(215 * (1.0 - t)))
-        painter.setPen(QPen(rc, max(1.2, 3.2 * (1.0 - t))))
+        painter.setPen(QPen(rc, max(1.2, 3.4 * (1.0 - t))))
         painter.drawEllipse(c, ring_r, ring_r)
 
-        # Unseal sparks
         painter.setPen(Qt.PenStyle.NoPen)
         for sp in self._sparks:
             sc = QColor(self._secondary if sp["alt"] > 0.5 else self._primary)
@@ -928,13 +1152,16 @@ class ConvoyResolveOverlay(QWidget):
             px = c.x() + math.cos(sp["ang"]) * sp["spd"] * ease
             py = c.y() + math.sin(sp["ang"]) * sp["spd"] * ease
             sz = sp["sz"] * (1.0 - 0.35 * t)
-            painter.drawEllipse(QPointF(px, py), sz, sz)
+            if self._effect_kind == "contraband":
+                _draw_diamond(painter, px, py, sz * 1.2)
+            else:
+                painter.drawEllipse(QPointF(px, py), sz, sz)
 
         painter.end()
 
 
 class ConvoyStageBackdrop(QWidget):
-    """Frontier dusk caravan lantern backdrop with sweeping light cone, dust motes & crate hover spotlight."""
+    """Painted Frontier Caravan backdrop with swaying brass lantern glow, warm dust motes & crate spotlight."""
 
     def __init__(
         self,
@@ -951,24 +1178,36 @@ class ConvoyStageBackdrop(QWidget):
         self._phase = 0.0
         self._drop_covers: list[ConvoyCrateDropCover] = []
         self._resolve: Optional[ConvoyResolveOverlay] = None
+        self._bg_cache_size: tuple[int, int] = (0, 0)
+        self._bg_pixmap: Optional[QPixmap] = None
 
         rng = random.Random(hash((has_contraband, 8821)) & 0xFFFFFFFF)
         self._motes: list[dict[str, float]] = [
             {
-                "x": rng.uniform(0.03, 0.97),
-                "y": rng.uniform(0.05, 0.95),
-                "vx": rng.uniform(0.0005, 0.0018) * (1.0 if idx % 2 == 0 else -1.0),
-                "vy": rng.uniform(-0.0016, -0.0004),
+                "x": rng.uniform(0.02, 0.98),
+                "y": rng.uniform(0.03, 0.97),
+                "vx": rng.uniform(0.0006, 0.0022) * (1.0 if idx % 2 == 0 else -1.0),
+                "vy": rng.uniform(-0.0028, -0.0008),
                 "ph": rng.uniform(0.0, math.tau),
-                "sz": rng.uniform(1.5, 3.2),
+                "sz": rng.uniform(1.8, 4.0),
+                "warm": 1.0 if idx % 3 != 0 else 0.0,
             }
-            for idx in range(24)
+            for idx in range(52)
         ]
 
         self._timer = QTimer(self)
         self._timer.setInterval(33)
         self._timer.timeout.connect(self._tick)
         self._timer.start()
+
+    def _get_scene_pixmap(self, w: int, h: int) -> Optional[QPixmap]:
+        if w < 32 or h < 32:
+            return None
+        if self._bg_pixmap is None or self._bg_cache_size != (w, h):
+            pm = load_pixmap("scenes", "convoy_caravan", w, h)
+            self._bg_pixmap = pm if not pm.isNull() else None
+            self._bg_cache_size = (w, h)
+        return self._bg_pixmap
 
     def set_hover_focus(self, norm_x: float, accent_hex: Optional[str] = None) -> None:
         self._target_focus = max(-1.0, min(1.0, float(norm_x)))
@@ -984,7 +1223,7 @@ class ConvoyStageBackdrop(QWidget):
                 if cov.is_active():
                     had_active = True
                     cov.skip_now()
-            except Exception:
+            except RuntimeError:
                 pass
         self._drop_covers.clear()
         return had_active
@@ -1027,10 +1266,15 @@ class ConvoyStageBackdrop(QWidget):
         for cov in list(self._drop_covers):
             try:
                 cov.stop()
-            except Exception:
+            except RuntimeError:
                 pass
+        self._drop_covers.clear()
         if self._resolve is not None:
-            self._resolve.stop()
+            try:
+                self._resolve.stop()
+            except RuntimeError:
+                pass
+            self._resolve = None
 
     def hideEvent(self, event: Any) -> None:
         self.stop()
@@ -1042,7 +1286,7 @@ class ConvoyStageBackdrop(QWidget):
 
     def resizeEvent(self, event: Any) -> None:
         super().resizeEvent(event)
-        if self._resolve is not None and self._resolve.isVisible():
+        if self._resolve is not None and self._resolve.is_active():
             self._resolve.setGeometry(self.rect())
             self._resolve.raise_()
 
@@ -1065,50 +1309,63 @@ class ConvoyStageBackdrop(QWidget):
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
-        # 1. Warm frontier dusk sky-to-campfloor vertical gradient
+        # 1. Full-bleed painted Frontier Caravan scene + twilight readability vignette
         sky = QLinearGradient(0.0, 0.0, 0.0, h)
         sky.setColorAt(0.0, QColor("#121928"))
-        sky.setColorAt(0.65, QColor("#141B29"))
         sky.setColorAt(1.0, QColor("#1A1F2B"))
         painter.fillRect(QRectF(0.0, 0.0, w, h), sky)
 
-        # 2. Gentle swaying caravan lantern spotlight following hovered crate
+        scene_pm = self._get_scene_pixmap(int(w), int(h))
+        if scene_pm is not None:
+            painter.drawPixmap(0, 0, scene_pm)
+            # Gentle twilight vignette — keeps wagons, lanterns & mountain pass vivid while framing cards
+            veil = QLinearGradient(0.0, 0.0, 0.0, h)
+            veil.setColorAt(0.0, QColor(12, 16, 26, 56))
+            veil.setColorAt(0.45, QColor(14, 18, 28, 68))
+            veil.setColorAt(1.0, QColor(14, 18, 28, 108))
+            painter.fillRect(QRectF(0.0, 0.0, w, h), veil)
+
+        # 2. Warm breathing caravan lantern halos on left & right wagons + hovering crate spotlight
         sway = math.sin(self._phase * 0.9) * 0.04
         spot_x = w * (0.50 + 0.24 * self._cur_focus + sway)
-        spot_y = h * 0.22
-        spot_r = max(w, h) * 0.56
+        spot_y = h * 0.28
+        spot_r = max(w, h) * 0.52
         pulse = 0.5 + 0.5 * math.sin(self._phase * 1.5)
+
+        for lx, ly in ((w * 0.13, h * 0.56), (w * 0.82, h * 0.56), (w * 0.55, h * 0.42)):
+            lr = min(w, h) * 0.22
+            lg = QRadialGradient(QPointF(lx, ly), lr)
+            lg.setColorAt(0.0, QColor(246, 185, 76, int(52 + 24 * pulse)))
+            lg.setColorAt(1.0, QColor(246, 185, 76, 0))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(lg)
+            painter.drawEllipse(QPointF(lx, ly), lr, lr)
 
         beam = QRadialGradient(QPointF(spot_x, spot_y), spot_r)
         c_core = QColor(self._cur_col)
-        c_core.setAlpha(int(34 + 12 * pulse + 16 * abs(self._cur_focus)))
+        c_core.setAlpha(int(48 + 16 * pulse + 20 * abs(self._cur_focus)))
         c_edge = QColor(self._cur_col)
         c_edge.setAlpha(0)
         beam.setColorAt(0.0, c_core)
-        beam.setColorAt(0.55, QColor(self._cur_col.red(), self._cur_col.green(), self._cur_col.blue(), 10))
+        beam.setColorAt(0.55, QColor(self._cur_col.red(), self._cur_col.green(), self._cur_col.blue(), 16))
         beam.setColorAt(1.0, c_edge)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(beam)
         painter.drawRect(QRectF(0.0, 0.0, w, h))
 
-        # Subtle painted horizon ground band + lantern glow accents
-        floor_y = h * 0.84
-        painter.setPen(QPen(QColor(246, 200, 95, 22), 1.0))
-        painter.drawLine(QPointF(24.0, floor_y), QPointF(w - 24.0, floor_y))
-
-        # 3. Drifting warm caravan dust motes
+        # 3. Abundant drifting warm caravan campfire sparks & lantern dust motes
         painter.setPen(Qt.PenStyle.NoPen)
         for m in self._motes:
             mx = m["x"] * w
             my = m["y"] * h
-            twinkle = 0.45 + 0.55 * math.sin(m["ph"] * 1.5)
-            ma = int(34 + 56 * twinkle)
-            mc = QColor(self._cur_col)
-            mc.setAlpha(ma)
+            twinkle = 0.40 + 0.60 * math.sin(m["ph"] * 1.5)
+            ma = int(76 + 130 * twinkle)
+            mc = QColor(246, 200, 95, ma) if m.get("warm", 1.0) > 0.5 else QColor(self._cur_col.red(), self._cur_col.green(), self._cur_col.blue(), ma)
             painter.setBrush(QColor(mc.red(), mc.green(), mc.blue(), ma // 3))
-            painter.drawEllipse(QPointF(mx, my), m["sz"] * 1.8, m["sz"] * 1.8)
+            painter.drawEllipse(QPointF(mx, my), m["sz"] * 2.1, m["sz"] * 2.1)
             painter.setBrush(mc)
-            painter.drawEllipse(QPointF(mx, my), m["sz"] * 0.8, m["sz"] * 0.8)
+            painter.drawEllipse(QPointF(mx, my), m["sz"] * 0.9, m["sz"] * 0.9)
 
         painter.end()

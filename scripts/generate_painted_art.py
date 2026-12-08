@@ -376,6 +376,24 @@ JOBS: list[tuple[str, str, str, list[tuple[str, float, float, float, float, int,
             ("relics/thornmail_sigil.jpg", 0.02, 0.02, 0.96, 0.96, 192, 192),
         ],
     ),
+    (
+        "scene_convoy_caravan",
+        "16:9",
+        STYLE_BIOME
+        + "\nScene: Citadel Frontier Supply Convoy — heavy medieval canvas-covered supply wagons halted along a twilight mountain pass camp, "
+        "glowing warm brass hanging lanterns illuminating iron-banded timber cargo crates and tarps framing the left and right edges, "
+        "soft warm campfire haze and faint distant mountain silhouettes across a calm dark midnight-navy center sky so foreground UI cards stay clean and legible.",
+        [("scenes/convoy_caravan.jpg", 0.0, 0.0, 1.0, 1.0, 960, 540)],
+    ),
+    (
+        "scene_ancient_shrine",
+        "16:9",
+        STYLE_BIOME
+        + "\nScene: Ancient Runic Stone Shrine Sanctuary — weathered gothic obsidian-slate stone archways and carved monolith pillars framing the left and right edges "
+        "of a quiet misty ruin at night, faint luminous cyan (#56D4E0) and soft violet (#C084FC) ancient runes etched on a distant central altar dais, "
+        "moody dark indigo atmospheric haze across the center so foreground UI cards remain effortlessly legible.",
+        [("scenes/ancient_shrine.jpg", 0.0, 0.0, 1.0, 1.0, 960, 540)],
+    ),
 ]
 
 
