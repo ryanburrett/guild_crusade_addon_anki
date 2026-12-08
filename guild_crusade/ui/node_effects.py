@@ -1369,3 +1369,725 @@ class ConvoyStageBackdrop(QWidget):
             painter.drawEllipse(QPointF(mx, my), m["sz"] * 0.9, m["sz"] * 0.9)
 
         painter.end()
+
+
+# ============================================================================
+# OUTPOST BAZAAR ANIMATION SUITE
+# ============================================================================
+
+
+class OutpostActionBurstOverlay(QWidget):
+    """~380ms snappy payoff overlay for Outpost Buy (coin/rarity glint), Rest (heal wave), & Reroll (shimmer)."""
+
+    def __init__(
+        self,
+        parent: QWidget,
+        mode: str,
+        target_rect: QRectF,
+        accent_hex: str,
+        on_finished: Callable[[], None],
+    ) -> None:
+        super().__init__(parent)
+        self._mode = mode  # "buy" | "rest" | "reroll"
+        self._target_rect = QRectF(target_rect)
+        self._primary = QColor("#6BBF7A" if mode == "rest" else accent_hex)
+        self._gold = QColor("#F6C85F")
+        self._on_finished = on_finished
+        self._elapsed_ms = 0
+        self._duration_ms = 380
+        self._done = False
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        parent.installEventFilter(self)
+        self._sync_to_parent()
+
+        rng = random.Random(hash((mode, accent_hex, int(target_rect.x()), int(target_rect.y()))) & 0xFFFFFFFF)
+        self._sparks: list[dict[str, float]] = [
+            {
+                "ang": rng.uniform(0.0, math.tau),
+                "spd": rng.uniform(45.0, 155.0),
+                "u": rng.uniform(0.05, 0.95),
+                "vy": rng.uniform(-75.0, -25.0),
+                "sz": rng.uniform(2.2, 4.8),
+                "gold": 1.0 if idx % 2 == 0 else 0.0,
+            }
+            for idx in range(28)
+        ]
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(20)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+        self.show()
+        self.raise_()
+
+    def _sync_to_parent(self) -> None:
+        p = self.parentWidget()
+        if p is not None and p.width() > 0 and p.height() > 0:
+            if self.geometry() != p.rect():
+                self.setGeometry(p.rect())
+
+    def eventFilter(self, obj: Any, event: Any) -> bool:
+        if obj is self.parentWidget() and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            if not self._done:
+                self._sync_to_parent()
+                self.raise_()
+        return super().eventFilter(obj, event)
+
+    def stop(self) -> None:
+        if self._timer.isActive():
+            self._timer.stop()
+
+    def is_active(self) -> bool:
+        return not self._done
+
+    def skip_now(self) -> None:
+        if self._done:
+            return
+        self._done = True
+        self.stop()
+        self.hide()
+        cb = self._on_finished
+        self._on_finished = None
+        self.deleteLater()
+        if cb is not None:
+            QTimer.singleShot(0, cb)
+
+    def mousePressEvent(self, event: Any) -> None:
+        self.skip_now()
+        event.accept()
+
+    def closeEvent(self, event: Any) -> None:
+        self.stop()
+        super().closeEvent(event)
+
+    def _tick(self) -> None:
+        if self._done:
+            return
+        self._sync_to_parent()
+        self._elapsed_ms += 20
+        if self._elapsed_ms >= self._duration_ms:
+            self.skip_now()
+            return
+        self.update()
+
+    def paintEvent(self, _event: Any) -> None:
+        self._sync_to_parent()
+        w = float(self.width())
+        h = float(self.height())
+        if w < 20 or h < 20:
+            return
+        t = max(0.0, min(1.0, self._elapsed_ms / float(self._duration_ms)))
+        ease = 1.0 - ((1.0 - t) ** 3)
+        fade = max(0.0, 1.0 - max(0.0, (t - 0.25) / 0.75))
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        if self._mode == "buy":
+            c = self._target_rect.center()
+            halo_r = max(self._target_rect.width(), self._target_rect.height()) * (0.42 + 0.45 * ease)
+            grad = QRadialGradient(c, halo_r)
+            c0 = QColor(self._primary)
+            c0.setAlpha(int(115 * fade))
+            c1 = QColor(self._primary)
+            c1.setAlpha(0)
+            grad.setColorAt(0.0, c0)
+            grad.setColorAt(1.0, c1)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(grad)
+            painter.drawEllipse(c, halo_r, halo_r)
+
+            fc = QColor(self._gold)
+            fc.setAlpha(int(240 * fade))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(fc, 3.0))
+            painter.drawRoundedRect(self._target_rect, 11.0, 11.0)
+
+            ring_r = 22.0 + ease * 150.0
+            rc = QColor(self._primary)
+            rc.setAlpha(int(215 * (1.0 - t)))
+            painter.setPen(QPen(rc, max(1.2, 3.0 * (1.0 - t))))
+            painter.drawEllipse(c, ring_r, ring_r)
+
+            painter.setPen(Qt.PenStyle.NoPen)
+            for sp in self._sparks:
+                sc = QColor(self._gold if sp["gold"] > 0.5 else self._primary)
+                sc.setAlpha(int(240 * (1.0 - t)))
+                painter.setBrush(sc)
+                px = c.x() + math.cos(sp["ang"]) * sp["spd"] * ease
+                py = c.y() + math.sin(sp["ang"]) * sp["spd"] * ease
+                _draw_diamond(painter, px, py, sp["sz"] * (1.0 - 0.35 * t))
+
+        elif self._mode == "rest":
+            # Warm emerald/amber healing wave sweeping cleanly across the 3-Hero HP strip
+            r = self._target_rect
+            sweep_x = r.left() + r.width() * ease
+            wave_w = max(85.0, r.width() * 0.28)
+            wg = QLinearGradient(sweep_x - wave_w, r.top(), sweep_x + wave_w * 0.45, r.top())
+            wg.setColorAt(0.0, QColor(107, 191, 122, 0))
+            wg.setColorAt(0.55, QColor(107, 191, 122, int(145 * fade)))
+            wg.setColorAt(0.85, QColor(246, 200, 95, int(115 * fade)))
+            wg.setColorAt(1.0, QColor(246, 200, 95, 0))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(wg)
+            painter.drawRoundedRect(r.adjusted(-2.0, -2.0, 2.0, 2.0), 9.0, 9.0)
+
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(107, 191, 122, int(235 * fade)), 2.4))
+            painter.drawRoundedRect(r, 9.0, 9.0)
+
+            painter.setPen(Qt.PenStyle.NoPen)
+            for sp in self._sparks:
+                sc = QColor(246, 200, 95, int(225 * (1.0 - t))) if sp["gold"] > 0.5 else QColor(107, 191, 122, int(235 * (1.0 - t)))
+                painter.setBrush(sc)
+                px = r.left() + sp["u"] * r.width()
+                py = r.center().y() + sp["vy"] * ease
+                sz = sp["sz"] * (1.0 - 0.35 * t)
+                painter.drawEllipse(QPointF(px, py), sz, sz)
+
+        else:  # "reroll" lantern sweep across shelf
+            band_x = -w * 0.25 + (w * 1.50) * ease
+            bw = w * 0.22
+            sg = QLinearGradient(band_x - bw, 0.0, band_x + bw, 0.0)
+            sg.setColorAt(0.0, QColor(246, 200, 95, 0))
+            sg.setColorAt(0.5, QColor(246, 200, 95, int(110 * fade)))
+            sg.setColorAt(1.0, QColor(86, 212, 224, 0))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(sg)
+            painter.drawRect(QRectF(0.0, h * 0.16, w, h * 0.68))
+
+            for sp in self._sparks:
+                sc = QColor(246, 200, 95, int(215 * (1.0 - t))) if sp["gold"] > 0.5 else QColor(86, 212, 224, int(215 * (1.0 - t)))
+                painter.setBrush(sc)
+                px = band_x + (sp["u"] - 0.5) * bw * 1.1
+                py = h * (0.25 + 0.50 * sp["u"]) + sp["vy"] * 0.35 * ease
+                _draw_diamond(painter, px, py, sp["sz"] * (1.0 - 0.3 * t))
+
+        painter.end()
+
+
+class OutpostStageBackdrop(QWidget):
+    """Painted Frontier Outpost Bazaar backdrop with crackling campfire hearth glow, fire sparks & hover spotlight."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._base_col = QColor("#F6A84C")
+        self._target_col = QColor(self._base_col)
+        self._cur_col = QColor(self._base_col)
+        self._target_focus = 0.0
+        self._cur_focus = 0.0
+        self._phase = 0.0
+        self._burst: Optional[OutpostActionBurstOverlay] = None
+        self._bg_cache_size: tuple[int, int] = (0, 0)
+        self._bg_pixmap: Optional[QPixmap] = None
+
+        rng = random.Random(6143)
+        self._sparks: list[dict[str, float]] = [
+            {
+                "x": rng.uniform(0.03, 0.97),
+                "y": rng.uniform(0.03, 0.97),
+                "vx": rng.uniform(-0.0014, 0.0014),
+                "vy": rng.uniform(-0.0038, -0.0012),
+                "sway": rng.uniform(0.004, 0.015),
+                "ph": rng.uniform(0.0, math.tau),
+                "sz": rng.uniform(1.7, 3.8),
+                "ember": 1.0 if idx % 3 != 0 else 0.0,
+            }
+            for idx in range(48)
+        ]
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(33)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+
+    def _get_scene_pixmap(self, w: int, h: int) -> Optional[QPixmap]:
+        if w < 32 or h < 32:
+            return None
+        if self._bg_pixmap is None or self._bg_cache_size != (w, h):
+            pm = load_pixmap("scenes", "outpost_bazaar", w, h)
+            self._bg_pixmap = pm if not pm.isNull() else None
+            self._bg_cache_size = (w, h)
+        return self._bg_pixmap
+
+    def set_hover_focus(self, norm_x: float, accent_hex: Optional[str] = None) -> None:
+        self._target_focus = max(-1.0, min(1.0, float(norm_x)))
+        self._target_col = QColor(accent_hex) if accent_hex else QColor(self._base_col)
+
+    def _map_rect(self, widget: Optional[QWidget]) -> QRectF:
+        if widget is None:
+            return QRectF(0.0, 0.0, float(self.width()), float(self.height()))
+        tl = widget.mapTo(self, widget.rect().topLeft())
+        return QRectF(float(tl.x()), float(tl.y()), float(widget.width()), float(widget.height()))
+
+    def trigger_purchase(self, card_widget: QWidget, accent_hex: str, on_finished: Callable[[], None]) -> None:
+        if self._burst is not None and self._burst.is_active():
+            self._burst.skip_now()
+        self._burst = OutpostActionBurstOverlay(
+            self, "buy", self._map_rect(card_widget), accent_hex, on_finished
+        )
+
+    def trigger_rest(self, loadout_widget: QWidget, on_finished: Callable[[], None]) -> None:
+        if self._burst is not None and self._burst.is_active():
+            self._burst.skip_now()
+        self._burst = OutpostActionBurstOverlay(
+            self, "rest", self._map_rect(loadout_widget), "#6BBF7A", on_finished
+        )
+
+    def trigger_reroll(self, on_finished: Callable[[], None]) -> None:
+        if self._burst is not None and self._burst.is_active():
+            self._burst.skip_now()
+        self._burst = OutpostActionBurstOverlay(
+            self, "reroll", QRectF(0.0, 0.0, float(self.width()), float(self.height())), "#F6C85F", on_finished
+        )
+
+    def skip_active_animation(self) -> bool:
+        if self._burst is not None and self._burst.is_active():
+            self._burst.skip_now()
+            return True
+        return False
+
+    def stop(self) -> None:
+        if self._timer.isActive():
+            self._timer.stop()
+        if self._burst is not None:
+            try:
+                self._burst.stop()
+            except RuntimeError:
+                pass
+            self._burst = None
+
+    def hideEvent(self, event: Any) -> None:
+        self.stop()
+        super().hideEvent(event)
+
+    def closeEvent(self, event: Any) -> None:
+        self.stop()
+        super().closeEvent(event)
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        if self._burst is not None and self._burst.is_active():
+            self._burst.setGeometry(self.rect())
+            self._burst.raise_()
+
+    def _tick(self) -> None:
+        self._phase = (self._phase + 0.028) % (math.tau * 200.0)
+        self._cur_focus += (self._target_focus - self._cur_focus) * 0.14
+        self._cur_col = _lerp_color(self._cur_col, self._target_col, 0.14, 255)
+        for sp in self._sparks:
+            sp["x"] = (sp["x"] + sp["vx"]) % 1.0
+            sp["y"] += sp["vy"]
+            sp["ph"] += 0.055
+            if sp["y"] < -0.04:
+                sp["y"] = 1.04
+        self.update()
+
+    def paintEvent(self, _event: Any) -> None:
+        w = float(self.width())
+        h = float(self.height())
+        if w < 20 or h < 20:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        sky = QLinearGradient(0.0, 0.0, 0.0, h)
+        sky.setColorAt(0.0, QColor("#121826"))
+        sky.setColorAt(1.0, QColor("#1A1E2A"))
+        painter.fillRect(QRectF(0.0, 0.0, w, h), sky)
+
+        scene_pm = self._get_scene_pixmap(int(w), int(h))
+        if scene_pm is not None:
+            painter.drawPixmap(0, 0, scene_pm)
+            veil = QLinearGradient(0.0, 0.0, 0.0, h)
+            veil.setColorAt(0.0, QColor(12, 16, 26, 58))
+            veil.setColorAt(0.45, QColor(14, 18, 28, 74))
+            veil.setColorAt(1.0, QColor(14, 18, 28, 118))
+            painter.fillRect(QRectF(0.0, 0.0, w, h), veil)
+
+        # Warm flickering hearth campfire glow (aligned to painted campfire at 0.50, 0.50) + 4 hanging stall lanterns
+        flicker = 0.5 + 0.35 * math.sin(self._phase * 2.3) + 0.15 * math.sin(self._phase * 5.1)
+        hearth_r = min(w, h) * 0.32
+        hg = QRadialGradient(QPointF(w * 0.50, h * 0.49), hearth_r)
+        hg.setColorAt(0.0, QColor(246, 168, 76, int(68 + 30 * flicker)))
+        hg.setColorAt(0.55, QColor(246, 140, 56, int(26 + 14 * flicker)))
+        hg.setColorAt(1.0, QColor(246, 140, 56, 0))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(hg)
+        painter.drawEllipse(QPointF(w * 0.50, h * 0.49), hearth_r, hearth_r)
+
+        for lx, ly, lscale in (
+            (w * 0.07, h * 0.44, 0.18),
+            (w * 0.29, h * 0.44, 0.13),
+            (w * 0.71, h * 0.44, 0.13),
+            (w * 0.93, h * 0.44, 0.18),
+        ):
+            lr = min(w, h) * lscale
+            lg = QRadialGradient(QPointF(lx, ly), lr)
+            lg.setColorAt(0.0, QColor(246, 200, 95, int(52 + 22 * flicker)))
+            lg.setColorAt(1.0, QColor(246, 200, 95, 0))
+            painter.setBrush(lg)
+            painter.drawEllipse(QPointF(lx, ly), lr, lr)
+
+        # Hover spotlight gliding cleanly toward hovered offering's rarity accent
+        spot_x = w * (0.50 + 0.26 * self._cur_focus)
+        spot_y = h * 0.54
+        spot_r = max(w, h) * 0.44
+        sg = QRadialGradient(QPointF(spot_x, spot_y), spot_r)
+        c_in = QColor(self._cur_col)
+        c_in.setAlpha(int(36 + 26 * abs(self._cur_focus)))
+        c_out = QColor(self._cur_col)
+        c_out.setAlpha(0)
+        sg.setColorAt(0.0, c_in)
+        sg.setColorAt(1.0, c_out)
+        painter.setBrush(sg)
+        painter.drawRect(QRectF(0.0, 0.0, w, h))
+
+        # Rising campfire embers & bazaar lantern sparks
+        for sp in self._sparks:
+            sx = (sp["x"] + math.sin(sp["ph"]) * sp["sway"]) * w
+            sy = sp["y"] * h
+            tw = 0.40 + 0.60 * math.sin(sp["ph"] * 1.6)
+            sa = int(78 + 135 * tw)
+            sc = QColor(246, 185, 86, sa) if sp["ember"] > 0.5 else QColor(self._cur_col.red(), self._cur_col.green(), self._cur_col.blue(), sa)
+            painter.setBrush(QColor(sc.red(), sc.green(), sc.blue(), sa // 3))
+            painter.drawEllipse(QPointF(sx, sy), sp["sz"] * 2.0, sp["sz"] * 2.0)
+            painter.setBrush(sc)
+            painter.drawEllipse(QPointF(sx, sy), sp["sz"] * 0.85, sp["sz"] * 0.85)
+
+        painter.end()
+
+
+# ============================================================================
+# IN-BATTLE SKIRMISH & BOSS TROPHY REWARD EFFECTS
+# ============================================================================
+
+
+class BattleRewardClaimOverlay(QWidget):
+    """~450ms rarity-colored claim payoff burst over the frosted Battle Arena before returning to Map."""
+
+    def __init__(
+        self,
+        parent: QWidget,
+        chosen_rect: QRectF,
+        unchosen_rects: list[QRectF],
+        accent_hex: str,
+        is_boss: bool,
+        on_finished: Callable[[], None],
+    ) -> None:
+        super().__init__(parent)
+        self._chosen_rect = QRectF(chosen_rect)
+        self._unchosen_rects = [QRectF(r) for r in unchosen_rects]
+        self._primary = QColor(accent_hex)
+        self._gold = QColor("#F6C85F")
+        self._is_boss = bool(is_boss)
+        self._on_finished = on_finished
+        self._elapsed_ms = 0
+        self._duration_ms = 480 if is_boss else 420
+        self._done = False
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        parent.installEventFilter(self)
+        self._sync_to_parent()
+
+        rng = random.Random(hash((accent_hex, is_boss, int(chosen_rect.x()))) & 0xFFFFFFFF)
+        self._sparks: list[dict[str, float]] = [
+            {
+                "ang": rng.uniform(0.0, math.tau),
+                "spd": rng.uniform(55.0, 195.0 if is_boss else 160.0),
+                "sz": rng.uniform(2.4, 5.2),
+                "gold": 1.0 if (is_boss and idx % 2 == 0) else (1.0 if idx % 3 == 0 else 0.0),
+            }
+            for idx in range(38 if is_boss else 28)
+        ]
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(20)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+        self.show()
+        self.raise_()
+
+    def _sync_to_parent(self) -> None:
+        p = self.parentWidget()
+        if p is not None and p.width() > 0 and p.height() > 0:
+            if self.geometry() != p.rect():
+                self.setGeometry(p.rect())
+
+    def eventFilter(self, obj: Any, event: Any) -> bool:
+        if obj is self.parentWidget() and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            if not self._done:
+                self._sync_to_parent()
+                self.raise_()
+        return super().eventFilter(obj, event)
+
+    def stop(self) -> None:
+        if self._timer.isActive():
+            self._timer.stop()
+
+    def is_active(self) -> bool:
+        return not self._done
+
+    def skip_now(self) -> None:
+        if self._done:
+            return
+        self._done = True
+        self.stop()
+        self.hide()
+        cb = self._on_finished
+        self._on_finished = None
+        self.deleteLater()
+        if cb is not None:
+            QTimer.singleShot(0, cb)
+
+    def mousePressEvent(self, event: Any) -> None:
+        self.skip_now()
+        event.accept()
+
+    def closeEvent(self, event: Any) -> None:
+        self.stop()
+        super().closeEvent(event)
+
+    def _tick(self) -> None:
+        if self._done:
+            return
+        self._sync_to_parent()
+        self._elapsed_ms += 20
+        if self._elapsed_ms >= self._duration_ms:
+            self.skip_now()
+            return
+        self.update()
+
+    def paintEvent(self, _event: Any) -> None:
+        self._sync_to_parent()
+        t = max(0.0, min(1.0, self._elapsed_ms / float(self._duration_ms)))
+        ease = 1.0 - ((1.0 - t) ** 3)
+        fade = max(0.0, 1.0 - max(0.0, (t - 0.28) / 0.72))
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        dim_a = int(165 * min(1.0, t * 2.4))
+        painter.setPen(Qt.PenStyle.NoPen)
+        for ur in self._unchosen_rects:
+            painter.setBrush(QColor(11, 15, 24, dim_a))
+            painter.drawRoundedRect(ur.adjusted(-2.0, -2.0, 2.0, 2.0), 11.0, 11.0)
+
+        c = self._chosen_rect.center()
+        halo_r = max(self._chosen_rect.width(), self._chosen_rect.height()) * (0.48 + 0.50 * ease)
+        grad = QRadialGradient(c, halo_r)
+        c0 = QColor(self._primary)
+        c0.setAlpha(int(130 * fade))
+        c1 = QColor(self._primary)
+        c1.setAlpha(0)
+        grad.setColorAt(0.0, c0)
+        grad.setColorAt(1.0, c1)
+        painter.setBrush(grad)
+        painter.drawEllipse(c, halo_r, halo_r)
+
+        fc = QColor(self._gold if self._is_boss else self._primary)
+        fc.setAlpha(int(245 * fade))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(fc, 3.2))
+        painter.drawRoundedRect(self._chosen_rect, 11.0, 11.0)
+
+        ring_r = 24.0 + ease * (205.0 if self._is_boss else 165.0)
+        rc = QColor(self._primary)
+        rc.setAlpha(int(220 * (1.0 - t)))
+        painter.setPen(QPen(rc, max(1.2, 3.4 * (1.0 - t))))
+        painter.drawEllipse(c, ring_r, ring_r)
+
+        if self._is_boss:
+            r2 = 16.0 + ease * 135.0
+            gc = QColor(self._gold)
+            gc.setAlpha(int(200 * (1.0 - t)))
+            painter.setPen(QPen(gc, 2.0, Qt.PenStyle.DashLine))
+            painter.drawEllipse(c, r2, r2)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        for sp in self._sparks:
+            sc = QColor(self._gold if sp["gold"] > 0.5 else self._primary)
+            sc.setAlpha(int(240 * (1.0 - t)))
+            painter.setBrush(sc)
+            px = c.x() + math.cos(sp["ang"]) * sp["spd"] * ease
+            py = c.y() + math.sin(sp["ang"]) * sp["spd"] * ease
+            sz = sp["sz"] * (1.0 - 0.35 * t)
+            if self._is_boss:
+                _draw_diamond(painter, px, py, sz * 1.2)
+            else:
+                painter.drawEllipse(QPointF(px, py), sz, sz)
+
+        painter.end()
+
+
+class BattleRewardBackdrop(QWidget):
+    """Translucent living victory atmosphere layered over the frosted Battle Arena canvas.
+
+    Skirmish mode: calm floating victory embers + hover spotlight.
+    Boss Trophy mode: rotating golden victory rays + gilded trophy embers + rarity hover glow.
+    """
+
+    def __init__(self, is_boss: bool = False, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self._is_boss = bool(is_boss)
+        self._base_col = QColor("#F6C85F" if is_boss else "#56D4E0")
+        self._target_col = QColor(self._base_col)
+        self._cur_col = QColor(self._base_col)
+        self._target_focus = 0.0
+        self._cur_focus = 0.0
+        self._phase = 0.0
+        self._claim: Optional[BattleRewardClaimOverlay] = None
+
+        rng = random.Random(9137 if is_boss else 3511)
+        mote_cnt = 46 if is_boss else 32
+        self._motes: list[dict[str, float]] = [
+            {
+                "x": rng.uniform(0.02, 0.98),
+                "y": rng.uniform(0.04, 0.98),
+                "vy": rng.uniform(-0.0042, -0.0014),
+                "sway": rng.uniform(0.004, 0.015),
+                "ph": rng.uniform(0.0, math.tau),
+                "sz": rng.uniform(1.8, 4.2 if is_boss else 3.4),
+                "diamond": 1.0 if (is_boss and idx % 2 == 0) else (1.0 if idx % 4 == 0 else 0.0),
+                "gold": 1.0 if (is_boss and idx % 3 != 0) else 0.0,
+            }
+            for idx in range(mote_cnt)
+        ]
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(33)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+
+    def set_hover_focus(self, norm_x: float, accent_hex: Optional[str] = None) -> None:
+        self._target_focus = max(-1.0, min(1.0, float(norm_x)))
+        self._target_col = QColor(accent_hex) if accent_hex else QColor(self._base_col)
+
+    def start_claim(
+        self,
+        chosen_widget: QWidget,
+        unchosen_widgets: list[QWidget],
+        accent_hex: str,
+        on_finished: Callable[[], None],
+    ) -> None:
+        if self._claim is not None and self._claim.is_active():
+            return
+        c_tl = chosen_widget.mapTo(self, chosen_widget.rect().topLeft())
+        c_rect = QRectF(float(c_tl.x()), float(c_tl.y()), float(chosen_widget.width()), float(chosen_widget.height()))
+        u_rects: list[QRectF] = []
+        for uw in unchosen_widgets:
+            u_tl = uw.mapTo(self, uw.rect().topLeft())
+            u_rects.append(QRectF(float(u_tl.x()), float(u_tl.y()), float(uw.width()), float(uw.height())))
+        self._claim = BattleRewardClaimOverlay(
+            self,
+            chosen_rect=c_rect,
+            unchosen_rects=u_rects,
+            accent_hex=accent_hex,
+            is_boss=self._is_boss,
+            on_finished=on_finished,
+        )
+
+    def skip_active_animation(self) -> bool:
+        if self._claim is not None and self._claim.is_active():
+            self._claim.skip_now()
+            return True
+        return False
+
+    def stop(self) -> None:
+        if self._timer.isActive():
+            self._timer.stop()
+        if self._claim is not None:
+            try:
+                self._claim.stop()
+            except RuntimeError:
+                pass
+            self._claim = None
+
+    def hideEvent(self, event: Any) -> None:
+        self.stop()
+        super().hideEvent(event)
+
+    def closeEvent(self, event: Any) -> None:
+        self.stop()
+        super().closeEvent(event)
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        if self._claim is not None and self._claim.is_active():
+            self._claim.setGeometry(self.rect())
+            self._claim.raise_()
+
+    def _tick(self) -> None:
+        self._phase = (self._phase + 0.024) % (math.tau * 200.0)
+        self._cur_focus += (self._target_focus - self._cur_focus) * 0.14
+        self._cur_col = _lerp_color(self._cur_col, self._target_col, 0.14, 255)
+        for m in self._motes:
+            m["y"] += m["vy"]
+            m["ph"] += 0.05
+            if m["y"] < -0.04:
+                m["y"] = 1.04
+        self.update()
+
+    def paintEvent(self, _event: Any) -> None:
+        w = float(self.width())
+        h = float(self.height())
+        if w < 20 or h < 20:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        pulse = 0.5 + 0.5 * math.sin(self._phase * 1.4)
+
+        # 1. Boss Trophy elevated golden victory rays radiating softly behind the 3 trophy cards!
+        if self._is_boss:
+            rcx = w * 0.50 + 20.0 * self._cur_focus
+            rcy = h * 0.52
+            ray_len = max(w, h) * 0.62
+            painter.setPen(Qt.PenStyle.NoPen)
+            for k in range(10):
+                ang = self._phase * 0.16 + k * (math.tau / 10.0)
+                span = 0.11
+                poly = QPainterPath()
+                poly.moveTo(rcx, rcy)
+                poly.lineTo(rcx + math.cos(ang - span) * ray_len, rcy + math.sin(ang - span) * ray_len)
+                poly.lineTo(rcx + math.cos(ang + span) * ray_len, rcy + math.sin(ang + span) * ray_len)
+                poly.closeSubpath()
+                rg = QRadialGradient(QPointF(rcx, rcy), ray_len)
+                rg.setColorAt(0.0, QColor(246, 200, 95, int(34 + 14 * pulse)))
+                rg.setColorAt(0.55, QColor(246, 200, 95, 10))
+                rg.setColorAt(1.0, QColor(246, 200, 95, 0))
+                painter.setBrush(rg)
+                painter.drawPath(poly)
+
+        # 2. Live hover spotlight over the frosted battlefield canvas
+        spot_x = w * (0.50 + 0.25 * self._cur_focus)
+        spot_y = h * 0.54
+        spot_r = max(w, h) * 0.45
+        sg = QRadialGradient(QPointF(spot_x, spot_y), spot_r)
+        c_in = QColor(self._cur_col)
+        c_in.setAlpha(int((48 if self._is_boss else 34) + 26 * abs(self._cur_focus) + 10 * pulse))
+        c_out = QColor(self._cur_col)
+        c_out.setAlpha(0)
+        sg.setColorAt(0.0, c_in)
+        sg.setColorAt(1.0, c_out)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(sg)
+        painter.drawRect(QRectF(0.0, 0.0, w, h))
+
+        # 3. Drifting victory embers / boss trophy diamond sparks
+        for m in self._motes:
+            mx = (m["x"] + math.sin(m["ph"]) * m["sway"]) * w
+            my = m["y"] * h
+            tw = 0.40 + 0.60 * math.sin(m["ph"] * 1.6)
+            ma = int((76 if self._is_boss else 58) + 125 * tw)
+            mc = QColor(246, 200, 95, ma) if m["gold"] > 0.5 else QColor(self._cur_col.red(), self._cur_col.green(), self._cur_col.blue(), ma)
+            painter.setBrush(QColor(mc.red(), mc.green(), mc.blue(), ma // 3))
+            painter.drawEllipse(QPointF(mx, my), m["sz"] * 2.0, m["sz"] * 2.0)
+            painter.setBrush(mc)
+            if m["diamond"] > 0.5:
+                _draw_diamond(painter, mx, my, m["sz"] * 1.15)
+            else:
+                painter.drawEllipse(QPointF(mx, my), m["sz"] * 0.85, m["sz"] * 0.85)
+
+        painter.end()
+

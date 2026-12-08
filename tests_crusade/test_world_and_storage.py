@@ -886,11 +886,22 @@ class TestWorldAndPersistence(unittest.TestCase):
                 "ConvoyStageBackdrop",
                 "ConvoyCrateDropCover",
                 "ConvoyResolveOverlay",
+                "OutpostStageBackdrop",
+                "OutpostActionBurstOverlay",
+                "BattleRewardBackdrop",
+                "BattleRewardClaimOverlay",
             }.issubset(fx_classes.keys())
         )
         # Regression checks: centered resize sync + crash-safe deferred callbacks after deleteLater()
         self.assertIn("_sync_to_parent", fx_src)
-        for ov_name in ("ShrineEntranceOverlay", "ShrineResolveOverlay", "ConvoyCrateDropCover", "ConvoyResolveOverlay"):
+        for ov_name in (
+            "ShrineEntranceOverlay",
+            "ShrineResolveOverlay",
+            "ConvoyCrateDropCover",
+            "ConvoyResolveOverlay",
+            "OutpostActionBurstOverlay",
+            "BattleRewardClaimOverlay",
+        ):
             skip_fn = next(
                 n for n in fx_classes[ov_name].body if isinstance(n, ast.FunctionDef) and n.name == "skip_now"
             )
@@ -907,16 +918,19 @@ class TestWorldAndPersistence(unittest.TestCase):
         self.assertNotIn("QGraphicsBlurEffect", fx_ids)
         self.assertIn("ShrineStageBackdrop", camp_src)
         self.assertIn("ConvoyStageBackdrop", camp_src)
+        self.assertIn("OutpostStageBackdrop", camp_src)
+        self.assertIn("BattleRewardBackdrop", camp_src)
         self.assertIn("RarePrismaticCard", camp_src)
         self.assertIn('"rare_box"', camp_src)
         self.assertNotIn('"blood_oath": ("districts", "relic_forge", "#E06C75"', camp_src)
         self.assertIn("rarity_weights", camp_src)
         self.assertIn("winner_heirloom", camp_src)
 
-        # Verify painted scenic backdrops exist for both Supply Convoy and Ancient Shrine
+        # Verify painted scenic backdrops exist for Supply Convoy, Ancient Shrine, and Outpost Bazaar
         scenes_dir = Path(__file__).resolve().parents[1] / "guild_crusade" / "assets" / "scenes"
         self.assertTrue((scenes_dir / "convoy_caravan.jpg").is_file())
         self.assertTrue((scenes_dir / "ancient_shrine.jpg").is_file())
+        self.assertTrue((scenes_dir / "outpost_bazaar.jpg").is_file())
 
     def test_complete_painted_item_and_enemy_art_coverage(self) -> None:
         from guild_crusade.engine.content import (

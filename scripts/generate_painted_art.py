@@ -394,6 +394,16 @@ JOBS: list[tuple[str, str, str, list[tuple[str, float, float, float, float, int,
         "moody dark indigo atmospheric haze across the center so foreground UI cards remain effortlessly legible.",
         [("scenes/ancient_shrine.jpg", 0.0, 0.0, 1.0, 1.0, 960, 540)],
     ),
+    (
+        "scene_outpost_bazaar",
+        "16:9",
+        STYLE_BIOME
+        + "\nScene: Medieval Frontier Outpost Bazaar & Campfire Hearth at twilight — rustic timber trading stalls with dark weathered cloth awnings, "
+        "glowing warm brass hanging lanterns, shelves of glass apothecary bottles, scrolls, and forged iron goods framing the left and right edges, "
+        "and a warm crackling stone-ringed guild campfire burning in the upper-middle clearing beneath a dark starry alpine twilight sky, "
+        "intentionally low-contrast dark slate across the lower-center foreground so floating shop cards remain crisp and effortlessly readable.",
+        [("scenes/outpost_bazaar.jpg", 0.0, 0.0, 1.0, 1.0, 960, 540)],
+    ),
     # --- 8 War Tonics (Rarity-Harmonized Lighting) ---
     (
         "tonics_a",

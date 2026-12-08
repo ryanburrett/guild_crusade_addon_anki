@@ -1567,6 +1567,13 @@ class BattleArenaWidget(QWidget):
         if key == Qt.Key.Key_R and self._finished:
             self._restart_replay()
             return True
+        if key in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter) and self._finished:
+            if self._chest_overlay is not None and not self._chest_overlay._done:
+                self._chest_overlay.skip_now()
+                return True
+            if self._reward_overlay is not None and hasattr(self._reward_overlay, "skip_active_animation"):
+                if self._reward_overlay.skip_active_animation():
+                    return True
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self._finished and self._btn_continue.isVisible():
             self._on_continue_clicked()
             return True

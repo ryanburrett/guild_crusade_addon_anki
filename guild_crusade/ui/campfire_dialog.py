@@ -119,8 +119,10 @@ from .battle_arena import BattleArenaWidget
 from .map_canvas import RegionMapCanvas
 from .node_effects import (
     SHRINE_MOOD_COLORS,
+    BattleRewardBackdrop,
     ConvoyCrateDropCover,
     ConvoyStageBackdrop,
+    OutpostStageBackdrop,
     RarePrismaticCard,
     ShrineStageBackdrop,
     install_hover_tracker,
@@ -3786,22 +3788,23 @@ class CampfireDialog(QDialog):
         draft_relics = [r for r in offer.get("draft_relics", []) if r in RELICS]
         spoils = list(offer.get("spoils_choices", []))
 
-        overlay = QWidget()
-        overlay.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        is_boss_victory = kind == "boss_victory"
+        overlay = BattleRewardBackdrop(is_boss=is_boss_victory)
         root = QVBoxLayout(overlay)
-        root.setContentsMargins(24, 10, 24, 10)
+        root.setContentsMargins(20, 8, 20, 10)
         root.setSpacing(8)
 
-        # 1. Clean Top Reward Ribbon (cohesive dark painted chrome)
+        # 1. Clean Top Reward Ribbon (cohesive dark painted chrome; gilded for Region Boss Trophy)
         rib = QFrame()
+        rib_bdr = "#F6C85F" if is_boss_victory else "#3A4966"
         rib.setStyleSheet(
-            "QFrame { background-color: rgba(16, 22, 34, 232); border: 1px solid #3A4966; border-radius: 9px; }"
+            f"QFrame {{ background-color: rgba(16, 22, 34, 204); border: 1.5px solid {rib_bdr}; border-radius: 9px; }}"
         )
         rl = QHBoxLayout(rib)
         rl.setContentsMargins(14, 7, 14, 7)
         rl.setSpacing(10)
 
-        if kind == "boss_victory":
+        if is_boss_victory:
             rib_title = "♛ REGION BOSS TROPHY CHEST  —  DRAFT 1 RELIC"
             rib_col = "#F6C85F"
         elif draft_relics:
@@ -3827,10 +3830,15 @@ class CampfireDialog(QDialog):
             root.addWidget(self._render_heirloom_banner(offer["heirloom_found"]))
             self._maybe_celebrate_heirloom(offer)
 
-        # 2. Balanced Side-by-Side Shop-Style Reward Cards
+        # 2. Framed Side-by-Side Translucent Reward Cards with Live Hover Spotlight & Claim Payoff Burst
         cards_row = QHBoxLayout()
         cards_row.setSpacing(16)
         deal_covers: list[_CardDealCover] = []
+        reward_cards: list[QFrame] = []
+        reward_btns: list[QPushButton] = []
+        claiming = [False]
+        expected_total = (len(draft_relics) + (1 if kind == "skirmish" else 0)) if draft_relics else len(spoils)
+        card_w = 264 if expected_total >= 3 else 296
 
         def _skip_all() -> None:
             for cov in list(deal_covers):
@@ -3840,13 +3848,40 @@ class CampfireDialog(QDialog):
                     pass
             deal_covers.clear()
 
-        def _attach_deal(card_w: QWidget, idx: int, accent_hex: str) -> None:
+        def _attach_deal(card_w_widget: QWidget, idx: int, accent_hex: str) -> None:
             if animate_deal:
                 deal_covers.append(
-                    _CardDealCover(card_w, delay_ms=idx * 110, rarity_hex=accent_hex, on_skip_all=_skip_all)
+                    _CardDealCover(card_w_widget, delay_ms=idx * 110, rarity_hex=accent_hex, on_skip_all=_skip_all)
                 )
 
-        src_lbl = "Boss Trophy Draft" if kind == "boss_victory" else "Skirmish Relic Drop"
+        def _claim_with_burst(chosen_card: QFrame, acc_hex: str, commit_fn: Callable[[], None], skip_burst: bool = False) -> None:
+            if claiming[0]:
+                return
+            _skip_all()
+            if skip_burst:
+                commit_fn()
+                return
+            claiming[0] = True
+            for b in reward_btns:
+                b.setEnabled(False)
+            unchosen = [w for w in reward_cards if w is not chosen_card]
+            overlay.start_claim(
+                chosen_widget=chosen_card,
+                unchosen_widgets=unchosen,
+                accent_hex=acc_hex,
+                on_finished=commit_fn,
+            )
+
+        def _wire_hover(card_w_widget: QFrame, idx: int, acc_hex: str) -> None:
+            n_tot = max(1, expected_total)
+            nx = 0.0 if n_tot == 1 else ((idx / float(n_tot - 1)) * 2.0 - 1.0)
+            install_hover_tracker(
+                card_w_widget,
+                on_enter=lambda x=nx, hx=acc_hex: overlay.set_hover_focus(x, hx),
+                on_leave=lambda: overlay.set_hover_focus(0.0, None),
+            )
+
+        src_lbl = "Boss Trophy Draft" if is_boss_victory else "Skirmish Relic Drop"
         card_idx = 0
 
         if draft_relics:
@@ -3863,22 +3898,25 @@ class CampfireDialog(QDialog):
                 if rdef.rarity == "mythic":
                     card = _ParticleAuraFrame("mythic", active=True, radius=11)
                     card.setStyleSheet(
-                        "QFrame { background: rgba(30, 21, 44, 242); border: 1.8px solid #C084FC; border-radius: 11px; }"
+                        "QFrame { background: rgba(28, 19, 44, 212); border: 1.8px solid #C084FC; border-radius: 11px; }"
                     )
                 else:
                     card = QFrame()
                     card.setStyleSheet(
-                        f"QFrame {{ background: rgba(24, 31, 46, 242); border: 1.5px solid {rcol}; border-radius: 11px; }}"
+                        f"QFrame {{ background: rgba(18, 24, 38, 206); border: 1.5px solid {rcol}; border-radius: 11px; }}"
                     )
+                card.setFixedWidth(card_w)
                 card.setToolTip(_build_relic_tooltip_html(rid, tier, is_equipped=is_eq, is_new_bp=is_new_bp))
+                _wire_hover(card, card_idx, rcol)
                 cl = QVBoxLayout(card)
-                cl.setContentsMargins(14, 10, 14, 10)
+                cl.setContentsMargins(13, 10, 13, 10)
                 cl.setSpacing(6)
 
-                cat_txt = "♛ BOSS TROPHY • THIS CONTINENT" if kind == "boss_victory" else "◈ RELIC DROP • THIS CONTINENT"
+                cat_txt = "♛ BOSS TROPHY • THIS CONTINENT" if is_boss_victory else "◈ RELIC DROP • THIS CONTINENT"
                 cat_p = QLabel(cat_txt)
                 cat_p.setStyleSheet(
-                    "color: #94A3B8; background: #121824; border: 1px solid #2A354D; "
+                    f"color: {'#F6C85F' if is_boss_victory else '#94A3B8'}; background: #121824; "
+                    f"border: 1px solid {'#5C4924' if is_boss_victory else '#2A354D'}; "
                     "border-radius: 5px; padding: 2px 7px; font-size: 9px; font-weight: 800;"
                 )
                 cl.addWidget(cat_p, alignment=Qt.AlignmentFlag.AlignCenter)
@@ -3935,14 +3973,23 @@ class CampfireDialog(QDialog):
                 cl.addWidget(fl)
                 cl.addStretch(1)
 
-                btn_txt = "Swap / Equip Relic" if pack_full else ("Claim Trophy Relic" if kind == "boss_victory" else "Claim Relic")
+                btn_txt = "Swap / Equip Relic" if pack_full else ("Claim Trophy Relic" if is_boss_victory else "Claim Relic")
                 btn = QPushButton(btn_txt)
                 btn.setObjectName("shopBuyBtn")
                 btn.setMinimumHeight(34)
-                btn.clicked.connect(lambda _c=False, r=rid, s=src_lbl: self._acquire_relic_choice("draft", r, s))
+                btn.clicked.connect(
+                    lambda _c=False, cw=card, hx=rcol, r=rid, s=src_lbl, pf=pack_full: _claim_with_burst(
+                        cw,
+                        hx,
+                        lambda r_=r, s_=s: self._acquire_relic_choice("draft", r_, s_),
+                        skip_burst=pf,
+                    )
+                )
                 cl.addWidget(btn)
 
-                cards_row.addWidget(card, 1)
+                reward_cards.append(card)
+                reward_btns.append(btn)
+                cards_row.addWidget(card)
                 _attach_deal(card, card_idx, rcol)
                 card_idx += 1
 
@@ -3950,8 +3997,9 @@ class CampfireDialog(QDialog):
             if kind == "skirmish":
                 skip_amt = int(offer.get("skip_salvage_bonus", 35))
                 scard = QFrame()
+                scard.setFixedWidth(card_w)
                 scard.setStyleSheet(
-                    "QFrame { background: rgba(24, 31, 46, 242); border: 1.5px solid #64748B; border-radius: 11px; }"
+                    "QFrame { background: rgba(18, 24, 38, 206); border: 1.5px solid #64748B; border-radius: 11px; }"
                 )
                 scard.setToolTip(
                     build_rich_tooltip_html(
@@ -3962,6 +4010,7 @@ class CampfireDialog(QDialog):
                         accent_hex="#CBD5E1",
                     )
                 )
+                _wire_hover(scard, card_idx, "#CBD5E1")
                 sl = QVBoxLayout(scard)
                 sl.setContentsMargins(14, 10, 14, 10)
                 sl.setSpacing(6)
@@ -4004,10 +4053,14 @@ class CampfireDialog(QDialog):
                 sbtn = QPushButton(f"Claim +{skip_amt} Salvage")
                 sbtn.setObjectName("shopBuyBtn")
                 sbtn.setMinimumHeight(34)
-                sbtn.clicked.connect(lambda _c=False: self._on_node_action("skip"))
+                sbtn.clicked.connect(
+                    lambda _c=False, cw=scard: _claim_with_burst(cw, "#CBD5E1", lambda: self._on_node_action("skip"))
+                )
                 sl.addWidget(sbtn)
 
-                cards_row.addWidget(scard, 1)
+                reward_cards.append(scard)
+                reward_btns.append(sbtn)
+                cards_row.addWidget(scard)
                 _attach_deal(scard, card_idx, "#CBD5E1")
                 card_idx += 1
 
@@ -4022,8 +4075,9 @@ class CampfireDialog(QDialog):
                 desc = str(sp_item.get("description", ""))
 
                 card = QFrame()
+                card.setFixedWidth(card_w)
                 card.setStyleSheet(
-                    f"QFrame {{ background: rgba(24, 31, 46, 242); border: 1.5px solid {acc}; border-radius: 11px; }}"
+                    f"QFrame {{ background: rgba(18, 24, 38, 206); border: 1.5px solid {acc}; border-radius: 11px; }}"
                 )
                 card.setToolTip(
                     build_rich_tooltip_html(
@@ -4034,8 +4088,9 @@ class CampfireDialog(QDialog):
                         accent_hex=acc,
                     )
                 )
+                _wire_hover(card, card_idx, acc)
                 cl = QVBoxLayout(card)
-                cl.setContentsMargins(16, 12, 16, 12)
+                cl.setContentsMargins(15, 11, 15, 11)
                 cl.setSpacing(7)
 
                 cat_p = QLabel(cat_txt)
@@ -4079,21 +4134,26 @@ class CampfireDialog(QDialog):
                 btn = QPushButton("Claim Spoils")
                 btn.setObjectName("shopBuyBtn")
                 btn.setMinimumHeight(34)
-                btn.clicked.connect(lambda _c=False, s=sid: self._on_node_action(f"spoils:{s}"))
+                btn.clicked.connect(
+                    lambda _c=False, cw=card, hx=acc, s=sid: _claim_with_burst(
+                        cw, hx, lambda s_=s: self._on_node_action(f"spoils:{s_}")
+                    )
+                )
                 cl.addWidget(btn)
 
-                cards_row.addWidget(card, 1)
+                reward_cards.append(card)
+                reward_btns.append(btn)
+                cards_row.addWidget(card)
                 _attach_deal(card, card_idx, acc)
                 card_idx += 1
 
         wrap_row = QHBoxLayout()
-        if card_idx <= 2:
-            wrap_row.addStretch(1)
-            wrap_row.addLayout(cards_row, 8)
-            wrap_row.addStretch(1)
-        else:
-            wrap_row.addLayout(cards_row, 1)
-        root.addLayout(wrap_row, 1)
+        wrap_row.addStretch(1)
+        wrap_row.addLayout(cards_row)
+        wrap_row.addStretch(1)
+        root.addStretch(1)
+        root.addLayout(wrap_row)
+        root.addStretch(1)
         return overlay
 
     def _render_decision_panel(self) -> None:
@@ -4539,30 +4599,34 @@ class CampfireDialog(QDialog):
         at_purchase_cap = purchases_left <= 0
         pack_full = cont is not None and len(cont.expedition_relics) >= MAX_EXPEDITION_RELICS
 
-        outer = QWidget()
+        outer = OutpostStageBackdrop()
+        self._active_node_stage = outer
         root = QVBoxLayout(outer)
         root.setContentsMargins(20, 14, 20, 14)
-        root.setSpacing(12)
+        root.setSpacing(10)
 
-        # 1. Top Bazaar Header + Live Wallet + Purchase Budget
+        # 1. Top Bazaar Header + Live Wallet + Purchase Budget (translucent glass so campfire & awnings shine!)
         hdr = QFrame()
-        hdr.setProperty("class", "gameCardGold")
+        hdr.setStyleSheet(
+            "QFrame { background-color: rgba(16, 22, 34, 194); border: 1.5px solid #F6C85F; border-radius: 11px; }"
+        )
         hl = QHBoxLayout(hdr)
-        hl.setContentsMargins(14, 10, 14, 10)
+        hl.setContentsMargins(14, 9, 14, 9)
         hl.setSpacing(12)
 
         em = QLabel()
-        em.setPixmap(load_pixmap("emblems", "node_outpost", 50, 50, border_radius=9, border_hex="#F6C85F"))
+        em.setStyleSheet("border: none; background: transparent;")
+        em.setPixmap(load_pixmap("emblems", "node_outpost", 48, 48, border_radius=9, border_hex="#F6C85F"))
         hl.addWidget(em)
 
         tcol = QVBoxLayout()
         tcol.setSpacing(2)
         tl = QLabel(str(offer.get("title", "Frontier Outpost")))
-        tl.setStyleSheet("font-size: 16px; font-weight: 800; color: #F6C85F;")
+        tl.setStyleSheet("font-size: 16px; font-weight: 800; color: #F6C85F; border: none; background: transparent;")
         sl = QLabel(
             f"3 Mystery Offerings — buy up to {max_purchases} items total (Reroll refreshes all 3 slots) or rest by the fire."
         )
-        sl.setStyleSheet("font-size: 11px; color: #CBD5E1;")
+        sl.setStyleSheet("font-size: 11px; color: #CBD5E1; border: none; background: transparent;")
         tcol.addWidget(tl)
         tcol.addWidget(sl)
         hl.addLayout(tcol, 1)
@@ -4579,9 +4643,12 @@ class CampfireDialog(QDialog):
         hl.addLayout(wallet)
         root.addWidget(hdr)
 
-        # 2. Spacious 3-Column Mystery Shelf (Equal Width Vertical Cards, Zero Scrolling!)
+        # 2. Framed 3-Column Mystery Shelf nestled cleanly below the painted Campfire & Bazaar Awnings!
         shelf = QHBoxLayout()
-        shelf.setSpacing(14)
+        shelf.setSpacing(16)
+        shelf.addStretch(1)
+        outpost_btns: list[QPushButton] = []
+        action_busy = [False]
 
         # Calm neutral-slate category headers so the item's true rarity color owns the card
         badge_meta = {
@@ -4719,18 +4786,26 @@ class CampfireDialog(QDialog):
             if is_mythic_card:
                 card = _ParticleAuraFrame("mythic", active=True, radius=11)
                 card.setStyleSheet(
-                    "QFrame { background: #1E152C; border: 1.8px solid #C084FC; border-radius: 11px; }"
+                    "QFrame { background: rgba(28, 19, 44, 212); border: 1.8px solid #C084FC; border-radius: 11px; }"
                 )
             else:
                 card = QFrame()
                 card.setStyleSheet(
-                    f"QFrame {{ background: {'#131720' if bought else '#192030'}; "
+                    f"QFrame {{ background: {'rgba(15, 19, 28, 185)' if bought else 'rgba(18, 24, 38, 202)'}; "
                     f"border: 1.5px solid {'#2A3346' if bought else rcol}; border-radius: 11px; }}"
                 )
+            card.setFixedWidth(282)
+            card.setMaximumHeight(346)
             card.setToolTip(tip_html)
+            norm_x = -1.0 if idx == 0 else (1.0 if idx >= 2 else 0.0)
+            install_hover_tracker(
+                card,
+                on_enter=lambda nx=norm_x, hx=rcol, b_flag=bought: outer.set_hover_focus(nx, None if b_flag else hx),
+                on_leave=lambda: outer.set_hover_focus(0.0, None),
+            )
             cl = QVBoxLayout(card)
-            cl.setContentsMargins(14, 11, 14, 11)
-            cl.setSpacing(7)
+            cl.setContentsMargins(13, 10, 13, 10)
+            cl.setSpacing(6)
 
             # Calm neutral-slate Category + Duration pill (never clashes with rarity!)
             cat_pill = QLabel(cat_txt)
@@ -4802,24 +4877,50 @@ class CampfireDialog(QDialog):
             cl.addStretch(1)
 
             btn = QPushButton(btn_lbl)
-            btn.setMinimumHeight(36)
+            btn.setMinimumHeight(34)
             if not bought and not at_purchase_cap and not already_active and not target_missing:
                 btn.setObjectName("shopBuyBtn")
             btn.setEnabled(can_buy)
-            btn.clicked.connect(lambda _c=False, fn=on_buy: fn())
-            cl.addWidget(btn)
+            needs_swap_modal = (stype == "relic") and pack_full
 
-            shelf.addWidget(card, 1)
+            def _trigger_buy(
+                _c: bool = False,
+                cw: QFrame = card,
+                hx: str = rcol,
+                fn: Callable[[], None] = on_buy,
+                direct_swap: bool = needs_swap_modal,
+            ) -> None:
+                if action_busy[0]:
+                    return
+                _skip_all_deals()
+                if direct_swap:
+                    fn()
+                    return
+                action_busy[0] = True
+                for b_ in outpost_btns:
+                    b_.setEnabled(False)
+                outer.trigger_purchase(cw, hx, on_finished=fn)
+
+            btn.clicked.connect(_trigger_buy)
+            cl.addWidget(btn)
+            outpost_btns.append(btn)
+
+            shelf.addWidget(card)
 
             if should_deal and not bought:
                 cov = _CardDealCover(card, delay_ms=idx * 140, rarity_hex=rcol, on_skip_all=_skip_all_deals)
                 self._outpost_deal_covers.append(cov)
 
-        root.addLayout(shelf, 1)
+        shelf.addStretch(1)
+        root.addStretch(2)
+        root.addLayout(shelf)
+        root.addStretch(1)
 
         # 3. Compact Live Loadout + Individual 3-Hero Party HP Strip (so Campfire Rest decisions are instant!)
         loadout = QFrame()
-        loadout.setProperty("class", "gameCard")
+        loadout.setStyleSheet(
+            "QFrame { background-color: rgba(16, 22, 34, 204); border: 1px solid #303D56; border-radius: 9px; }"
+        )
         ll = QHBoxLayout(loadout)
         ll.setContentsMargins(10, 6, 10, 6)
         ll.setSpacing(8)
@@ -4958,7 +5059,18 @@ class CampfireDialog(QDialog):
         )
         rest_btn.setMinimumHeight(40)
         rest_btn.setEnabled((not rested) and needs_heal and st.resources.gold + 1e-6 >= rest_cost)
-        rest_btn.clicked.connect(lambda _c=False: self._on_node_action("rest"))
+
+        def _trigger_rest(_c: bool = False) -> None:
+            if action_busy[0]:
+                return
+            action_busy[0] = True
+            _skip_all_deals()
+            for b_ in outpost_btns:
+                b_.setEnabled(False)
+            outer.trigger_rest(loadout, on_finished=lambda: self._on_node_action("rest"))
+
+        rest_btn.clicked.connect(_trigger_rest)
+        outpost_btns.append(rest_btn)
         bar.addWidget(rest_btn, 2)
 
         if at_purchase_cap:
@@ -4987,13 +5099,25 @@ class CampfireDialog(QDialog):
                 )
             )
         rr_btn.setMinimumHeight(40)
-        rr_btn.clicked.connect(lambda _c=False: self._on_node_action("reroll"))
+
+        def _trigger_reroll(_c: bool = False) -> None:
+            if action_busy[0]:
+                return
+            action_busy[0] = True
+            _skip_all_deals()
+            for b_ in outpost_btns:
+                b_.setEnabled(False)
+            outer.trigger_reroll(on_finished=lambda: self._on_node_action("reroll"))
+
+        rr_btn.clicked.connect(_trigger_reroll)
+        outpost_btns.append(rr_btn)
         bar.addWidget(rr_btn, 2)
 
         leave_btn = QPushButton("Depart Outpost →")
         leave_btn.setObjectName("primaryBtn")
         leave_btn.setMinimumHeight(40)
         leave_btn.clicked.connect(lambda _c=False: self._on_node_action("leave"))
+        outpost_btns.append(leave_btn)
         bar.addWidget(leave_btn, 2)
 
         root.addLayout(bar)
