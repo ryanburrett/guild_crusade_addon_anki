@@ -1133,13 +1133,25 @@ class TestWorldAndPersistence(unittest.TestCase):
         for s in range(1, 80):
             cv = _build_convoy_offer(state, "n_cv", "Convoy", rng_seed=30_000 + s, allow_contraband=False)
             grit_val = int(cv["crates"][0]["reward"]["grit"])
+            var_pct = int(cv["crates"][0]["variance_pct"])
             self.assertGreaterEqual(grit_val, 58)  # 65 * 0.90 = 58.5
             self.assertLessEqual(grit_val, 72)     # 65 * 1.10 = 71.5
+            self.assertGreaterEqual(var_pct, -10)
+            self.assertLessEqual(var_pct, 10)
             prov_grits.add(grit_val)
             if cv["crates"][0].get("is_rich_haul"):
+                self.assertGreaterEqual(var_pct, 6)
                 saw_rich = True
         self.assertGreaterEqual(len(prov_grits), 8)
         self.assertTrue(saw_rich)
+
+        # Verify Rich Haul hover helpers exist in campfire_dialog.py
+        camp_src = (Path(__file__).resolve().parents[1] / "guild_crusade" / "ui" / "campfire_dialog.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("def _build_rich_haul_pill_tooltip", camp_src)
+        self.assertIn("def _rich_haul_card_callout", camp_src)
+        self.assertIn("Non-Resource Effects Fixed", camp_src)
 
         # Verify locked variance persists identically across SQLite close & reopen
         with tempfile.TemporaryDirectory() as tmp:

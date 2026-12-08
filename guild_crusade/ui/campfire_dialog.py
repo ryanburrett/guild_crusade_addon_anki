@@ -327,6 +327,64 @@ def _make_pill(text: str, color_hex: str, bg_hex: str = "#141821") -> QLabel:
     return lbl
 
 
+def _reward_resource_names(reward_dict: Optional[dict[str, Any]]) -> list[str]:
+    if not isinstance(reward_dict, dict):
+        return []
+    labels = {"gold": "Gold", "grit": "Grit", "insight": "Insight", "salvage": "Salvage"}
+    return [labels.get(k, str(k).title()) for k, v in reward_dict.items() if float(v or 0) > 0]
+
+
+def _build_rich_haul_pill_tooltip(
+    variance_pct: Optional[int],
+    *,
+    is_battle_loot: bool = False,
+    has_fixed_non_resource: bool = False,
+    reward_names: Optional[list[str]] = None,
+) -> str:
+    """Dedicated warm-brass tooltip explaining what ✦ Rich Haul / ✦ Rich Loot rolled on this card."""
+    pct_val = int(variance_pct) if isinstance(variance_pct, (int, float)) and int(variance_pct) >= 6 else None
+    res_target = ", ".join(reward_names) if reward_names else ("Gold, Grit, Insight & Salvage" if is_battle_loot else "resource yields")
+    title = "✦ Rich Loot" if is_battle_loot else "✦ Rich Haul"
+    sub = (
+        f"HIGH-ROLL BONUS  •  +{pct_val}% RESOURCES"
+        if pct_val is not None
+        else "HIGH-ROLL BONUS  •  +6% TO +10% RESOURCES"
+    )
+    bullets: list[tuple[str, str]] = [
+        (
+            f"+{pct_val}% Bonus Roll" if pct_val is not None else "+6% to +10% Bonus",
+            f"already factored into {res_target}",
+        ),
+        ("±10% Natural Variance", "fixed resource payouts roll from -10% to +10% each visit"),
+        ("Top-Roll Mark", "rolls of +6% to +10% earn the ✦ Rich Haul badge"),
+    ]
+    if has_fixed_non_resource:
+        bullets.append(("Non-Resource Effects Fixed", "Squad HP % heals & Boss Ward % stay exact"))
+    return build_rich_tooltip_html(
+        title,
+        subtitle=sub,
+        bullets=bullets,
+        description="A high-roll fixed reward — not a tiered item rarity, just a generous haul above baseline.",
+        accent_hex="#E7C87B",
+        width_px=285,
+    )
+
+
+def _rich_haul_card_callout(
+    variance_pct: Optional[int],
+    *,
+    has_fixed_non_resource: bool = False,
+    reward_names: Optional[list[str]] = None,
+) -> tuple[str, str]:
+    """Single crisp bullet injected into a Rich Haul card's main hover tooltip."""
+    pct_val = int(variance_pct) if isinstance(variance_pct, (int, float)) and int(variance_pct) >= 6 else None
+    res_target = ", ".join(reward_names) if reward_names else "resource yields"
+    lead = f"✦ Rich Haul (+{pct_val}%)" if pct_val is not None else "✦ Rich Haul (+6% to +10%)"
+    detail = f"rolled above base on {res_target} (fixed payouts vary ±10%"
+    detail += "; HP/Boss % stay fixed)" if has_fixed_non_resource else ")"
+    return (lead, detail)
+
+
 def _wrap_tooltip_html(text: str, width_px: int = 270) -> str:
     """Wrap plain text in compact rich HTML so Qt6 QToolTip word-wraps cleanly instead of stretching wide."""
     escaped = _html.escape(text).replace("\n", "<br>")
@@ -4234,7 +4292,19 @@ class CampfireDialog(QDialog):
         )
         rl.addWidget(rt)
         if offer.get("base_loot_rich_haul"):
-            rl.addWidget(_make_pill("✦ Rich Loot", "#E7C87B", "#292214"))
+            rl_pill = _make_pill("✦ Rich Loot", "#E7C87B", "#292214")
+            rl_pill.setToolTip(
+                _build_rich_haul_pill_tooltip(
+                    offer.get("base_loot_variance_pct"),
+                    is_battle_loot=True,
+                    reward_names=(
+                        ["Gold", "Grit", "Insight", "Salvage"]
+                        if is_boss_victory
+                        else ["Gold", "Grit", "Salvage"]
+                    ),
+                )
+            )
+            rl.addWidget(rl_pill)
         rl.addStretch(1)
         pk_col = "#F6C85F" if pack_full else "#94A3B8"
         pk_bg = "#2D2414" if pack_full else "#121824"
@@ -4489,6 +4559,9 @@ class CampfireDialog(QDialog):
                 sid = str(sp_item.get("spoils_id", ""))
                 is_heal = sid != "war_chest"
                 is_rich = bool(sp_item.get("is_rich_haul", False))
+                var_pct = sp_item.get("variance_pct")
+                rew_names = _reward_resource_names(sp_item.get("reward"))
+                has_fixed_fx = float(sp_item.get("heal_pct", 0)) > 0
                 art_k = "field_bandage" if is_heal else "war_chest"
                 # Calm Neutral Forged-Slate / Warm-Brass chrome for non-rarity Spoils (never fake Green/Cyan!)
                 bdr_col = "#B08D42" if is_rich else "#4A5B7A"
@@ -4497,6 +4570,14 @@ class CampfireDialog(QDialog):
                 cat_txt = "♥ FIELD PROVISIONS • SQUAD HEAL" if is_heal else "🪙 WAR SPOILS • INSTANT LOOT"
                 tags = [str(t) for t in sp_item.get("stat_tags", [])]
                 desc = str(sp_item.get("description", ""))
+
+                sp_bullets = [(t, "") for t in tags]
+                if is_rich:
+                    sp_bullets.append(
+                        _rich_haul_card_callout(
+                            var_pct, has_fixed_non_resource=has_fixed_fx, reward_names=rew_names
+                        )
+                    )
 
                 card = QFrame()
                 card.setFixedWidth(card_w)
@@ -4507,7 +4588,7 @@ class CampfireDialog(QDialog):
                     build_rich_tooltip_html(
                         str(sp_item.get("label", "Battlefield Spoils")),
                         subtitle=f"{cat_txt}{' • ✦ Rich Haul' if is_rich else ''}",
-                        bullets=[(t, "") for t in tags],
+                        bullets=sp_bullets,
                         description=desc,
                         accent_hex=hover_col,
                     )
@@ -4527,7 +4608,13 @@ class CampfireDialog(QDialog):
                 )
                 top_p_row.addWidget(cat_p)
                 if is_rich:
-                    top_p_row.addWidget(_make_pill("✦ Rich Haul", "#E7C87B", "#292214"))
+                    rh_pill = _make_pill("✦ Rich Haul", "#E7C87B", "#292214")
+                    rh_pill.setToolTip(
+                        _build_rich_haul_pill_tooltip(
+                            var_pct, has_fixed_non_resource=has_fixed_fx, reward_names=rew_names
+                        )
+                    )
+                    top_p_row.addWidget(rh_pill)
                 top_p_row.addStretch(1)
                 cl.addLayout(top_p_row)
 
@@ -5848,6 +5935,9 @@ class CampfireDialog(QDialog):
             effect_id = str(ch.get("effect_id", ""))
             is_exclusive = bool(ch.get("is_exclusive", False))
             is_rich = bool(ch.get("is_rich_haul", False))
+            var_pct = ch.get("variance_pct")
+            rew_names = _reward_resource_names(ch.get("reward"))
+            has_fixed_fx = int(ch.get("hp_delta", 0)) != 0 or float(ch.get("boss_damage_pct", 0.0)) > 0.0
             tags = [str(t) for t in ch.get("stat_tags", [])]
             desc = str(ch.get("description", ""))
             cost = ch.get("cost", {}) or {}
@@ -5908,19 +5998,26 @@ class CampfireDialog(QDialog):
                 )
             card.setFixedWidth(325)
             card.setMaximumHeight(355)
+            sh_bullets = (
+                [
+                    ("74% Rare Relic", "(Sky Cyan tier)"),
+                    ("26% Mythic Relic", "(Royal Purple tier)"),
+                    *[(t, "") for t in tags if "Rare+" not in t],
+                ]
+                if is_rare_box
+                else [(t, "") for t in tags]
+            )
+            if is_rich and not is_rare_box:
+                sh_bullets.append(
+                    _rich_haul_card_callout(
+                        var_pct, has_fixed_non_resource=has_fixed_fx, reward_names=rew_names
+                    )
+                )
             card.setToolTip(
                 build_rich_tooltip_html(
                     str(ch.get("label", "Shrine Choice")),
                     subtitle=f"{cat_badge}{' • ✦ Rich Haul' if is_rich else ''}",
-                    bullets=(
-                        [
-                            ("74% Rare Relic", "(Sky Cyan tier)"),
-                            ("26% Mythic Relic", "(Royal Purple tier)"),
-                            *[(t, "") for t in tags if "Rare+" not in t],
-                        ]
-                        if is_rare_box
-                        else [(t, "") for t in tags]
-                    ),
+                    bullets=sh_bullets,
                     description=desc,
                     footer="Unseals an odds-weighted Rare/Mythic Relic spin!" if (is_rare_box and can_pay) else (
                         "Shrine choices resolve immediately and unlock the Map." if can_pay else "Insufficient Gold for this offering."
@@ -5974,7 +6071,13 @@ class CampfireDialog(QDialog):
                     if is_exclusive:
                         meta_row.addWidget(_make_pill("SHRINE EXCLUSIVE", "#E7C87B", "#292214"))
                 elif is_rich:
-                    meta_row.addWidget(_make_pill("✦ Rich Haul", "#E7C87B", "#292214"))
+                    rh_pill = _make_pill("✦ Rich Haul", "#E7C87B", "#292214")
+                    rh_pill.setToolTip(
+                        _build_rich_haul_pill_tooltip(
+                            var_pct, has_fixed_non_resource=has_fixed_fx, reward_names=rew_names
+                        )
+                    )
+                    meta_row.addWidget(rh_pill)
                 meta_row.addStretch(1)
                 cl.addLayout(meta_row)
 
@@ -6195,6 +6298,9 @@ class CampfireDialog(QDialog):
             effect_id = str(crate.get("effect_id", ""))
             is_exclusive = bool(crate.get("is_exclusive", False))
             is_rich = bool(crate.get("is_rich_haul", False))
+            var_pct = crate.get("variance_pct")
+            rew_names = _reward_resource_names(crate.get("reward"))
+            has_fixed_fx = int(crate.get("hp_delta", 0)) > 0 or float(crate.get("boss_damage_pct", 0.0)) > 0.0
             is_effect_crate = (not is_contra) and slot_kind in ("tonic", "blessing") and bool(effect_id)
             is_mythic_crate = is_effect_crate and rarity == "mythic"
             tags = [str(t) for t in crate.get("stat_tags", [])]
@@ -6259,10 +6365,17 @@ class CampfireDialog(QDialog):
                 card.setStyleSheet(
                     f"QFrame {{ background-color: rgba(18, 24, 38, 198); border: 1.5px solid {border_hex}; border-radius: 12px; }}"
                 )
+                cv_bullets = [(t, "") for t in tags]
+                if is_rich:
+                    cv_bullets.append(
+                        _rich_haul_card_callout(
+                            var_pct, has_fixed_non_resource=has_fixed_fx, reward_names=rew_names
+                        )
+                    )
                 tip_html = build_rich_tooltip_html(
                     str(crate.get("label", "Supply Crate")),
                     subtitle=f"{cat_txt}{' • ✦ Rich Haul' if is_rich else ''}",
-                    bullets=[(t, "") for t in tags],
+                    bullets=cv_bullets,
                     description=desc,
                     footer="Free Citadel supply drop — choose 1 crate to continue your climb.",
                     accent_hex=accent_hex,
@@ -6314,7 +6427,13 @@ class CampfireDialog(QDialog):
                     if is_exclusive:
                         meta_row.addWidget(_make_pill("CONVOY EXCLUSIVE", "#E7C87B", "#292214"))
                 elif is_rich:
-                    meta_row.addWidget(_make_pill("✦ Rich Haul", "#E7C87B", "#292214"))
+                    rh_pill = _make_pill("✦ Rich Haul", "#E7C87B", "#292214")
+                    rh_pill.setToolTip(
+                        _build_rich_haul_pill_tooltip(
+                            var_pct, has_fixed_non_resource=has_fixed_fx, reward_names=rew_names
+                        )
+                    )
+                    meta_row.addWidget(rh_pill)
                 meta_row.addStretch(1)
                 cl.addLayout(meta_row)
 
@@ -6746,7 +6865,15 @@ class CampfireDialog(QDialog):
             if boss_loot.get("salvage"):
                 lrow.addWidget(_make_pill(f"+{int(boss_loot['salvage']):,} Salvage", "#C084FC"))
             if offer.get("base_loot_rich_haul"):
-                lrow.addWidget(_make_pill("✦ Rich Loot", "#E7C87B", "#292214"))
+                cont_rl_pill = _make_pill("✦ Rich Loot", "#E7C87B", "#292214")
+                cont_rl_pill.setToolTip(
+                    _build_rich_haul_pill_tooltip(
+                        offer.get("base_loot_variance_pct"),
+                        is_battle_loot=True,
+                        reward_names=["Gold", "Grit", "Insight", "Salvage"],
+                    )
+                )
+                lrow.addWidget(cont_rl_pill)
             lrow.addStretch(1)
             lay.addLayout(lrow)
 

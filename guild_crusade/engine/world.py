@@ -843,6 +843,11 @@ def _roll_variance(rng: random.Random) -> tuple[float, bool]:
     return mult, (mult >= 1.06)
 
 
+def _variance_pct(mult: float) -> int:
+    """Convert a variance multiplier (e.g. 1.083) to a signed integer percent (e.g. +8)."""
+    return int(round((mult - 1.0) * 100.0))
+
+
 def _scale_reward_dict(
     base_rewards: dict[str, int | float],
     scale: float,
@@ -1803,6 +1808,7 @@ def _build_shrine_offer(
             "boss_damage_pct": c.boss_damage_pct,
             "grant_relic_rarity": "",
             "is_rich_haul": is_rich and bool(rolled_reward),
+            "variance_pct": _variance_pct(var_mult) if rolled_reward else 0,
         }
 
     def _tier_effect_candidates(tier_name: str) -> list[Any]:
@@ -1939,6 +1945,7 @@ def _build_convoy_offer(
             "hp_delta": 25,
             "boss_damage_pct": 0.15,
             "is_rich_haul": rich_prov,
+            "variance_pct": _variance_pct(v_prov),
         }
     ]
 
@@ -1964,6 +1971,7 @@ def _build_convoy_offer(
                 "description": "High-value expedition currency & reclamation dust.",
                 "reward": {"gold": g_amt, "salvage": s_amt},
                 "is_rich_haul": is_rich,
+                "variance_pct": _variance_pct(vm),
             }
         ins_amt = max(20, round(95 * scale * vm))
         g_amt = max(10, round(35 * scale * vm))
@@ -1977,6 +1985,7 @@ def _build_convoy_offer(
             "description": "Accelerates Citadel research & Prestige class unlocks.",
             "reward": {"insight": ins_amt, "gold": g_amt},
             "is_rich_haul": is_rich,
+            "variance_pct": _variance_pct(vm),
         }
 
     def _make_effect_crate(defn: Any, is_exclusive: bool = False) -> dict[str, Any]:
@@ -2216,6 +2225,7 @@ def enter_map_node(
                 "reward": {"gold": wc_gold, "salvage": wc_salvage},
                 "heal_pct": 0,
                 "is_rich_haul": wc_rich,
+                "variance_pct": _variance_pct(wc_var),
             },
             {
                 "spoils_id": "field_bandage",
@@ -2226,6 +2236,7 @@ def enter_map_node(
                 "reward": {"grit": fb_grit},
                 "heal_pct": 15,
                 "is_rich_haul": fb_rich,
+                "variance_pct": _variance_pct(fb_var),
             },
         ]
 
@@ -2244,6 +2255,7 @@ def enter_map_node(
             "bonus_tonic_id": bonus_tonic_id,
             "bonus_tonic_claimed": False,
             "base_loot_rich_haul": base_rich,
+            "base_loot_variance_pct": _variance_pct(base_var),
             "skip_salvage_bonus": skip_salvage,
             "ledger": ledger.to_dict(),
         }
@@ -2356,6 +2368,7 @@ def enter_map_node(
                 boss_name=region.boss_name,
                 bonus_tonic_id=boss_bonus_tonic_id,
                 base_loot_rich_haul=boss_rich,
+                base_loot_variance_pct=_variance_pct(boss_var),
             )
             return True, f"Defeated {region.boss_name} — Continent Reclaimed!"
         else:
@@ -2380,6 +2393,7 @@ def enter_map_node(
                 "bonus_tonic_id": boss_bonus_tonic_id,
                 "bonus_tonic_claimed": False,
                 "base_loot_rich_haul": boss_rich,
+                "base_loot_variance_pct": _variance_pct(boss_var),
                 "carry_relics": [],
                 "ledger": ledger.to_dict(),
             }
@@ -2482,6 +2496,7 @@ def _advance_region_or_continent(
     boss_name: str = "",
     bonus_tonic_id: Optional[str] = None,
     base_loot_rich_haul: bool = False,
+    base_loot_variance_pct: int = 0,
 ) -> str:
     assert state.continent is not None
     cont = state.continent
@@ -2565,6 +2580,7 @@ def _advance_region_or_continent(
         "bonus_tonic_id": bonus_tonic_id,
         "bonus_tonic_claimed": False,
         "base_loot_rich_haul": base_loot_rich_haul,
+        "base_loot_variance_pct": base_loot_variance_pct,
         "battle_replay": battle_replay,
         "cards_reviewed": prev_cards,
         "overdue_cleared": prev_overdue,
@@ -3497,6 +3513,7 @@ def debug_launch_test_battle(
                     "reward": {"gold": 64, "salvage": 42},
                     "heal_pct": 0,
                     "is_rich_haul": True,
+                    "variance_pct": 8,
                 },
                 {
                     "spoils_id": "field_bandage",
@@ -3507,12 +3524,14 @@ def debug_launch_test_battle(
                     "reward": {"grit": 34},
                     "heal_pct": 15,
                     "is_rich_haul": False,
+                    "variance_pct": 0,
                 },
             ],
             "draft_relics": _pick_shop_relics(state, 1, seed),
             "bonus_tonic_id": "quickstep_oil",
             "bonus_tonic_claimed": False,
             "base_loot_rich_haul": False,
+            "base_loot_variance_pct": 0,
             "skip_salvage_bonus": 35,
         }
         return f"Launched Sandbox {s_label} Skirmish."
