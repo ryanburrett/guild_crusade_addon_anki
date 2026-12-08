@@ -1144,32 +1144,38 @@ def hero_promotion_cost(current_rank: int) -> dict[str, int]:
     }
 
 
+CITADEL_EXCHANGE_RATE: float = 2.2  # Spend 2.2 surplus Gold or Insight for 1.0 target resource (never beats Caravan Trades)
+
+
 def eternal_spire_cost(current_tier: int) -> dict[str, int]:
-    """Uncapped post-Wonder endgame sink absorbing surplus Gold, Salvage, Grit & Insight."""
+    """Uncapped post-Wonder endgame sink absorbing surplus Gold, Insight, Grit & Salvage."""
     t = max(0, int(current_tier))
     scale = 1.18 ** t
     return {
-        "gold": round(6000 * scale),
-        "salvage": round(3500 * scale),
-        "grit": round(2500 * scale),
-        "insight": round(2000 * scale),
+        "gold": round(7800 * scale),
+        "salvage": round(2700 * scale),
+        "grit": round(3200 * scale),
+        "insight": round(4600 * scale),
     }
 
 
 def relic_temper_cost(relic_id: str, current_tier: int) -> dict[str, int]:
-    """Permanent Salvage + Grit sink to temper discovered Relics (+15% effect per tier)."""
+    """Permanent 4-resource Forge sink to temper discovered Relics (+15% effect per tier)."""
     rdef = RELICS[relic_id]
+    # (salvage, grit, gold, insight)
     base_by_rarity = {
-        "common": (120, 60),
-        "uncommon": (180, 90),
-        "rare": (260, 130),
-        "mythic": (380, 190),
+        "common": (102, 62, 105, 28),
+        "uncommon": (152, 92, 160, 42),
+        "rare": (220, 132, 235, 62),
+        "mythic": (320, 192, 340, 90),
     }
-    base_s, base_g = base_by_rarity.get(rdef.rarity, (150, 75))
+    base_s, base_gr, base_go, base_i = base_by_rarity.get(rdef.rarity, (125, 75, 130, 35))
     scale = 1.60 ** max(0, current_tier)
     return {
         "salvage": round(base_s * scale),
-        "grit": round(base_g * scale),
+        "grit": round(base_gr * scale),
+        "gold": round(base_go * scale),
+        "insight": round(base_i * scale),
     }
 
 

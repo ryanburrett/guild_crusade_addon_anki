@@ -11,6 +11,7 @@ from .combat import build_encounter_enemies, run_auto_battle
 from .content import (
     CARAVAN_TRADES,
     CITADEL_DISTRICTS,
+    CITADEL_EXCHANGE_RATE,
     CONTINENT_NAMES,
     CORE_STARTER_IDS,
     FORGEMASTER_POLISHES,
@@ -176,16 +177,28 @@ def evaluate_next_continent_difficulty(state: CampaignState, prev_continent: Con
     power_matched_scale = ratio ** 0.78
 
     resets = prev_continent.resets_in_continent
-    perf_factor = 1.20 if resets == 0 else (1.08 if resets == 1 else 0.96)
     prev_scale = max(0.90, prev_continent.difficulty_scale)
+    prev_num = int(prev_continent.number)
 
-    # Reset-aware minimum step + power-matched ceiling prevents multi-continent compounding
-    # from detaching above permanent Hero/Citadel power in late 30k-100k+ campaigns.
-    min_step = 1.10 if resets == 0 else (1.06 if resets == 1 else 1.03)
+    # Smooth early ramp + firmer late-continent step so C2-C4 avoid a harsh shock wall while C6+ keep tension
+    perf_factor = 1.16 if resets == 0 else (1.06 if resets == 1 else 0.96)
+    if prev_num >= 6:
+        min_step = 1.14 if resets == 0 else (1.07 if resets == 1 else 1.03)
+    else:
+        min_step = 1.10 if resets == 0 else (1.06 if resets == 1 else 1.03)
+
     raw_target = max(prev_scale * min_step, power_matched_scale * perf_factor)
-    ceiling_mult = 1.28 if resets == 0 else (1.20 if resets == 1 else 1.14)
-    ceiling_scale = max(prev_scale * 1.03, power_matched_scale * ceiling_mult)
+    ceiling_mult = 1.24 if resets == 0 else (1.18 if resets == 1 else 1.12)
+    ceiling_scale = max(prev_scale * min_step, power_matched_scale * ceiling_mult)
     target_scale = min(raw_target, ceiling_scale)
+
+    # Cap single-continent shock jump with reset-aware breathing room (2.75/2.45/2.20x C1->C2, 1.42/1.32/1.24x C2+)
+    if prev_num == 1:
+        max_jump = 2.75 if resets == 0 else (2.45 if resets == 1 else 2.20)
+    else:
+        max_jump = 1.42 if resets == 0 else (1.32 if resets == 1 else 1.24)
+    target_scale = min(target_scale, prev_scale * max_jump)
+
     next_scale = round(max(0.95, target_scale), 3)
 
     clean_note = (
@@ -332,11 +345,11 @@ def _compute_skirmish_stats(
     difficulty_scale: float,
     boss_intensity_mult: float,
 ) -> tuple[int, int, int]:
-    """Compute Skirmish (hp, atk, defense) for meaningful 3-5 round clashes & real HP attrition."""
+    """Compute Skirmish (hp, atk, defense) for snappy clashes with real attritional chip damage."""
     region_curve = (0.86, 1.00, 1.15, 1.32, 1.50)[min(4, max(0, region_index))]
     scale = difficulty_scale * boss_intensity_mult * region_curve
-    hp = max(180, round(325 * scale))
-    atk = max(24, round(37 * (0.58 + 0.42 * scale) * (1.0 + 0.08 * region_index)))
+    hp = max(175, round(320 * scale))
+    atk = max(31, round(49 * (0.58 + 0.42 * scale) * (1.0 + 0.08 * region_index)))
     defense = max(4, round(5.5 * scale + region_index * 1.2))
     return hp, atk, defense
 
@@ -1416,7 +1429,7 @@ def _generate_outpost_slots(
     asc = cont.ascension
     relic_price_scale = 2.20 + 0.30 * asc
     spec_price_scale = 1.0 + 0.14 * asc
-    caravan_scale = 1.0 + 0.15 * asc
+    caravan_scale = 1.0 + 0.40 * asc + 0.04 * (asc ** 2)
 
     equipped = [r for r in cont.expedition_relics if r in RELICS]
     active_tonics = set(cont.active_tonics)
@@ -3259,7 +3272,7 @@ def promote_guild_class(state: CampaignState, class_id: str) -> tuple[bool, str]
 
 
 def temper_relic(state: CampaignState, relic_id: str) -> tuple[bool, str]:
-    """Permanently temper a discovered Relic using Salvage + Grit (+15% effect per tier, max Tier 5)."""
+    """Permanently temper a discovered Relic using Salvage, Grit, Gold & Insight (+15% effect per tier, max Tier 5)."""
     rdef = RELICS.get(relic_id)
     if rdef is None:
         return False, "Unknown Relic."
@@ -3272,15 +3285,44 @@ def temper_relic(state: CampaignState, relic_id: str) -> tuple[bool, str]:
     if current_tier >= MAX_RELIC_FORGE_TIER:
         return False, f"{rdef.name} is already tempered to Maximum Tier {MAX_RELIC_FORGE_TIER}."
     raw_cost = relic_temper_cost(relic_id, current_tier)
-    cost = ResourceBundle(salvage=float(raw_cost["salvage"]), grit=float(raw_cost["grit"]))
+    cost = ResourceBundle(
+        salvage=float(raw_cost["salvage"]),
+        grit=float(raw_cost["grit"]),
+        gold=float(raw_cost.get("gold", 0)),
+        insight=float(raw_cost.get("insight", 0)),
+    )
     if not state.resources.spend(cost):
-        return False, f"Need {raw_cost['salvage']} Salvage and {raw_cost['grit']} Grit to temper {rdef.name}."
+        return (
+            False,
+            f"Need {raw_cost['salvage']} Salvage, {raw_cost['grit']} Grit, "
+            f"{raw_cost.get('gold', 0)} Gold, and {raw_cost.get('insight', 0)} Insight to temper {rdef.name}.",
+        )
     state.citadel.forged_relic_levels[relic_id] = current_tier + 1
     if relic_id not in state.citadel.discovered_relics:
         state.citadel.discovered_relics.append(relic_id)
     sync_hero_hp_map(state)
     pct = (current_tier + 1) * 15
     return True, f"Tempered {rdef.name} to Tier {current_tier + 1}/{MAX_RELIC_FORGE_TIER} (+{pct}% power)!"
+
+
+def exchange_citadel_resources(
+    state: CampaignState,
+    from_res: str,
+    to_res: str,
+    receive_amount: int = 100,
+) -> tuple[bool, str]:
+    """Convert surplus Gold or Insight into a scarce resource at 2.2:1 (never beats Caravan Trades)."""
+    valid_sources = ("gold", "insight")
+    valid_targets = ("gold", "grit", "insight", "salvage")
+    if from_res not in valid_sources or to_res not in valid_targets or from_res == to_res:
+        return False, "Invalid Arcane Exchange pair."
+    gain = max(10, int(receive_amount))
+    spend_amt = int(round(gain * CITADEL_EXCHANGE_RATE))
+    cost = ResourceBundle(**{from_res: float(spend_amt)})
+    if not state.resources.spend(cost):
+        return False, f"Need {spend_amt:,} {from_res.title()} to exchange for +{gain:,} {to_res.title()}."
+    state.resources.add(ResourceBundle(**{to_res: float(gain)}))
+    return True, f"Arcane Exchange: -{spend_amt:,} {from_res.title()} → +{gain:,} {to_res.title()}!"
 
 
 def toggle_party_member(state: CampaignState, class_id: str) -> tuple[bool, str]:

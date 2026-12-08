@@ -9,6 +9,7 @@ from guild_crusade.engine.combat import build_encounter_enemies, run_auto_battle
 from guild_crusade.engine.content import (
     BIOMES,
     CITADEL_DISTRICTS,
+    CITADEL_EXCHANGE_RATE,
     ENEMY_ARCHETYPES,
     GREAT_WONDERS,
     GUILD_CLASSES,
@@ -39,6 +40,7 @@ from guild_crusade.engine.world import (
     ensure_campaign_initialized,
     enter_map_node,
     evaluate_next_continent_difficulty,
+    exchange_citadel_resources,
     get_reachable_nodes,
     grant_ultra_rare_heirloom,
     roll_ultra_rare_heirloom,
@@ -401,12 +403,18 @@ class TestCombatAndProgression(unittest.TestCase):
             self.assertNotIn("gold", CITADEL_DISTRICTS[did].base_cost)
         self.assertEqual(HERO_MAX_RANK, 25)
 
-        # Equip & discover a combat relic, then temper it with Salvage + Grit
+        # Equip & discover a combat relic, then temper it with Salvage + Grit + Gold + Insight
         state.continent.expedition_relics.append("aether_furnace")
         state.citadel.discovered_relics.append("aether_furnace")
         base_atk = compute_hero_combat_stats(state, "vanguard")["atk"]
 
-        state.resources = ResourceBundle(salvage=10000.0, grit=10000.0)
+        # Verify missing Gold/Insight blocks tempering cleanly
+        state.resources = ResourceBundle(salvage=10000.0, grit=10000.0, gold=0.0, insight=0.0)
+        ok_missing, msg_missing = temper_relic(state, "aether_furnace")
+        self.assertFalse(ok_missing)
+        self.assertIn("Gold", msg_missing)
+
+        state.resources = ResourceBundle(salvage=10000.0, grit=10000.0, gold=20000.0, insight=10000.0)
         for expected_tier in range(1, MAX_RELIC_FORGE_TIER + 1):
             ok, msg = temper_relic(state, "aether_furnace")
             self.assertTrue(ok, msg)
@@ -640,6 +648,53 @@ class TestCombatAndProgression(unittest.TestCase):
         # Save / load round-trip preserves eternal_spire_tier
         restored = CampaignState.from_dict(state.to_dict())
         self.assertEqual(restored.citadel.eternal_spire_tier, 1)
+
+    def test_v2_economy_sinks_difficulty_cap_and_citadel_exchange(self) -> None:
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+
+        # 1. C1->C2 difficulty cap is 2.75x on clean sweep (and lower with resets)
+        for cid in state.citadel.active_party:
+            state.citadel.class_ranks[cid] = 12
+        for did in state.citadel.districts:
+            state.citadel.districts[did] = 10
+        state.continent.number = 1
+        state.continent.difficulty_scale = 1.0
+        state.continent.resets_in_continent = 0
+        c2_clean, _ = evaluate_next_continent_difficulty(state, state.continent)
+        self.assertLessEqual(c2_clean, 2.75)
+
+        state.continent.resets_in_continent = 2
+        c2_reset, _ = evaluate_next_continent_difficulty(state, state.continent)
+        self.assertLess(c2_reset, c2_clean)
+        self.assertLessEqual(c2_reset, 2.20)
+
+        # 2. Eternal Spire v2 ratios absorb Gold & Insight surpluses
+        c0 = eternal_spire_cost(0)
+        self.assertEqual(c0, {"gold": 7800, "salvage": 2700, "grit": 3200, "insight": 4600})
+
+        # 3. Citadel Arcane Exchange (2.2:1) works & prevents round-trip arbitrage
+        state.resources = ResourceBundle(gold=500.0, grit=0.0, insight=300.0, salvage=0.0)
+        ok_bad, _ = exchange_citadel_resources(state, "salvage", "gold", 100)
+        self.assertFalse(ok_bad)
+        ok_same, _ = exchange_citadel_resources(state, "gold", "gold", 100)
+        self.assertFalse(ok_same)
+
+        ok_g, msg_g = exchange_citadel_resources(state, "gold", "salvage", 100)
+        self.assertTrue(ok_g, msg_g)
+        self.assertAlmostEqual(state.resources.gold, 500.0 - round(100 * CITADEL_EXCHANGE_RATE))
+        self.assertAlmostEqual(state.resources.salvage, 100.0)
+
+        ok_i, msg_i = exchange_citadel_resources(state, "insight", "grit", 100)
+        self.assertTrue(ok_i, msg_i)
+        self.assertAlmostEqual(state.resources.insight, 300.0 - round(100 * CITADEL_EXCHANGE_RATE))
+        self.assertAlmostEqual(state.resources.grit, 100.0)
+
+        # Insufficient balance rejected cleanly
+        ok_low, _ = exchange_citadel_resources(state, "insight", "gold", 100)
+        self.assertFalse(ok_low)
 
     def test_sentinel_beacon_mend_triggers_radiant_smite_and_insight_passive(self) -> None:
         cfg = AddonConfig()

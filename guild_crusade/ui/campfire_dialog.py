@@ -52,6 +52,7 @@ from aqt.qt import (
 
 from ..engine.content import (
     CITADEL_DISTRICTS,
+    CITADEL_EXCHANGE_RATE,
     GREAT_WONDERS,
     GUILD_CLASSES,
     HERO_MAX_RANK,
@@ -108,6 +109,7 @@ from ..engine.world import (
     debug_trigger_relic_crate,
     debug_trigger_relic_swap,
     enter_map_node,
+    exchange_citadel_resources,
     grant_ultra_rare_heirloom,
     promote_guild_class,
     reorder_party_member,
@@ -7620,10 +7622,114 @@ class CampfireDialog(QDialog):
             cl.addLayout(mc, 1)
             self._citadel_left_layout.addWidget(card)
 
+        # Citadel Arcane Exchange (2.2:1 surplus Gold / Insight sink)
+        ex_selected = self._selected_district_id == "arcane_exchange"
+        ex_card = _ClickableCard(lambda: self._select_district("arcane_exchange"))
+        ex_card.setProperty("class", "gameCardSelected" if ex_selected else "gameCard")
+        el = QHBoxLayout(ex_card)
+        el.setContentsMargins(12, 10, 12, 10)
+        el.setSpacing(12)
+
+        ex_art = QLabel()
+        ex_art.setPixmap(load_pixmap("districts", "wayfarer_market", 68, 68, border_radius=8, border_hex="#F6C85F" if ex_selected else "#56D4E0"))
+        el.addWidget(ex_art)
+
+        ex_mc = QVBoxLayout()
+        ex_mc.setSpacing(4)
+        ex_top = QHBoxLayout()
+        ex_top.setSpacing(8)
+        ex_t = QLabel("✦ Arcane Exchange")
+        ex_t.setStyleSheet("font-weight: 800; font-size: 13px; color: #F6C85F;")
+        ex_top.addWidget(ex_t)
+        ex_top.addWidget(_make_pill(f"{CITADEL_EXCHANGE_RATE:.1f} : 1 Rate", "#56D4E0"))
+        ex_top.addStretch(1)
+        ex_mc.addLayout(ex_top)
+
+        ex_sub = QLabel("Convert surplus Gold or Insight into scarce Salvage, Grit, Gold, or Insight.")
+        ex_sub.setWordWrap(True)
+        ex_sub.setStyleSheet("font-size: 11px; color: #94A3B8;")
+        ex_mc.addWidget(ex_sub)
+
+        ex_pills = QHBoxLayout()
+        ex_pills.setSpacing(6)
+        ex_pills.addWidget(_make_pill("Surplus Relief", "#6BBF7A"))
+        ex_pills.addWidget(_make_pill("220 → +100 / 1,100 → +500", "#CBD5E1"))
+        ex_pills.addStretch(1)
+        ex_mc.addLayout(ex_pills)
+
+        el.addLayout(ex_mc, 1)
+        self._citadel_left_layout.addWidget(ex_card)
+
         self._citadel_left_layout.addStretch(1)
 
     def _render_district_inspector(self) -> None:
         st = self._state
+        if self._selected_district_id == "arcane_exchange":
+            top = QHBoxLayout()
+            art = QLabel()
+            art.setPixmap(load_pixmap("districts", "wayfarer_market", 84, 84, border_radius=10, border_hex="#56D4E0"))
+            top.addWidget(art)
+            mc = QVBoxLayout()
+            mc.setSpacing(3)
+            t = QLabel("Citadel Arcane Exchange")
+            t.setStyleSheet("font-size: 16px; font-weight: 800; color: #F6C85F;")
+            sub = QLabel(f"Fixed Rate: {CITADEL_EXCHANGE_RATE:.1f} Surplus → 1.0 Target")
+            sub.setStyleSheet("font-size: 11px; color: #56D4E0; font-weight: 700;")
+            d = QLabel(
+                "Channel late-campaign Gold or Insight surpluses into scarce resources. "
+                "Outpost Caravan Trades always give better rates, while the Exchange prevents dead stockpiles."
+            )
+            d.setWordWrap(True)
+            d.setStyleSheet("font-size: 11px; color: #CBD5E1;")
+            mc.addWidget(t)
+            mc.addWidget(sub)
+            mc.addWidget(d)
+            top.addLayout(mc, 1)
+            self._citadel_inspector_layout.addLayout(top)
+
+            res_meta = {
+                "gold": ("Gold", "#F6C85F"),
+                "grit": ("Grit", "#E06C75"),
+                "insight": ("Insight", "#56D4E0"),
+                "salvage": ("Salvage", "#C084FC"),
+            }
+            for src_key, src_title, targets in (
+                ("gold", "Spend Surplus Gold", ("salvage", "grit", "insight")),
+                ("insight", "Spend Surplus Insight", ("salvage", "grit", "gold")),
+            ):
+                sec = QFrame()
+                sec.setProperty("class", "gameCard")
+                sl = QVBoxLayout(sec)
+                sl.setContentsMargins(10, 9, 10, 9)
+                sl.setSpacing(6)
+                have_src = int(getattr(st.resources, src_key, 0.0))
+                shdr = QLabel(f"{src_title}  (Available: {have_src:,} {res_meta[src_key][0]})")
+                shdr.setStyleSheet(f"font-size: 11.5px; font-weight: 800; color: {res_meta[src_key][1]};")
+                sl.addWidget(shdr)
+
+                for dst_key in targets:
+                    dst_name, dst_col = res_meta[dst_key]
+                    row = QHBoxLayout()
+                    row.setSpacing(6)
+                    lbl = QLabel(f"→ {dst_name}")
+                    lbl.setStyleSheet(f"font-size: 11.5px; font-weight: 700; color: {dst_col}; min-width: 68px;")
+                    row.addWidget(lbl)
+                    for gain in (100, 500):
+                        cost_amt = int(round(gain * CITADEL_EXCHANGE_RATE))
+                        b = QPushButton(f"-{cost_amt:,} → +{gain}")
+                        b.setEnabled(getattr(st.resources, src_key, 0.0) + 1e-6 >= cost_amt)
+                        b.clicked.connect(
+                            lambda _c=False, f=src_key, t_r=dst_key, g=gain: self._handle_citadel(
+                                exchange_citadel_resources, f, t_r, g
+                            )
+                        )
+                        row.addWidget(b, 1)
+                    sl.addLayout(row)
+                self._citadel_inspector_layout.addWidget(sec)
+
+            self._citadel_inspector_layout.addStretch(1)
+            return
+
         did = self._selected_district_id if self._selected_district_id in CITADEL_DISTRICTS else "hall_of_heroes"
         ddef = CITADEL_DISTRICTS[did]
         lvl = st.citadel.districts.get(did, 1)
@@ -7906,13 +8012,26 @@ class CampfireDialog(QDialog):
 
         if tier < MAX_RELIC_FORGE_TIER:
             cost = relic_temper_cost(rid, tier)
-            crow = QHBoxLayout()
-            crow.addWidget(_make_pill(f"{cost['salvage']:,} Salvage", "#C084FC" if st.resources.salvage + 1e-6 >= cost["salvage"] else "#E06C75"))
-            crow.addWidget(_make_pill(f"{cost['grit']:,} Grit", "#6BBF7A" if st.resources.grit + 1e-6 >= cost["grit"] else "#E06C75"))
-            crow.addStretch(1)
-            self._citadel_inspector_layout.addLayout(crow)
+            cgrid = QGridLayout()
+            cgrid.setContentsMargins(0, 0, 0, 0)
+            cgrid.setSpacing(6)
+            cost_specs = (
+                ("salvage", "Salvage", "#C084FC"),
+                ("grit", "Grit", "#6BBF7A"),
+                ("gold", "Gold", "#F6C85F"),
+                ("insight", "Insight", "#56D4E0"),
+            )
+            can_pay = True
+            for idx, (rk, rlbl, rcol) in enumerate(cost_specs):
+                req = int(cost.get(rk, 0))
+                if req <= 0:
+                    continue
+                ok_r = getattr(st.resources, rk, 0.0) + 1e-6 >= req
+                if not ok_r:
+                    can_pay = False
+                cgrid.addWidget(_make_pill(f"{req:,} {rlbl}", rcol if ok_r else "#E06C75"), idx // 2, idx % 2)
+            self._citadel_inspector_layout.addLayout(cgrid)
 
-            can_pay = st.resources.salvage + 1e-6 >= cost["salvage"] and st.resources.grit + 1e-6 >= cost["grit"]
             btn = QPushButton(f"⬆ Temper {rdef.name} to Tier {tier + 1}")
             btn.setObjectName("primaryBtn")
             btn.setEnabled(can_pay)

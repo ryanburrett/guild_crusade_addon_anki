@@ -174,26 +174,26 @@ def compute_card_rewards(
     if rating == "again":
         gold = 0.85 * base_weight
         grit = 0.45 * base_weight + 0.12 * difficulty * cadence_mult
-        insight = 2.15 * base_weight + 0.18 * difficulty * cadence_mult
-        salvage_base = 0.20 * base_weight
+        insight = 2.05 * base_weight + 0.18 * difficulty * cadence_mult
+        salvage_base = 0.31 * base_weight
     elif rating == "hard":
         gold = 1.35 * base_weight
         grit = 1.65 * base_weight + 0.14 * difficulty * cadence_mult
         insight = 0.75 * base_weight + 0.08 * difficulty * cadence_mult
-        salvage_base = 0.22 * base_weight
+        salvage_base = 0.33 * base_weight
     elif rating == "easy":
         gold = 1.85 * base_weight
         grit = 0.55 * base_weight
-        insight = 0.30 * base_weight
-        salvage_base = 0.22 * base_weight
+        insight = 0.36 * base_weight
+        salvage_base = 0.33 * base_weight
     else:  # "good"
         gold = 1.75 * base_weight
         grit = 0.70 * base_weight + 0.05 * difficulty * cadence_mult
-        insight = 0.40 * base_weight
-        salvage_base = 0.22 * base_weight
+        insight = 0.44 * base_weight
+        salvage_base = 0.33 * base_weight
 
     # Direct backlog & multi-year Salvage payout (100% independent of which button you pressed!)
-    salvage = salvage_base + (1.35 * overdue_bonus + 1.10 * maturity_bonus) * flow_mult * cadence_mult
+    salvage = salvage_base + (1.05 * overdue_bonus + 1.00 * maturity_bonus) * flow_mult * cadence_mult
 
     bundle = ResourceBundle(
         gold=gold * (1.0 + m.get("gold_mult", 0.0)),
