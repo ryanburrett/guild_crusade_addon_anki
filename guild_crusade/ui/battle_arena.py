@@ -24,9 +24,11 @@ from aqt.qt import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
+    QPixmap,
     QPointF,
     QPushButton,
     QRadialGradient,
@@ -94,6 +96,22 @@ class _BattleStageCanvas(QWidget):
         self._shockwaves: list[dict[str, Any]] = []
         self._popups: list[dict[str, Any]] = []
 
+        # Frosted optical blur state for in-battle Loot Chest & Reward Card reveal
+        self._frosted: bool = False
+        self._frost_alpha: float = 0.0
+        self._blur_cache: Optional[QPixmap] = None
+        self._blur_cache_size: tuple[int, int] = (0, 0)
+
+    def set_frosted(self, enabled: bool, immediate: bool = False) -> None:
+        self._frosted = bool(enabled)
+        self._blur_cache = None
+        self._blur_cache_size = (0, 0)
+        if not self._frosted:
+            self._frost_alpha = 0.0
+        elif immediate:
+            self._frost_alpha = 1.0
+        self.update()
+
     def set_snapshot(
         self,
         biome_id: str,
@@ -120,6 +138,10 @@ class _BattleStageCanvas(QWidget):
         self._particles.clear()
         self._shockwaves.clear()
         self._popups.clear()
+        self._frosted = False
+        self._frost_alpha = 0.0
+        self._blur_cache = None
+        self._blur_cache_size = (0, 0)
         self.update()
 
     def set_end_banner(self, text: str, color: str) -> None:
@@ -426,6 +448,10 @@ class _BattleStageCanvas(QWidget):
         else:
             self._shake_intensity = 0.0
 
+        if self._frosted and self._frost_alpha < 1.0:
+            self._frost_alpha = min(1.0, self._frost_alpha + 0.075)
+            changed = True
+
         if self._flash_alpha > 1.0:
             self._flash_alpha *= 0.86
             changed = True
@@ -617,32 +643,30 @@ class _BattleStageCanvas(QWidget):
         painter.setBrush(grad)
         painter.drawEllipse(QPointF(px, py), rad, rad)
 
-    def paintEvent(self, _event: object) -> None:
-        painter = QPainter(self)
-        try:
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-            w, h = float(self.width()), float(self.height())
-            rect = QRectF(0, 0, w, h)
+    def _paint_battle_scene(self, painter: QPainter, w: float, h: float) -> None:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        rect = QRectF(0, 0, w, h)
 
-            if self._shake_intensity > 0.2:
-                sx_off = self._rng.uniform(-self._shake_intensity, self._shake_intensity)
-                sy_off = self._rng.uniform(-self._shake_intensity * 0.7, self._shake_intensity * 0.7)
-                painter.translate(sx_off, sy_off)
+        if self._shake_intensity > 0.2 and not self._frosted:
+            sx_off = self._rng.uniform(-self._shake_intensity, self._shake_intensity)
+            sy_off = self._rng.uniform(-self._shake_intensity * 0.7, self._shake_intensity * 0.7)
+            painter.translate(sx_off, sy_off)
 
-            bg = load_pixmap("biomes", self._biome_id, max(200, int(w)), max(160, int(h)))
-            if not bg.isNull():
-                painter.drawPixmap(0, 0, bg)
-                painter.fillRect(rect, QColor(9, 12, 19, 148))
-            else:
-                painter.fillRect(rect, QColor("#121722"))
+        bg = load_pixmap("biomes", self._biome_id, max(200, int(w)), max(160, int(h)))
+        if not bg.isNull():
+            painter.drawPixmap(0, 0, bg)
+            painter.fillRect(rect, QColor(9, 12, 19, 148))
+        else:
+            painter.fillRect(rect, QColor("#121722"))
 
-            floor_grad = QRadialGradient(QPointF(w * 0.5, h * 0.85), w * 0.52)
-            floor_grad.setColorAt(0.0, QColor(246, 200, 95, 24))
-            floor_grad.setColorAt(1.0, QColor(8, 10, 16, 0))
-            painter.fillRect(rect, floor_grad)
+        floor_grad = QRadialGradient(QPointF(w * 0.5, h * 0.85), w * 0.52)
+        floor_grad.setColorAt(0.0, QColor(246, 200, 95, 24))
+        floor_grad.setColorAt(1.0, QColor(8, 10, 16, 0))
+        painter.fillRect(rect, floor_grad)
 
-            # Top Action Banner
+        # Top Action Banner (hidden once frosted so the floating Reward Overlay owns the top space cleanly)
+        if not self._frosted:
             banner_rect = QRectF(14, 8, w - 28, 32)
             bp = QPainterPath()
             bp.addRoundedRect(banner_rect, 8.0, 8.0)
@@ -916,12 +940,278 @@ class _BattleStageCanvas(QWidget):
             painter.setPen(QPen(QColor("#3A4661"), 1.6))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 10.0, 10.0)
+
+    def paintEvent(self, _event: object) -> None:
+        iw, ih = max(1, self.width()), max(1, self.height())
+        w, h = float(iw), float(ih)
+        painter = QPainter(self)
+        try:
+            self._paint_battle_scene(painter, w, h)
+            if self._frosted and self._frost_alpha > 0.01:
+                if self._blur_cache is None or self._blur_cache_size != (iw, ih):
+                    raw = QPixmap(iw, ih)
+                    raw.fill(QColor("#10141D"))
+                    rp = QPainter(raw)
+                    try:
+                        self._paint_battle_scene(rp, w, h)
+                    finally:
+                        rp.end()
+                    small = raw.scaled(
+                        max(24, iw // 9),
+                        max(16, ih // 9),
+                        Qt.AspectRatioMode.IgnoreAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+                    self._blur_cache = small.scaled(
+                        iw,
+                        ih,
+                        Qt.AspectRatioMode.IgnoreAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+                    self._blur_cache_size = (iw, ih)
+
+                painter.save()
+                painter.setOpacity(min(1.0, self._frost_alpha))
+                painter.drawPixmap(0, 0, self._blur_cache)
+                painter.fillRect(QRectF(0.0, 0.0, w, h), QColor(11, 16, 26, int(162 * min(1.0, self._frost_alpha))))
+                painter.setPen(QPen(QColor("#3A4661"), 1.6))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRoundedRect(QRectF(1.0, 1.0, w - 2.0, h - 2.0), 10.0, 10.0)
+                painter.restore()
         finally:
             painter.end()
 
 
+class _LootChestOverlayWidget(QWidget):
+    """Pure QPainter ~860ms animated Victory Loot Chest opening over the frosted battlefield."""
+
+    def __init__(
+        self,
+        is_boss: bool,
+        on_opened: Callable[[], None],
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._is_boss = bool(is_boss)
+        self._on_opened = on_opened
+        self._elapsed_ms = 0
+        self._duration_ms = 860
+        self._done = False
+        rng = random.Random(202608 if is_boss else 202601)
+        palette = (
+            ("#F6C85F", "#C084FC", "#FFE8A3", "#56D4E0")
+            if is_boss
+            else ("#F6C85F", "#56D4E0", "#6BBF7A", "#FFE8A3")
+        )
+        self._sparks: list[dict[str, float | str]] = [
+            {
+                "ang": rng.uniform(-math.pi * 0.92, -math.pi * 0.08),
+                "spd": rng.uniform(75.0, 210.0),
+                "sz": rng.uniform(2.5, 5.5),
+                "col": rng.choice(palette),
+            }
+            for _ in range(34 if is_boss else 24)
+        ]
+        self._timer = QTimer(self)
+        self._timer.setInterval(20)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+
+    def stop(self) -> None:
+        if self._timer.isActive():
+            self._timer.stop()
+
+    def skip_now(self) -> None:
+        if self._done:
+            return
+        self._done = True
+        self.stop()
+        self.hide()
+        self._on_opened()
+
+    def mousePressEvent(self, event: Any) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.skip_now()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def _tick(self) -> None:
+        self._elapsed_ms += 20
+        if self._elapsed_ms >= self._duration_ms:
+            self.skip_now()
+            return
+        self.update()
+
+    def paintEvent(self, _event: object) -> None:
+        w, h = float(self.width()), float(self.height())
+        if w < 40 or h < 40:
+            return
+        t = min(1.0, self._elapsed_ms / float(self._duration_ms))
+        cx, cy = w * 0.5, h * 0.52
+
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+            # Fade out gracefully in final 18% so cards pop cleanly in place
+            overall_op = 1.0 if t < 0.78 else max(0.0, 1.0 - (t - 0.78) / 0.22)
+            painter.setOpacity(overall_op)
+
+            # Expanding golden light rays when lid bursts open (t >= 0.36)
+            if t >= 0.36:
+                rt = min(1.0, (t - 0.36) / 0.52)
+                glow_r = 70.0 + rt * 175.0
+                grad = QRadialGradient(QPointF(cx, cy - 12.0), glow_r)
+                c0 = QColor("#F6C85F" if not self._is_boss else "#FFE8A3")
+                c0.setAlpha(int((1.0 - rt * 0.55) * 195))
+                c1 = QColor("#C084FC" if self._is_boss else "#56D4E0")
+                c1.setAlpha(int((1.0 - rt * 0.7) * 95))
+                grad.setColorAt(0.0, c0)
+                grad.setColorAt(0.5, c1)
+                grad.setColorAt(1.0, QColor(0, 0, 0, 0))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(grad)
+                painter.drawEllipse(QPointF(cx, cy - 12.0), glow_r, glow_r * 0.75)
+
+                # Radial rays fanning upward from open chest
+                for i in range(7):
+                    ang = -math.pi * 0.86 + i * (math.pi * 0.72 / 6.0)
+                    ray_len = 80.0 + rt * 135.0
+                    rx = cx + math.cos(ang) * ray_len
+                    ry = (cy - 16.0) + math.sin(ang) * ray_len
+                    rc = QColor("#FFE8A3")
+                    rc.setAlpha(int((1.0 - rt * 0.65) * 130))
+                    painter.setPen(QPen(rc, 4.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                    painter.drawLine(QPointF(cx, cy - 16.0), QPointF(rx, ry))
+
+            # Chest tremble before opening (t < 0.38)
+            jx = math.sin(t * 95.0) * 4.5 if t < 0.38 else 0.0
+            jy = abs(math.cos(t * 70.0)) * -3.0 if t < 0.38 else 0.0
+            scale = 0.86 + 0.14 * min(1.0, t / 0.18)
+            if t >= 0.36:
+                scale += 0.08 * math.sin(min(1.0, (t - 0.36) / 0.25) * math.pi)
+
+            bw, bh = 112.0 * scale, 64.0 * scale
+            bx = cx - bw * 0.5 + jx
+            by = cy - bh * 0.32 + jy
+
+            # Chest base (dark painted iron-wood with gold trim)
+            base_rect = QRectF(bx, by, bw, bh)
+            base_grad = QLinearGradient(base_rect.topLeft(), base_rect.bottomLeft())
+            base_grad.setColorAt(0.0, QColor("#2A2238" if self._is_boss else "#232B3D"))
+            base_grad.setColorAt(1.0, QColor("#141824"))
+            painter.setBrush(base_grad)
+            trim_col = QColor("#F6C85F")
+            painter.setPen(QPen(trim_col, 2.4))
+            painter.drawRoundedRect(base_rect, 9.0, 9.0)
+
+            # Vertical gold iron bands
+            painter.setPen(QPen(QColor("#E5B94C"), 2.0))
+            painter.drawLine(QPointF(bx + bw * 0.24, by + 2.0), QPointF(bx + bw * 0.24, by + bh - 2.0))
+            painter.drawLine(QPointF(bx + bw * 0.76, by + 2.0), QPointF(bx + bw * 0.76, by + bh - 2.0))
+
+            # Center clasp emblem
+            clasp = QRectF(cx - 10.0 + jx, by - 4.0, 20.0, 20.0)
+            painter.setBrush(QColor("#F6C85F"))
+            painter.setPen(QPen(QColor("#3D2E14"), 1.6))
+            painter.drawRoundedRect(clasp, 4.0, 4.0)
+
+            # Chest Lid (lifts & tilts open smoothly at t >= 0.36)
+            open_p = 0.0 if t < 0.36 else min(1.0, (t - 0.36) / 0.24)
+            lid_h = 28.0 * scale
+            lid_lift = open_p * 30.0
+            lid_rect = QRectF(bx - 3.0, by - lid_h + 6.0 - lid_lift, bw + 6.0, lid_h)
+            lid_grad = QLinearGradient(lid_rect.topLeft(), lid_rect.bottomLeft())
+            lid_grad.setColorAt(0.0, QColor("#3B2B52" if self._is_boss else "#2E3A52"))
+            lid_grad.setColorAt(1.0, QColor("#1D2333"))
+            painter.setBrush(lid_grad)
+            painter.setPen(QPen(trim_col, 2.4))
+            painter.drawRoundedRect(lid_rect, 10.0, 10.0)
+
+            # Bright inner treasure glow bar once lid opens
+            if open_p > 0.05:
+                inner_glow = QColor("#FFE8A3")
+                inner_glow.setAlpha(int(open_p * 230))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(inner_glow)
+                painter.drawRoundedRect(QRectF(bx + 8.0, by - 5.0, bw - 16.0, 10.0), 5.0, 5.0)
+
+                # Bursting reward sparks
+                st = min(1.0, (t - 0.36) / 0.56)
+                for sp in self._sparks:
+                    ang = float(sp["ang"])
+                    dist = float(sp["spd"]) * (1.0 - (1.0 - st) ** 2.2)
+                    sx = cx + math.cos(ang) * dist
+                    sy = (cy - 12.0) + math.sin(ang) * dist + (st * st) * 28.0
+                    sc = QColor(str(sp["col"]))
+                    sc.setAlpha(int((1.0 - st) * 245))
+                    painter.setBrush(sc)
+                    rad = float(sp["sz"]) * (1.0 - 0.4 * st)
+                    painter.drawEllipse(QPointF(sx, sy), rad, rad)
+
+            # Caption below chest
+            f = painter.font()
+            f.setBold(True)
+            f.setPointSize(11)
+            painter.setFont(f)
+            painter.setPen(QColor("#FFE8A3"))
+            painter.drawText(
+                QRectF(20.0, by + bh + 16.0, w - 40.0, 26.0),
+                Qt.AlignmentFlag.AlignCenter,
+                "♛ OPENING BOSS TROPHY CHEST…" if self._is_boss else "✦ OPENING BATTLE SPOILS CHEST…",
+            )
+        finally:
+            painter.end()
+
+
+class _BattleStageHost(QWidget):
+    """Stacks the full-bleed _BattleStageCanvas underneath optional Loot Chest & Reward Card overlays."""
+
+    def __init__(self, canvas: _BattleStageCanvas, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setMinimumSize(720, 440)
+        self._canvas = canvas
+        self._canvas.setParent(self)
+        self._overlays: list[QWidget] = []
+
+    def add_overlay(self, widget: QWidget) -> None:
+        widget.setParent(self)
+        widget.setGeometry(self.rect())
+        self._overlays.append(widget)
+        widget.raise_()
+
+    def remove_overlay(self, widget: Optional[QWidget]) -> None:
+        if widget is None:
+            return
+        if widget in self._overlays:
+            self._overlays.remove(widget)
+        if hasattr(widget, "stop") and callable(getattr(widget, "stop")):
+            try:
+                widget.stop()
+            except Exception:
+                pass
+        for child in widget.findChildren(QWidget):
+            if hasattr(child, "stop") and callable(getattr(child, "stop")):
+                try:
+                    child.stop()
+                except Exception:
+                    pass
+        widget.hide()
+        widget.deleteLater()
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        r = self.rect()
+        self._canvas.setGeometry(r)
+        for ov in list(self._overlays):
+            ov.setGeometry(r)
+
+
 class BattleArenaWidget(QWidget):
-    """Full-Stage animated Multi-Enemy Auto-Battle player with Live Action Log & manual Continue."""
+    """Full-Stage animated Multi-Enemy Auto-Battle player with In-Battle Frosted Loot Chest Rewards & Live Action Log."""
 
     def __init__(
         self,
@@ -930,12 +1220,22 @@ class BattleArenaWidget(QWidget):
         parent: Optional[QWidget] = None,
         initial_speed: float = 1.0,
         on_speed_changed: Optional[Callable[[float], None]] = None,
+        reward_widget_factory: Optional[Callable[[], QWidget]] = None,
+        start_at_rewards: bool = False,
+        on_battle_watched: Optional[Callable[[], None]] = None,
+        is_boss_chest: bool = False,
     ) -> None:
         super().__init__(parent)
         self._replay = replay
         self._events: list[dict[str, Any]] = list(replay.get("events", []))
         self._on_finished = on_finished
         self._on_speed_changed = on_speed_changed
+        self._reward_widget_factory = reward_widget_factory
+        self._on_battle_watched = on_battle_watched
+        self._is_boss_chest = bool(is_boss_chest)
+        self._chest_overlay: Optional[_LootChestOverlayWidget] = None
+        self._reward_overlay: Optional[QWidget] = None
+        self._chest_delay_timer: Optional[QTimer] = None
         self._index: int = 0
         self._speed: float = initial_speed if initial_speed in (1.0, 2.0, 4.0) else 1.0
         self._paused: bool = False
@@ -955,14 +1255,15 @@ class BattleArenaWidget(QWidget):
         enc_lbl = replay.get("encounter_label") or replay.get("trait_name", "")
         self._start_banner = f"⚔ Clash vs. {replay.get('enemy_name', 'Foes')}  •  {enc_lbl}"
 
-        self._canvas = _BattleStageCanvas(self)
+        self._canvas = _BattleStageCanvas()
         self._canvas.set_snapshot(
             biome_id=str(replay.get("biome_id", "ashen_steppe")),
             heroes=list(replay.get("initial_heroes", [])),
             enemies=init_enemies,
             banner_text=self._start_banner,
         )
-        lay.addWidget(self._canvas, 5)
+        self._stage_host = _BattleStageHost(self._canvas, self)
+        lay.addWidget(self._stage_host, 5)
 
         # Compact Post-Battle MVP / Stats Strip (revealed when battle ends!)
         self._mvp_frame = QFrame()
@@ -1048,6 +1349,15 @@ class BattleArenaWidget(QWidget):
 
         self._set_speed(self._speed, persist=False)
         self._log_opening_header()
+        if start_at_rewards and self._reward_widget_factory is not None and bool(self._replay.get("victory", False)):
+            # Reopened Campfire after already watching this fight: jump straight to frosted Reward Cards + full Log!
+            for ev in self._events:
+                self._log_event(ev)
+            self._index = len(self._events)
+            if self._events:
+                self._canvas.trigger_event(self._events[-1], immediate=True)
+            self._complete(immediate_rewards=True)
+            return
         self._frame_timer.start()
         if self._events:
             QTimer.singleShot(380, self._step_next_event)
@@ -1257,7 +1567,7 @@ class BattleArenaWidget(QWidget):
         if key == Qt.Key.Key_R and self._finished:
             self._restart_replay()
             return True
-        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self._finished:
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self._finished and self._btn_continue.isVisible():
             self._on_continue_clicked()
             return True
         return False
@@ -1326,7 +1636,43 @@ class BattleArenaWidget(QWidget):
             parts.append(f"{s.get('short_name', s.get('name', 'Hero'))}{ko_mark}: {' · '.join(bits)}")
         return "📊 Battle Stats  —  " + "   |   ".join(parts)
 
-    def _complete(self) -> None:
+    def _clear_reward_overlays(self) -> None:
+        if self._chest_delay_timer is not None:
+            self._chest_delay_timer.stop()
+            self._chest_delay_timer = None
+        if self._chest_overlay is not None:
+            self._stage_host.remove_overlay(self._chest_overlay)
+            self._chest_overlay = None
+        if self._reward_overlay is not None:
+            self._stage_host.remove_overlay(self._reward_overlay)
+            self._reward_overlay = None
+
+    def _begin_chest_reveal(self) -> None:
+        self._chest_delay_timer = None
+        if not self._finished or self._reward_widget_factory is None:
+            return
+        self._canvas.set_frosted(True, immediate=False)
+        if not self._frame_timer.isActive():
+            self._frame_timer.start()
+        self._chest_overlay = _LootChestOverlayWidget(
+            is_boss=self._is_boss_chest,
+            on_opened=self._show_reward_cards,
+        )
+        self._stage_host.add_overlay(self._chest_overlay)
+        self._chest_overlay.show()
+
+    def _show_reward_cards(self) -> None:
+        if self._chest_overlay is not None:
+            self._stage_host.remove_overlay(self._chest_overlay)
+            self._chest_overlay = None
+        if self._reward_widget_factory is None or not self._finished:
+            return
+        self._canvas.set_frosted(True, immediate=True)
+        self._reward_overlay = self._reward_widget_factory()
+        self._stage_host.add_overlay(self._reward_overlay)
+        self._reward_overlay.show()
+
+    def _complete(self, immediate_rewards: bool = False) -> None:
         if self._finished:
             return
         self._finished = True
@@ -1335,17 +1681,26 @@ class BattleArenaWidget(QWidget):
 
         won = bool(self._replay.get("victory", False))
         rounds_n = int(self._replay.get("rounds", 0))
+        has_inline_rewards = won and (self._reward_widget_factory is not None)
         if won:
-            end_banner = f"★ VICTORY in {rounds_n} Round(s)! — Review the Action Log or click Continue →"
+            end_banner = (
+                f"★ VICTORY in {rounds_n} Round(s)!"
+                if has_inline_rewards
+                else f"★ VICTORY in {rounds_n} Round(s)! — Review the Action Log or click Continue →"
+            )
             self._canvas.set_end_banner(end_banner, "#6BBF7A")
-            self._progress_lbl.setText("★ VICTORY! Click Continue → to claim spoils.")
+            self._progress_lbl.setText(
+                "★ VICTORY! Choose a reward above — or click ↻ Replay to rewatch."
+                if has_inline_rewards
+                else "★ VICTORY! Click Continue → to claim spoils."
+            )
             self._append_log_html(
                 f"<span style='color:#6BBF7A; font-weight:800;'>★ VICTORY after {rounds_n} round(s)!</span>"
             )
         else:
             end_banner = f"☠ SQUAD FALLEN (Round {rounds_n}) — Review the Action Log or click Continue →"
             self._canvas.set_end_banner(end_banner, "#FF5A67")
-            self._progress_lbl.setText("☠ SQUAD FALLEN — Click Continue → to regroup.")
+            self._progress_lbl.setText("☠ SQUAD FALLEN — Click Continue → to view Post-Defeat Summary.")
             self._append_log_html(
                 f"<span style='color:#FF5A67; font-weight:800;'>☠ SQUAD FALLEN on Round {rounds_n}.</span>"
             )
@@ -1355,14 +1710,26 @@ class BattleArenaWidget(QWidget):
             self._mvp_lbl.setText(mvp_txt)
             self._mvp_frame.setVisible(True)
 
-        # Stay open at end! Swap Pause/Skip for Replay + Continue ->
         self._btn_pause.setVisible(False)
         self._btn_skip.setVisible(False)
         self._btn_replay.setVisible(True)
-        self._btn_continue.setVisible(True)
+        self._btn_continue.setVisible(not has_inline_rewards)
+
+        if self._on_battle_watched is not None:
+            self._on_battle_watched()
+
+        if has_inline_rewards:
+            if immediate_rewards:
+                self._show_reward_cards()
+            else:
+                self._chest_delay_timer = QTimer(self)
+                self._chest_delay_timer.setSingleShot(True)
+                self._chest_delay_timer.timeout.connect(self._begin_chest_reveal)
+                self._chest_delay_timer.start(480)
 
     def _restart_replay(self) -> None:
         self._beat_timer.stop()
+        self._clear_reward_overlays()
         self._finished = False
         self._paused = False
         self._index = 0
@@ -1393,3 +1760,4 @@ class BattleArenaWidget(QWidget):
     def stop_timers(self) -> None:
         self._beat_timer.stop()
         self._frame_timer.stop()
+        self._clear_reward_overlays()

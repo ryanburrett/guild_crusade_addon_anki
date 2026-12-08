@@ -497,6 +497,180 @@ class TestWorldAndPersistence(unittest.TestCase):
         stop_src = ast.get_source_segment(src, dissolve_stop) or ""
         self.assertNotIn("_done = True", stop_src)
 
+    def test_battle_rewards_anti_save_scum_persists_identical_rewards_across_reopen(self) -> None:
+        """Closing and reopening Anki after a battle (before claiming rewards) must never change rewards."""
+        import copy
+
+        cfg = AddonConfig()
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "anti_save_scum.sqlite3"
+
+            # 1. Real Skirmish Victory: lock rewards on enter_map_node -> save -> close -> reopen twice
+            state = CampaignState(banked_turns=10)
+            ensure_campaign_initialized(state, cfg)
+            assert state.continent is not None
+            # Power up heroes so the battle wins decisively
+            for cid in state.citadel.active_party:
+                state.citadel.class_ranks[cid] = 8
+            region = state.continent.region
+            skirmish_node = next(n for n in region.nodes.values() if n.kind == "skirmish")
+            # Position player directly before this skirmish node so it is reachable
+            predecessor = next(
+                (n for n in region.nodes.values() if skirmish_node.node_id in n.next_ids),
+                None,
+            )
+            assert predecessor is not None
+            region.current_node_id = predecessor.node_id
+            predecessor.cleared = True
+
+            ok, _msg = enter_map_node(state, skirmish_node.node_id, cfg)
+            self.assertTrue(ok)
+            self.assertIsNotNone(state.active_node_offer)
+            assert state.active_node_offer is not None
+            self.assertEqual(state.active_node_offer["kind"], "skirmish")
+            original_skirmish_offer = copy.deepcopy(state.active_node_offer)
+            turns_after_enter = state.banked_turns
+
+            # Save right after battle entry (simulating immediate persistence before battle finishes)
+            store = CrusadeStorage(db_path)
+            try:
+                store.save_state(state)
+            finally:
+                store.close()
+
+            # Reopen app BEFORE battle_watched is set: offer & rewards must be 100% identical
+            store2 = CrusadeStorage(db_path)
+            try:
+                reloaded = store2.load_state()
+                self.assertEqual(reloaded.active_node_offer, original_skirmish_offer)
+                self.assertEqual(reloaded.banked_turns, turns_after_enter)
+
+                # Attempting to re-enter the same node (or any node) while reward is unclaimed must fail
+                ok_re, _ = enter_map_node(reloaded, skirmish_node.node_id, cfg)
+                self.assertFalse(ok_re)
+                self.assertEqual(reloaded.active_node_offer, original_skirmish_offer)
+                self.assertEqual(reloaded.banked_turns, turns_after_enter)
+
+                # Simulate battle animation finishing and persisting battle_watched=True before user closes app
+                assert reloaded.active_node_offer is not None
+                reloaded.active_node_offer["battle_watched"] = True
+                store2.save_state(reloaded)
+            finally:
+                store2.close()
+
+            # Reopen app AFTER seeing rewards (battle_watched=True): exact same rewards, zero reroll
+            store3 = CrusadeStorage(db_path)
+            try:
+                reloaded2 = store3.load_state()
+                assert reloaded2.active_node_offer is not None
+                self.assertTrue(reloaded2.active_node_offer.get("battle_watched"))
+                for key in (
+                    "kind",
+                    "node_id",
+                    "draft_relics",
+                    "spoils_choices",
+                    "skip_salvage_bonus",
+                    "heirloom_found",
+                    "battle_replay",
+                ):
+                    self.assertEqual(reloaded2.active_node_offer.get(key), original_skirmish_offer.get(key))
+
+                # Claiming the persisted reward resolves cleanly and clears active_node_offer
+                if reloaded2.active_node_offer.get("draft_relics"):
+                    action = f"draft:{reloaded2.active_node_offer['draft_relics'][0]}"
+                else:
+                    action = "spoils:war_chest"
+                ok_claim, _ = resolve_node_choice(reloaded2, action, cfg)
+                self.assertTrue(ok_claim)
+                self.assertIsNone(reloaded2.active_node_offer)
+
+                # 2. Real Region Boss Victory (3 Trophy Draft Relics): same anti-save-scum guarantee
+                assert reloaded2.continent is not None
+                boss_region = reloaded2.continent.region
+                boss_node = next(n for n in boss_region.nodes.values() if n.kind == "boss")
+                boss_pred = next(
+                    (n for n in boss_region.nodes.values() if boss_node.node_id in n.next_ids),
+                    None,
+                )
+                assert boss_pred is not None
+                boss_region.current_node_id = boss_pred.node_id
+                boss_pred.cleared = True
+
+                ok_boss, _ = enter_map_node(reloaded2, boss_node.node_id, cfg)
+                self.assertTrue(ok_boss)
+                assert reloaded2.active_node_offer is not None
+                self.assertEqual(reloaded2.active_node_offer["kind"], "boss_victory")
+                self.assertEqual(len(reloaded2.active_node_offer.get("draft_relics", [])), 3)
+                original_boss_offer = copy.deepcopy(reloaded2.active_node_offer)
+                reloaded2.active_node_offer["battle_watched"] = True
+                store3.save_state(reloaded2)
+            finally:
+                store3.close()
+
+            store4 = CrusadeStorage(db_path)
+            try:
+                reloaded_boss = store4.load_state()
+                assert reloaded_boss.active_node_offer is not None
+                self.assertTrue(reloaded_boss.active_node_offer.get("battle_watched"))
+                self.assertEqual(
+                    reloaded_boss.active_node_offer.get("draft_relics"),
+                    original_boss_offer.get("draft_relics"),
+                )
+                self.assertEqual(
+                    reloaded_boss.active_node_offer.get("heirloom_found"),
+                    original_boss_offer.get("heirloom_found"),
+                )
+                self.assertEqual(
+                    reloaded_boss.active_node_offer.get("battle_replay"),
+                    original_boss_offer.get("battle_replay"),
+                )
+
+                # Re-entering the boss node while trophy draft is pending must be rejected
+                ok_boss_re, _ = enter_map_node(reloaded_boss, boss_node.node_id, cfg)
+                self.assertFalse(ok_boss_re)
+                self.assertEqual(
+                    reloaded_boss.active_node_offer.get("draft_relics"),
+                    original_boss_offer.get("draft_relics"),
+                )
+            finally:
+                store4.close()
+
+    def test_in_battle_rewards_and_static_map_right_panel_structure(self) -> None:
+        import ast
+
+        root_dir = Path(__file__).resolve().parents[1] / "guild_crusade" / "ui"
+        arena_path = root_dir / "battle_arena.py"
+        camp_path = root_dir / "campfire_dialog.py"
+
+        arena_src = arena_path.read_text(encoding="utf-8")
+        camp_src = camp_path.read_text(encoding="utf-8")
+
+        arena_tree = ast.parse(arena_src, filename=str(arena_path))
+        arena_classes = {n.name: n for n in arena_tree.body if isinstance(n, ast.ClassDef)}
+        self.assertIn("_LootChestOverlayWidget", arena_classes)
+        self.assertIn("_BattleStageHost", arena_classes)
+        self.assertIn("set_frosted", arena_src)
+        self.assertIn("reward_widget_factory", arena_src)
+        self.assertIn("start_at_rewards", arena_src)
+        self.assertIn("on_battle_watched", arena_src)
+        self.assertIn("is_boss_chest", arena_src)
+        self.assertNotIn("QGraphicsBlurEffect", arena_src)
+        self.assertNotIn("QGraphicsOpacityEffect", arena_src)
+
+        camp_tree = ast.parse(camp_src, filename=str(camp_path))
+        camp_classes = {n.name: n for n in camp_tree.body if isinstance(n, ast.ClassDef)}
+        camp_methods = {
+            n.name for n in camp_classes["CampfireDialog"].body if isinstance(n, ast.FunctionDef)
+        }
+        self.assertIn("_build_battle_reward_overlay", camp_methods)
+        self.assertIn("reward_widget_factory=", camp_src)
+        self.assertIn("Expedition Progress", camp_src)
+        # Ensure legacy right-panel reward branches were fully removed
+        self.assertNotIn('elif kind in ("skirmish", "boss_victory"):', camp_src)
+        self.assertNotIn('elif kind == "outpost":', camp_src)
+        self.assertNotIn('elif kind == "shrine":', camp_src)
+        self.assertNotIn('elif kind == "convoy":', camp_src)
+
 
 if __name__ == "__main__":
     unittest.main()
