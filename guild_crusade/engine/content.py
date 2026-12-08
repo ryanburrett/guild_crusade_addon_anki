@@ -816,6 +816,239 @@ MAX_RELIC_FORGE_TIER = 5
 MAX_EXPEDITION_RELICS = 6
 RELIC_DISMANTLE_INSIGHT = 35
 RELIC_DISMANTLE_SALVAGE = 30
+MAX_OUTPOST_PURCHASES = 3
+MAX_ACTIVE_TONICS = 2
+MAX_ACTIVE_REGION_BLESSINGS = 2
+
+
+@dataclass(frozen=True)
+class ShopEffectDef:
+    effect_id: str
+    category: str  # "tonic" | "blessing"
+    name: str
+    rarity: str  # "common" | "uncommon" | "rare" | "mythic"
+    base_gold: int
+    duration_badge: str  # "NEXT BATTLE ONLY" | "THIS REGION ONLY"
+    stat_tags: tuple[str, ...]
+    description: str
+    effects: dict[str, float]
+
+
+WAR_TONICS: dict[str, ShopEffectDef] = {
+    "ironbark_draught": ShopEffectDef(
+        "ironbark_draught", "tonic", "Ironbark Draught", "common", 45,
+        "NEXT BATTLE ONLY",
+        ("+15 Start Shield", "1 Fight"),
+        "All 3 Heroes open your next Skirmish or Boss battle with +15 Shield. Consumed after that fight.",
+        {"start_shield": 15.0},
+    ),
+    "whetstone_oil": ShopEffectDef(
+        "whetstone_oil", "tonic", "Whetstone Oil", "common", 45,
+        "NEXT BATTLE ONLY",
+        ("+3 Hero ATK", "1 Fight"),
+        "All 3 Heroes gain +3 Attack for your next Skirmish or Boss battle. Consumed after that fight.",
+        {"party_atk": 3.0},
+    ),
+    "purifying_phial": ShopEffectDef(
+        "purifying_phial", "tonic", "Purifying Phial", "uncommon", 75,
+        "NEXT BATTLE ONLY",
+        ("Venom & Hex Immune", "+12% Heal Power"),
+        "Squad is immune to enemy Venom & Bog Hex anti-heal and heals +12% stronger in your next battle.",
+        {"debuff_immune": 1.0, "heal_mult": 0.12},
+    ),
+    "sparkpowder_flask": ShopEffectDef(
+        "sparkpowder_flask", "tonic", "Sparkpowder Flask", "uncommon", 80,
+        "NEXT BATTLE ONLY",
+        ("Skills Ready Round 1", "1 Fight"),
+        "All 3 Heroes start your next battle with their Signature Skill cooldown ready on Round 1.",
+        {"round1_skills_ready": 1.0},
+    ),
+    "boss_bane_elixir": ShopEffectDef(
+        "boss_bane_elixir", "tonic", "Boss-Bane Elixir", "rare", 115,
+        "NEXT BATTLE ONLY",
+        ("+12% DMG vs Bosses", "+6% Crit"),
+        "Heroes gain +6% Crit Chance and deal +12% bonus damage to Boss enemies in your next battle.",
+        {"boss_dmg_mult": 0.12, "crit_bonus": 0.06},
+    ),
+    "phantom_smoke": ShopEffectDef(
+        "phantom_smoke", "tonic", "Phantom Smoke", "rare", 110,
+        "NEXT BATTLE ONLY",
+        ("+10% Dodge", "+12% Attack Cleave"),
+        "All 3 Heroes gain +10% Dodge Chance and +12% Basic Attack Cleave splash in your next battle.",
+        {"dodge_bonus": 0.10, "cleave_ratio": 0.12},
+    ),
+    "phoenix_ember_tonic": ShopEffectDef(
+        "phoenix_ember_tonic", "tonic", "Phoenix Ember Tonic", "mythic", 165,
+        "NEXT BATTLE ONLY",
+        ("1st KO Survives 25% HP", "+4 Hero ATK"),
+        "All Heroes gain +4 ATK, and the first Hero who would fall in your next battle revives at 25% HP once.",
+        {"phoenix_save": 1.0, "party_atk": 4.0},
+    ),
+    "aether_overdrive": ShopEffectDef(
+        "aether_overdrive", "tonic", "Aether Overdrive", "mythic", 170,
+        "NEXT BATTLE ONLY",
+        ("+20% Skill Power", "Skills Ready R1", "+12 Shield"),
+        "Signature Skills are ready on Round 1 with +20% Skill Power and +12 Start Shield in your next battle.",
+        {"skill_mult": 0.20, "round1_skills_ready": 1.0, "start_shield": 12.0},
+    ),
+}
+
+
+REGION_BLESSINGS: dict[str, ShopEffectDef] = {
+    "marching_rations": ShopEffectDef(
+        "marching_rations", "blessing", "Marching Rations", "common", 70,
+        "THIS REGION ONLY",
+        ("+8% Post-Skirmish Heal", "Until Boss Falls"),
+        "Squad recovers +8% extra Max HP after every Skirmish until this Region Boss is defeated or reset.",
+        {"post_skirmish_heal_pct": 0.08},
+    ),
+    "sharpened_banner": ShopEffectDef(
+        "sharpened_banner", "blessing", "Sharpened Banner", "common", 75,
+        "THIS REGION ONLY",
+        ("+2 Hero ATK", "Until Boss Falls"),
+        "All 3 Heroes gain +2 Attack for the remainder of this Region. Clears when this Region ends.",
+        {"party_atk": 2.0},
+    ),
+    "wayfarers_ward": ShopEffectDef(
+        "wayfarers_ward", "blessing", "Wayfarer's Ward", "uncommon", 115,
+        "THIS REGION ONLY",
+        ("+10 Start Shield", "+1 Hero DEF"),
+        "All 3 Heroes gain +10 Opening Shield and +1 DEF in every fight until this Region ends.",
+        {"start_shield": 10.0, "armor_bonus": 1.0},
+    ),
+    "scholars_candle": ShopEffectDef(
+        "scholars_candle", "blessing", "Scholar's Candle", "uncommon", 115,
+        "THIS REGION ONLY",
+        ("+10% All Yields", "Until Boss Falls"),
+        "Earn +10% Gold, Grit, Insight & Salvage from card reviews until this Region ends.",
+        {"gold_mult": 0.10, "grit_mult": 0.10, "insight_mult": 0.10, "salvage_mult": 0.10},
+    ),
+    "bounty_charter": ShopEffectDef(
+        "bounty_charter", "blessing", "Bounty Charter", "rare", 165,
+        "THIS REGION ONLY",
+        ("+15% Gold", "+15% Salvage"),
+        "Earn +15% Gold and +15% Salvage from card reviews until this Region ends.",
+        {"gold_mult": 0.15, "salvage_mult": 0.15},
+    ),
+    "vanguard_oath": ShopEffectDef(
+        "vanguard_oath", "blessing", "Vanguard Oath", "rare", 165,
+        "THIS REGION ONLY",
+        ("+3 Hero ATK", "+8 Hero HP"),
+        "All 3 Heroes gain +3 Attack and +8 Max HP until this Region ends.",
+        {"party_atk": 3.0, "max_hp_bonus": 8.0},
+    ),
+    "sovereign_warhorn": ShopEffectDef(
+        "sovereign_warhorn", "blessing", "Sovereign Warhorn", "mythic", 225,
+        "THIS REGION ONLY",
+        ("+4 Hero ATK", "+5% Crit", "+10% Skills"),
+        "All 3 Heroes gain +4 ATK, +5% Crit Chance, and +10% Skill Power until this Region ends.",
+        {"party_atk": 4.0, "crit_bonus": 0.05, "skill_mult": 0.10},
+    ),
+    "atlas_benediction": ShopEffectDef(
+        "atlas_benediction", "blessing", "Atlas Benediction", "mythic", 225,
+        "THIS REGION ONLY",
+        ("+12% All Yields", "+12% Skirmish Heal", "+2 DEF"),
+        "Grants +12% to all 4 yields, +12% post-Skirmish Squad Heal, and +2 Hero DEF until this Region ends.",
+        {
+            "gold_mult": 0.12,
+            "grit_mult": 0.12,
+            "insight_mult": 0.12,
+            "salvage_mult": 0.12,
+            "post_skirmish_heal_pct": 0.12,
+            "armor_bonus": 2.0,
+        },
+    ),
+}
+
+
+@dataclass(frozen=True)
+class CaravanTradeDef:
+    trade_id: str
+    name: str
+    rarity: str
+    base_gold: int
+    base_rewards: dict[str, int]
+    description: str
+
+
+CARAVAN_TRADES: dict[str, CaravanTradeDef] = {
+    "grit_crate": CaravanTradeDef(
+        "grit_crate", "Ironbark Grit Crate", "common", 95,
+        {"grit": 45},
+        "Exchange surplus Gold with the frontier caravan for instant Tempered Grit.",
+    ),
+    "insight_crate": CaravanTradeDef(
+        "insight_crate", "Lantern Insight Satchel", "common", 95,
+        {"insight": 45},
+        "Exchange surplus Gold for instant Arcane Insight to fuel Observatory & Prestige Heroes.",
+    ),
+    "salvage_crate": CaravanTradeDef(
+        "salvage_crate", "Reclaimer Salvage Pack", "common", 95,
+        {"salvage": 45},
+        "Exchange surplus Gold for instant Relic Salvage to temper Relics or build Wonders.",
+    ),
+    "grit_wagon": CaravanTradeDef(
+        "grit_wagon", "Tempered Grit Shipment", "uncommon", 160,
+        {"grit": 85},
+        "Bulk caravan shipment offering a better Gold-to-Grit conversion rate.",
+    ),
+    "insight_wagon": CaravanTradeDef(
+        "insight_wagon", "Archivist Scroll Chest", "uncommon", 160,
+        {"insight": 85},
+        "Bulk caravan shipment offering a better Gold-to-Insight conversion rate.",
+    ),
+    "salvage_wagon": CaravanTradeDef(
+        "salvage_wagon", "Relic Salvage Cache", "uncommon", 160,
+        {"salvage": 85},
+        "Bulk caravan shipment offering a better Gold-to-Salvage conversion rate.",
+    ),
+    "forge_manifest": CaravanTradeDef(
+        "forge_manifest", "Forgemaster's Manifest", "rare", 245,
+        {"grit": 75, "salvage": 75},
+        "Rare merchant manifest trading Gold for heavy Grit & Salvage supplies.",
+    ),
+    "citadel_manifest": CaravanTradeDef(
+        "citadel_manifest", "Scholar's Tithe Chest", "rare", 245,
+        {"insight": 75, "salvage": 75},
+        "Rare merchant chest trading Gold for heavy Insight & Salvage supplies.",
+    ),
+    "imperial_vault": CaravanTradeDef(
+        "imperial_vault", "Imperial Supply Vault", "mythic", 360,
+        {"grit": 90, "insight": 90, "salvage": 90},
+        "Mythic caravan treasury exchanging Gold for a rich bundle of Grit, Insight & Salvage.",
+    ),
+}
+
+
+@dataclass(frozen=True)
+class ForgemasterPolishDef:
+    polish_id: str
+    name: str
+    rarity: str
+    base_gold: int
+    tier_bonus: int
+    target_count: int  # 1, 2, or 0 for ALL equipped Relics
+    description: str
+
+
+FORGEMASTER_POLISHES: dict[str, ForgemasterPolishDef] = {
+    "field_whetstone": ForgemasterPolishDef(
+        "field_whetstone", "Field Polish (+1 Temp Tier)", "common", 95, 1, 1,
+        "Temporarily boosts 1 equipped Relic by +1 Tier (+15% effect) for the rest of this Continent.",
+    ),
+    "dual_temper": ForgemasterPolishDef(
+        "dual_temper", "Dual Field Polish (+1 Tier ×2)", "uncommon", 155, 1, 2,
+        "Temporarily boosts 2 equipped Relics by +1 Tier (+15% each) for the rest of this Continent.",
+    ),
+    "masterwork_burnish": ForgemasterPolishDef(
+        "masterwork_burnish", "Masterwork Polish (+2 Temp Tiers)", "rare", 195, 2, 1,
+        "Temporarily supercharges 1 equipped Relic by +2 Tiers (+30% effect) for the rest of this Continent.",
+    ),
+    "guild_anointing": ForgemasterPolishDef(
+        "guild_anointing", "Grand Anointing (+1 Tier ALL)", "mythic", 275, 1, 0,
+        "Temporarily polishes EVERY equipped Relic by +1 Tier (+15% each) for the rest of this Continent.",
+    ),
+}
 
 
 def district_upgrade_cost(district_id: str, current_level: int) -> dict[str, float]:
@@ -971,14 +1204,20 @@ def aggregate_party_and_citadel_mods(state: Any, include_expedition_relics: bool
                 mods[k] = mods.get(k, 0.0) + v
 
     if include_expedition_relics and state.continent is not None:
+        temp_polish_map = getattr(state.continent, "temp_relic_polish", {}) or {}
         for rid in state.continent.expedition_relics:
             rdef = RELICS.get(rid)
             if rdef is None:
                 continue
-            forge_lvl = citadel.forged_relic_levels.get(rid, 0)
+            forge_lvl = citadel.forged_relic_levels.get(rid, 0) + max(0, int(temp_polish_map.get(rid, 0)))
             forge_scale = 1.0 + 0.15 * forge_lvl
             for k, v in rdef.effects.items():
                 mods[k] = mods.get(k, 0.0) + v * forge_scale
+        for bid in getattr(state.continent, "active_region_blessings", []) or []:
+            bdef = REGION_BLESSINGS.get(bid)
+            if bdef is not None:
+                for k, v in bdef.effects.items():
+                    mods[k] = mods.get(k, 0.0) + v
 
     monument_count = len(state.monuments)
     if monument_count > 0:
@@ -1089,18 +1328,29 @@ def compute_party_combat_rating(state: Any, include_expedition_relics: bool = Tr
 
 
 def summarize_expedition_relic_buffs(state: Any) -> list[tuple[str, str]]:
-    """Return compact human-readable (text, accent_hex) totals from active Expedition Relics only."""
-    if state.continent is None or not state.continent.expedition_relics:
+    """Return compact human-readable (text, accent_hex) totals from active Expedition Relics & Region Blessings."""
+    if state.continent is None:
+        return []
+    relics = state.continent.expedition_relics
+    blessings = getattr(state.continent, "active_region_blessings", []) or []
+    if not relics and not blessings:
         return []
     totals: dict[str, float] = {}
     forged = state.citadel.forged_relic_levels
-    for rid in state.continent.expedition_relics:
+    temp_polish_map = getattr(state.continent, "temp_relic_polish", {}) or {}
+    for rid in relics:
         rdef = RELICS.get(rid)
         if rdef is None:
             continue
-        scale = 1.0 + 0.15 * forged.get(rid, 0)
+        eff_tier = forged.get(rid, 0) + max(0, int(temp_polish_map.get(rid, 0)))
+        scale = 1.0 + 0.15 * eff_tier
         for k, v in rdef.effects.items():
             totals[k] = totals.get(k, 0.0) + v * scale
+    for bid in blessings:
+        bdef = REGION_BLESSINGS.get(bid)
+        if bdef is not None:
+            for k, v in bdef.effects.items():
+                totals[k] = totals.get(k, 0.0) + v
 
     chips: list[tuple[str, str]] = []
     if totals.get("party_atk", 0.0) >= 0.5:
@@ -1137,6 +1387,8 @@ def summarize_expedition_relic_buffs(state: Any) -> list[tuple[str, str]]:
         chips.append((f"+{round(totals['flow_gain_bonus'] * 100)}% Flow", "#6BBF7A"))
     if totals.get("shop_discount", 0.0) >= 0.005:
         chips.append((f"-{round(totals['shop_discount'] * 100)}% Shop", "#F6C85F"))
+    if totals.get("post_skirmish_heal_pct", 0.0) >= 0.005:
+        chips.append((f"♥ +{round(totals['post_skirmish_heal_pct'] * 100)}% Skirmish Heal", "#6BBF7A"))
     return chips
 
 
@@ -1174,15 +1426,16 @@ def _fmt_relic_effect_val(val: float, is_pct: bool, sign: str = "+") -> str:
     return f"{sign}{txt}{suffix}"
 
 
-def get_relic_stat_breakdown(relic_id: str, tier: int = 0) -> list[dict[str, Any]]:
-    """Return exact Base -> Current -> Next stat rows for a Relic at a given Temper Tier."""
+def get_relic_stat_breakdown(relic_id: str, tier: int = 0, temp_polish: int = 0) -> list[dict[str, Any]]:
+    """Return exact Base -> Current -> Next stat rows for a Relic at a given Temper Tier (+ optional Temp Polish)."""
     rdef = RELICS.get(relic_id)
     if rdef is None:
         return []
-    t = max(0, min(MAX_RELIC_FORGE_TIER, int(tier)))
-    cur_scale = 1.0 + 0.15 * t
-    has_next = t < MAX_RELIC_FORGE_TIER
-    nxt_scale = 1.0 + 0.15 * (t + 1) if has_next else cur_scale
+    perm_t = max(0, min(MAX_RELIC_FORGE_TIER, int(tier)))
+    eff_t = perm_t + max(0, int(temp_polish))
+    cur_scale = 1.0 + 0.15 * eff_t
+    has_next = perm_t < MAX_RELIC_FORGE_TIER
+    nxt_scale = 1.0 + 0.15 * (eff_t + 1) if has_next else cur_scale
 
     rows: list[dict[str, Any]] = []
     for key, base_val in rdef.effects.items():
@@ -1215,9 +1468,9 @@ def get_relic_stat_breakdown(relic_id: str, tier: int = 0) -> list[dict[str, Any
     return rows
 
 
-def format_relic_live_tags(relic_id: str, tier: int = 0) -> list[tuple[str, str]]:
-    """Return live scaled (pill_text, accent_hex) tags for a Relic at its current Temper Tier."""
-    rows = get_relic_stat_breakdown(relic_id, tier)
+def format_relic_live_tags(relic_id: str, tier: int = 0, temp_polish: int = 0) -> list[tuple[str, str]]:
+    """Return live scaled (pill_text, accent_hex) tags for a Relic at its current Temper Tier (+ optional Temp Polish)."""
+    rows = get_relic_stat_breakdown(relic_id, tier, temp_polish=temp_polish)
     if not rows:
         return []
     # Collapse Starforged Sextant's 4 identical yield multipliers into one clean "+X% All Yields" chip

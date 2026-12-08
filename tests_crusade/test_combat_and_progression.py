@@ -752,8 +752,9 @@ class TestCombatAndProgression(unittest.TestCase):
         self.assertIsNone(state.active_node_offer)
         self.assertEqual(state.continent.expedition_relics, ["aether_furnace"])
 
-    def test_outpost_buy_both_escalating_reroll_and_locked_purchased_slot(self) -> None:
-        from guild_crusade.engine.world import resolve_node_choice
+    def test_outpost_three_mystery_slots_reroll_all_and_purchase_cap(self) -> None:
+        from guild_crusade.engine.content import MAX_OUTPOST_PURCHASES
+        from guild_crusade.engine.world import debug_preview_outpost, resolve_node_choice
 
         cfg = AddonConfig()
         state = CampaignState()
@@ -761,65 +762,53 @@ class TestCombatAndProgression(unittest.TestCase):
         assert state.continent is not None
         state.resources.gold = 5000.0
         state.free_shop_rerolls = 0
+        state.continent.expedition_relics = ["whetstone_charm", "iron_pauldron"]
 
-        # Build an outpost offer directly at an outpost node
-        outpost_node = next(n for n in state.continent.region.nodes.values() if n.kind == "outpost")
-        state.active_node_offer = {
-            "node_id": outpost_node.node_id,
-            "kind": "outpost",
-            "title": outpost_node.title,
-            "subtitle": "Test Outpost",
-            "items": [
-                {"relic_id": "whetstone_charm", "price_gold": 100, "bought": False},
-                {"relic_id": "iron_pauldron", "price_gold": 100, "bought": False},
-            ],
-            "rest_cost": 35,
-            "rest_heal_pct": 45,
-            "rested": False,
-            "reroll_cost": 25,
-            "reroll_count": 0,
-        }
+        debug_preview_outpost(state, cfg)
+        assert state.active_node_offer is not None
+        self.assertEqual(len(state.active_node_offer["items"]), 3)
+        self.assertEqual(state.active_node_offer["max_purchases"], MAX_OUTPOST_PURCHASES)
 
-        # 1. First reroll costs 25G and escalates cost to 40G
+        # 1. First reroll costs 25G, refreshes ALL 3 slots, and escalates cost
         g0 = state.resources.gold
         ok1, _ = resolve_node_choice(state, "reroll", cfg)
         self.assertTrue(ok1)
         self.assertAlmostEqual(g0 - state.resources.gold, 25.0)
+        self.assertEqual(len(state.active_node_offer["items"]), 3)
         c1 = state.active_node_offer["reroll_cost"]
         self.assertGreater(c1, 25)
 
-        # 2. Buy slot 0 -> succeeds, slot 1 stays buyable
-        slot0_id = state.active_node_offer["items"][0]["relic_id"]
-        slot1_before = state.active_node_offer["items"][1]["relic_id"]
-        ok_b0, _ = resolve_node_choice(state, f"buy:{slot0_id}", cfg)
-        self.assertTrue(ok_b0)
+        # 2. Buy slot 0 -> increments purchases_used to 1
+        ok_b0, msg_b0 = resolve_node_choice(state, "buy_slot:0", cfg)
+        self.assertTrue(ok_b0, msg_b0)
         self.assertTrue(state.active_node_offer["items"][0]["bought"])
-        self.assertFalse(state.active_node_offer["items"][1]["bought"])
+        self.assertEqual(state.active_node_offer["purchases_used"], 1)
 
-        # 3. Reroll with 1 bought slot -> slot 0 stays locked/unchanged, only slot 1 refreshes, cost escalates again
+        # 3. Reroll with 1 purchase used -> refills ALL 3 slots (including slot 0!) & escalates cost
         g1 = state.resources.gold
         ok2, _ = resolve_node_choice(state, "reroll", cfg)
         self.assertTrue(ok2)
         self.assertAlmostEqual(g1 - state.resources.gold, float(c1))
-        self.assertEqual(state.active_node_offer["items"][0]["relic_id"], slot0_id)
-        self.assertTrue(state.active_node_offer["items"][0]["bought"])
-        self.assertFalse(state.active_node_offer["items"][1]["bought"])
-        self.assertNotEqual(state.active_node_offer["items"][1]["relic_id"], slot0_id)
-        self.assertNotEqual(state.active_node_offer["items"][1]["relic_id"], slot1_before)
+        self.assertEqual(len(state.active_node_offer["items"]), 3)
+        self.assertTrue(all(not it["bought"] for it in state.active_node_offer["items"]))
         c2 = state.active_node_offer["reroll_cost"]
         self.assertGreater(c2, c1)
 
-        # 4. Buy slot 1 -> succeeds! Both slots now owned
-        slot1_id = state.active_node_offer["items"][1]["relic_id"]
-        ok_b1, _ = resolve_node_choice(state, f"buy:{slot1_id}", cfg)
-        self.assertTrue(ok_b1)
-        self.assertTrue(all(it["bought"] for it in state.active_node_offer["items"]))
+        # 4. Buy 2 more items to reach the strict 3/3 Outpost purchase cap
+        ok_b1, msg_b1 = resolve_node_choice(state, "buy_slot:0", cfg)
+        self.assertTrue(ok_b1, msg_b1)
+        ok_b2, msg_b2 = resolve_node_choice(state, "buy_slot:1", cfg)
+        self.assertTrue(ok_b2, msg_b2)
+        self.assertEqual(state.active_node_offer["purchases_used"], 3)
 
-        # 5. Reroll after both bought -> rejected and Gold untouched!
+        # 5. Anti-farming: 4th buy AND reroll both rejected cleanly with Gold untouched!
         g2 = state.resources.gold
+        ok_b3, msg_b3 = resolve_node_choice(state, "buy_slot:2", cfg)
+        self.assertFalse(ok_b3)
+        self.assertIn("purchase limit", msg_b3.lower())
         ok3, msg3 = resolve_node_choice(state, "reroll", cfg)
         self.assertFalse(ok3)
-        self.assertIn("already been purchased", msg3)
+        self.assertIn("purchase limit", msg3.lower())
         self.assertAlmostEqual(state.resources.gold, g2)
 
     def test_region5_continent_boss_carries_chosen_owned_relic_to_next_continent(self) -> None:
@@ -984,6 +973,183 @@ class TestCombatAndProgression(unittest.TestCase):
         self.assertEqual(state.continent.expedition_relics[2], shrine_rid)
         self.assertAlmostEqual(state.resources.insight, ins2 + RELIC_DISMANTLE_INSIGHT)
         self.assertAlmostEqual(state.resources.salvage, sal2 + RELIC_DISMANTLE_SALVAGE)
+
+    def test_outpost_tonics_blessings_caravan_and_forgemaster_lifecycles(self) -> None:
+        from guild_crusade.engine.content import (
+            MAX_ACTIVE_REGION_BLESSINGS,
+            MAX_ACTIVE_TONICS,
+            aggregate_party_and_citadel_mods,
+        )
+        from guild_crusade.engine.world import (
+            _generate_outpost_slots,
+            debug_advance_stage,
+            resolve_node_choice,
+        )
+
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+        state.resources.gold = 3000.0
+
+        # 1. Forgemaster NEVER rolls when player holds 0 equipped Relics
+        for seed in range(1, 35):
+            rolled = _generate_outpost_slots(state, rng_seed=seed * 97, discount=0.0, count=3)
+            self.assertEqual(len(rolled), 3)
+            self.assertTrue(all(s["slot_type"] != "forgemaster" for s in rolled))
+
+        # 2. With equipped Relics, Forgemaster ONLY targets currently equipped Relics
+        state.continent.expedition_relics = ["whetstone_charm", "aether_furnace"]
+        saw_forge = False
+        for seed in range(1, 60):
+            rolled = _generate_outpost_slots(state, rng_seed=seed * 131, discount=0.0, count=3)
+            for s in rolled:
+                if s["slot_type"] == "forgemaster":
+                    saw_forge = True
+                    self.assertTrue(set(s["target_relic_ids"]).issubset({"whetstone_charm", "aether_furnace"}))
+        self.assertTrue(saw_forge)
+
+        # 3. Buy Caravan, Forgemaster Polish, 3 Tonics (2/2 cap replaces oldest), and 3 Blessings (2/2 cap replaces oldest)
+        atk_before = aggregate_party_and_citadel_mods(state)["party_atk"]
+        sal_before = state.resources.salvage
+        state.active_node_offer = {
+            "node_id": state.continent.region.current_node_id,
+            "kind": "outpost",
+            "title": "Specialty Test Outpost",
+            "purchases_used": 0,
+            "max_purchases": 10,
+            "reroll_cost": 25,
+            "reroll_count": 0,
+            "items": [
+                {
+                    "slot_type": "caravan",
+                    "trade_id": "salvage_wagon",
+                    "name": "Relic Salvage Cache",
+                    "rarity": "uncommon",
+                    "rewards": {"salvage": 85},
+                    "stat_tags": ["+85 Salvage"],
+                    "price_gold": 160,
+                    "bought": False,
+                },
+                {
+                    "slot_type": "forgemaster",
+                    "polish_id": "masterwork_burnish",
+                    "name": "Masterwork Polish (+2 Temp Tiers)",
+                    "rarity": "rare",
+                    "tier_bonus": 2,
+                    "target_all": False,
+                    "target_relic_ids": ["aether_furnace"],
+                    "price_gold": 195,
+                    "bought": False,
+                },
+                {
+                    "slot_type": "tonic",
+                    "effect_id": "ironbark_draught",
+                    "name": "Ironbark Draught",
+                    "rarity": "common",
+                    "price_gold": 45,
+                    "bought": False,
+                },
+                {
+                    "slot_type": "tonic",
+                    "effect_id": "sparkpowder_flask",
+                    "name": "Sparkpowder Flask",
+                    "rarity": "uncommon",
+                    "price_gold": 80,
+                    "bought": False,
+                },
+                {
+                    "slot_type": "tonic",
+                    "effect_id": "phoenix_ember_tonic",
+                    "name": "Phoenix Ember Tonic",
+                    "rarity": "mythic",
+                    "price_gold": 165,
+                    "bought": False,
+                },
+                {
+                    "slot_type": "blessing",
+                    "effect_id": "sharpened_banner",
+                    "name": "Sharpened Banner",
+                    "rarity": "common",
+                    "price_gold": 75,
+                    "bought": False,
+                },
+                {
+                    "slot_type": "blessing",
+                    "effect_id": "bounty_charter",
+                    "name": "Bounty Charter",
+                    "rarity": "rare",
+                    "price_gold": 165,
+                    "bought": False,
+                },
+                {
+                    "slot_type": "blessing",
+                    "effect_id": "vanguard_oath",
+                    "name": "Vanguard Oath",
+                    "rarity": "rare",
+                    "price_gold": 165,
+                    "bought": False,
+                },
+            ],
+        }
+
+        for idx in range(8):
+            ok_i, msg_i = resolve_node_choice(state, f"buy_slot:{idx}", cfg)
+            self.assertTrue(ok_i, f"slot {idx} failed: {msg_i}")
+
+        # Caravan payout + Forgemaster temporary polish (permanent Forge Tier remains 0!)
+        self.assertAlmostEqual(state.resources.salvage, sal_before + 85.0)
+        self.assertEqual(state.continent.temp_relic_polish.get("aether_furnace"), 2)
+        self.assertEqual(state.citadel.forged_relic_levels.get("aether_furnace", 0), 0)
+
+        # Strict 2/2 cap on both Tonics & Region Blessings (oldest replaced cleanly)
+        self.assertEqual(len(state.continent.active_tonics), MAX_ACTIVE_TONICS)
+        self.assertEqual(state.continent.active_tonics, ["sparkpowder_flask", "phoenix_ember_tonic"])
+        self.assertEqual(len(state.continent.active_region_blessings), MAX_ACTIVE_REGION_BLESSINGS)
+        self.assertEqual(state.continent.active_region_blessings, ["bounty_charter", "vanguard_oath"])
+
+        # Both Temp Polish (+2 tiers on Aether Furnace = +1.5 ATK) and Vanguard Oath (+3 ATK) apply live!
+        atk_after = aggregate_party_and_citadel_mods(state)["party_atk"]
+        self.assertGreaterEqual(atk_after, atk_before + 4.4)
+
+        # Roundtrip persistence of active_tonics, active_region_blessings & temp_relic_polish
+        rt = CampaignState.from_dict(state.to_dict())
+        assert rt.continent is not None
+        self.assertEqual(rt.continent.active_tonics, ["sparkpowder_flask", "phoenix_ember_tonic"])
+        self.assertEqual(rt.continent.active_region_blessings, ["bounty_charter", "vanguard_oath"])
+        self.assertEqual(rt.continent.temp_relic_polish, {"aether_furnace": 2})
+
+        # 4. Combat triggers Sparkpowder Round-1 skills + Phoenix Ember 25% HP save, and consumes Tonics after 1 fight!
+        state.active_node_offer = None
+        state.continent.hero_hp["archivist"] = 1
+        replay = run_auto_battle(
+            state=state,
+            enemy_name="Lethal Tester",
+            is_boss=True,
+            biome_id="ashen_steppe",
+            enemy_hp=900,
+            enemy_atk=180,
+            enemy_def=10,
+            ledger=TurnLedger(cards_reviewed=50),
+            seed=42,
+        )
+        self.assertEqual(replay["tonics_used"], ["Sparkpowder Flask", "Phoenix Ember Tonic"])
+        r1_hero_skills = [e for e in replay["events"] if e["round"] == 1 and e["kind"] in ("skill", "heal")]
+        self.assertGreaterEqual(len(r1_hero_skills), 2)
+        self.assertTrue(any("Phoenix Ember Tonic" in e["label"] for e in replay["events"]))
+
+        # Sandbox skirmish consumes active_tonics automatically
+        debug_launch_test_battle(state, cfg, is_boss=False, encounter_style="pack")
+        self.assertEqual(state.continent.active_tonics, [])
+
+        # 5. Advancing to next Region clears Region Blessings, while Temp Polish persists for the Continent!
+        debug_advance_stage(state, cfg, whole_continent=False)
+        self.assertEqual(state.continent.active_region_blessings, [])
+        self.assertEqual(state.continent.temp_relic_polish.get("aether_furnace"), 2)
+
+        # 6. Advancing to next Continent clears Temp Polish cleanly!
+        debug_advance_stage(state, cfg, whole_continent=True)
+        self.assertEqual(state.continent.temp_relic_polish, {})
 
 
 if __name__ == "__main__":

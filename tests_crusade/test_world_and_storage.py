@@ -287,13 +287,16 @@ class TestWorldAndPersistence(unittest.TestCase):
                 if kind == "outpost":
                     if state.continent.party_hp < state.continent.party_max_hp * 0.75:
                         resolve_node_choice(state, "rest", cfg, cal)
-                    for item in offer["items"]:
+                    for idx, item in enumerate(offer["items"]):
                         if state.resources.gold >= item["price_gold"]:
-                            if len(state.continent.expedition_relics) >= MAX_EXPEDITION_RELICS:
-                                old_r = state.continent.expedition_relics[0]
-                                resolve_node_choice(state, f"buy:{item['relic_id']}:replace:{old_r}", cfg, cal)
+                            if item.get("slot_type", "relic") == "relic":
+                                if len(state.continent.expedition_relics) >= MAX_EXPEDITION_RELICS:
+                                    old_r = state.continent.expedition_relics[0]
+                                    resolve_node_choice(state, f"buy_slot:{idx}:replace:{old_r}", cfg, cal)
+                                else:
+                                    resolve_node_choice(state, f"buy_slot:{idx}", cfg, cal)
                             else:
-                                resolve_node_choice(state, f"buy:{item['relic_id']}", cfg, cal)
+                                resolve_node_choice(state, f"buy_slot:{idx}", cfg, cal)
                             break
                     resolve_node_choice(state, "leave", cfg, cal)
                 elif kind == "skirmish":

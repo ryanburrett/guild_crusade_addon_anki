@@ -529,6 +529,9 @@ class ContinentState:
     resets_in_continent: int = 0
     expedition_relics: list[str] = field(default_factory=list)
     active_boons: dict[str, int] = field(default_factory=dict)
+    active_tonics: list[str] = field(default_factory=list)
+    active_region_blessings: list[str] = field(default_factory=list)
+    temp_relic_polish: dict[str, int] = field(default_factory=dict)
     cards_in_continent: int = 0
     overdue_in_continent: int = 0
     turns_in_continent: int = 0
@@ -550,6 +553,9 @@ class ContinentState:
             "resets_in_continent": self.resets_in_continent,
             "expedition_relics": list(self.expedition_relics),
             "active_boons": dict(self.active_boons),
+            "active_tonics": list(self.active_tonics),
+            "active_region_blessings": list(self.active_region_blessings),
+            "temp_relic_polish": {str(k): int(v) for k, v in self.temp_relic_polish.items() if int(v) > 0},
             "cards_in_continent": self.cards_in_continent,
             "overdue_in_continent": self.overdue_in_continent,
             "turns_in_continent": self.turns_in_continent,
@@ -573,6 +579,11 @@ class ContinentState:
             resets_in_continent=int(data.get("resets_in_continent", 0)),
             expedition_relics=list(data.get("expedition_relics", [])),
             active_boons={str(k): int(v) for k, v in data.get("active_boons", {}).items()},
+            active_tonics=[str(x) for x in data.get("active_tonics", [])],
+            active_region_blessings=[str(x) for x in data.get("active_region_blessings", [])],
+            temp_relic_polish={
+                str(k): max(0, int(v)) for k, v in data.get("temp_relic_polish", {}).items() if int(v) > 0
+            },
             cards_in_continent=int(data.get("cards_in_continent", 0)),
             overdue_in_continent=int(data.get("overdue_in_continent", 0)),
             turns_in_continent=int(data.get("turns_in_continent", 0)),

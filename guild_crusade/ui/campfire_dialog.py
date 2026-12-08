@@ -48,11 +48,16 @@ from ..engine.content import (
     GREAT_WONDERS,
     GUILD_CLASSES,
     HERO_MAX_RANK,
+    MAX_ACTIVE_REGION_BLESSINGS,
+    MAX_ACTIVE_TONICS,
     MAX_EXPEDITION_RELICS,
+    MAX_OUTPOST_PURCHASES,
     MAX_RELIC_FORGE_TIER,
+    REGION_BLESSINGS,
     RELIC_DISMANTLE_INSIGHT,
     RELIC_DISMANTLE_SALVAGE,
     RELICS,
+    WAR_TONICS,
     aggregate_party_and_citadel_mods,
     compute_hero_combat_stats,
     compute_party_combat_rating,
@@ -76,6 +81,7 @@ from ..engine.world import (
     debug_grant_sample_relics,
     debug_launch_test_battle,
     debug_preview_continent_complete,
+    debug_preview_outpost,
     enter_map_node,
     grant_ultra_rare_heirloom,
     promote_guild_class,
@@ -258,6 +264,7 @@ def _build_relic_tooltip_html(
     relic_id: str,
     tier: int = 0,
     *,
+    temp_polish: int = 0,
     is_equipped: bool = False,
     is_new_bp: bool = False,
     compact_footer: bool = False,
@@ -267,8 +274,16 @@ def _build_relic_tooltip_html(
     if rdef is None:
         return ""
     rcol = RARITY_COLORS.get(rdef.rarity, "#CBD5E1")
-    rows = get_relic_stat_breakdown(relic_id, tier)
-    tier_txt = f"Tier {tier}/{MAX_RELIC_FORGE_TIER} (+{tier * 15}%)" if tier > 0 else "Base (Tier 0)"
+    rows = get_relic_stat_breakdown(relic_id, tier, temp_polish=temp_polish)
+    eff_tier = tier + max(0, int(temp_polish))
+    if tier > 0 and temp_polish > 0:
+        tier_txt = f"Tier {tier}/{MAX_RELIC_FORGE_TIER} + {temp_polish} Temp Polish (+{eff_tier * 15}%)"
+    elif temp_polish > 0:
+        tier_txt = f"Base + {temp_polish} Temp Polish (+{eff_tier * 15}% This Continent)"
+    elif tier > 0:
+        tier_txt = f"Tier {tier}/{MAX_RELIC_FORGE_TIER} (+{tier * 15}%)"
+    else:
+        tier_txt = "Base (Tier 0)"
     status_bits: list[str] = [f"{rdef.rarity.title()} Relic", tier_txt]
     if is_equipped:
         status_bits.append("<span style='color:#F6C85F;'>Equipped</span>")
@@ -278,7 +293,7 @@ def _build_relic_tooltip_html(
     stat_lines: list[str] = []
     for r in rows:
         scope_sfx = f" <span style='color:#94A3B8;'>({_html.escape(r['scope'])})</span>" if r["scope"] else ""
-        if tier > 0:
+        if eff_tier > 0:
             val_part = (
                 f"<b style='color:{r['accent_hex']};'>{_html.escape(r['cur_str'])}</b> "
                 f"<span style='color:#94A3B8;'>(base {_html.escape(r['base_str'])})</span>"
@@ -581,7 +596,7 @@ class QuickGuideDialog(QDialog):
 
         rules = [
             ("Live Auto-Battles & Individual Hero HP", "#E06C75", "Each Hero carries their own HP across the Region. Tanks draw hits, Supports heal wounded allies, and Strikers land Crits & Debuffs. Downed allies revive at 25% HP if you win; all 3 falling triggers a Region Checkpoint Reset (Citadel & earlier Regions stay 100% safe!)."),
-            ("Relics, 6-Slot Pack & Permanent Relic Forge", "#F6C85F", "Carry up to 6 active Expedition Relics at once (acquiring a 7th lets you swap & dismantle any Relic for +35 Insight & +30 Salvage while unlocking its Forge Blueprint). Outposts let you buy both slots; rerolling refreshes only unbought slots at rising cost. On defeat, your top 50% highest-rarity Relics (min 2) stay equipped. Relic Forge Temper Tiers (T0–T5) NEVER reset!"),
+            ("Relics, 3-Slot Mystery Outposts & Relic Forge", "#F6C85F", "Carry up to 6 active Expedition Relics (acquiring a 7th swaps/dismantles for +35 Insight & +30 Salvage while unlocking its Blueprint). Outposts roll 3 Mystery Slots across Relics, Next-Battle War Tonics (max 2), Region Blessings (max 2), Caravan Trades, and Temporary Field Polish — buy up to 3 items per Outpost (Reroll refreshes all 3 slots at rising cost). Permanent Relic Forge Tiers (T0–T5) NEVER reset!"),
             ("Ultra-Rare Mythic Heirlooms (~1 every ~3 Continents)", "#C084FC", "16 permanent Hero Mythic Weapons & Evolved Skill Awakenings can be discovered rarely from Region Bosses & Ancient Shrines across multi-year campaigns."),
             ("Guided Continent Scaling & Zero-Reset Flow", "#6BBF7A", "Again never resets Flow. Between Continents, your Party Power is evaluated so Regions 1–2 reward upgrades while Regions 4–5 keep challenging you to grow."),
         ]
@@ -1458,9 +1473,16 @@ class CampfireDialog(QDialog):
         if goto_citadel:
             self._tabs.setCurrentIndex(1)
 
-    def _acquire_relic_choice(self, prefix: str, relic_id: str, source_label: str = "") -> None:
+    def _acquire_relic_choice(
+        self,
+        prefix: str,
+        relic_id: str,
+        source_label: str = "",
+        action_target: Optional[str] = None,
+    ) -> None:
         """Route Relic purchases/drafts through RelicSwapDialog when the 6-slot pack is full."""
         cont = self._state.continent
+        tok = action_target if action_target is not None else relic_id
         if cont is not None and len(cont.expedition_relics) >= MAX_EXPEDITION_RELICS:
             dlg = RelicSwapDialog(
                 self,
@@ -1472,11 +1494,11 @@ class CampfireDialog(QDialog):
             if dlg.exec() != QDialog.DialogCode.Accepted:
                 return
             if dlg.result_mode == "replace" and dlg.replace_relic_id:
-                self._on_node_action(f"{prefix}:{relic_id}:replace:{dlg.replace_relic_id}")
+                self._on_node_action(f"{prefix}:{tok}:replace:{dlg.replace_relic_id}")
             elif dlg.result_mode == "dismantle":
-                self._on_node_action(f"{prefix}:{relic_id}:dismantle")
+                self._on_node_action(f"{prefix}:{tok}:dismantle")
             return
-        self._on_node_action(f"{prefix}:{relic_id}")
+        self._on_node_action(f"{prefix}:{tok}")
 
     def _open_pending_relic_swap(self) -> None:
         """Open RelicSwapDialog for a pending Shrine Relic when the 6-slot pack is full."""
@@ -1616,6 +1638,7 @@ class CampfireDialog(QDialog):
         enabled: bool,
         on_click: Callable[[], None],
         primary: bool = True,
+        show_scope_pill: bool = False,
     ) -> QFrame:
         rdef = RELICS[relic_id]
         rcol = RARITY_COLORS.get(rdef.rarity, "#CBD5E1")
@@ -1648,6 +1671,13 @@ class CampfireDialog(QDialog):
 
         mid = QVBoxLayout()
         mid.setSpacing(3)
+        if show_scope_pill:
+            srow = QHBoxLayout()
+            srow.setSpacing(5)
+            srow.addWidget(_make_pill("◈ RELIC • THIS CONTINENT", "#F6C85F", "#2D2414"))
+            srow.addWidget(_make_pill(rdef.rarity.upper(), rcol))
+            srow.addStretch(1)
+            mid.addLayout(srow)
         trow = QHBoxLayout()
         trow.setSpacing(5)
         title = QLabel(rdef.name)
@@ -1673,6 +1703,154 @@ class CampfireDialog(QDialog):
             btn.setObjectName("primaryBtn")
         btn.setEnabled(enabled)
         btn.clicked.connect(lambda _c=False: on_click())
+        lay.addWidget(btn)
+        return card
+
+    def _build_outpost_specialty_card(
+        self,
+        slot_idx: int,
+        slot: dict[str, Any],
+        purchases_left: int,
+    ) -> QFrame:
+        """Render a clearly labeled Outpost Specialty card (War Tonic, Region Blessing, Caravan, or Field Polish)."""
+        st = self._state
+        cont = st.continent
+        stype = str(slot.get("slot_type", "caravan"))
+        rarity = str(slot.get("rarity", "common"))
+        rcol = RARITY_COLORS.get(rarity, "#CBD5E1")
+        price = int(slot.get("price_gold", 0))
+        bought = bool(slot.get("bought", False))
+        name = str(slot.get("name", "Frontier Offering"))
+        dur_badge = str(slot.get("duration_badge", ""))
+        desc = str(slot.get("description", ""))
+        tags = list(slot.get("stat_tags", []))
+
+        badge_meta = {
+            "tonic": ("⚗ WAR TONIC • NEXT BATTLE ONLY", "#56D4E0", "#102833"),
+            "blessing": ("✦ BLESSING • THIS REGION ONLY", "#6BBF7A", "#10291D"),
+            "caravan": ("📦 CARAVAN • INSTANT RESOURCE", "#F6C85F", "#332610"),
+            "forgemaster": ("⚒ FORGEMASTER • THIS CONTINENT", "#C084FC", "#261836"),
+        }
+        cat_txt, cat_col, cat_bg = badge_meta.get(stype, (dur_badge, "#94A3B8", "#141821"))
+
+        card = QFrame()
+        card.setProperty("class", "gameCard")
+        tip_lines = [
+            f"{name} ({rarity.title()})",
+            cat_txt,
+            desc,
+        ]
+        card.setToolTip(_wrap_tooltip_html("\n".join(tip_lines), 275))
+
+        lay = QHBoxLayout(card)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(10)
+
+        icon = QLabel()
+        if stype == "forgemaster" and not slot.get("target_all") and slot.get("target_relic_ids"):
+            t_rid = str(slot["target_relic_ids"][0])
+            if t_rid in RELICS:
+                icon.setPixmap(load_pixmap("relics", t_rid, 52, 52, border_radius=8, border_hex=rcol))
+            else:
+                icon.setPixmap(load_pixmap("districts", "relic_forge", 52, 52, border_radius=8, border_hex=rcol))
+        elif stype == "forgemaster":
+            icon.setPixmap(load_pixmap("districts", "relic_forge", 52, 52, border_radius=8, border_hex=rcol))
+        elif stype == "caravan":
+            rew = slot.get("rewards") or {}
+            em_k = "res_salvage" if "salvage" in rew and len(rew) == 1 else (
+                "res_insight" if "insight" in rew and len(rew) == 1 else (
+                    "res_grit" if "grit" in rew and len(rew) == 1 else "res_gold"
+                )
+            )
+            icon.setPixmap(load_pixmap("emblems", em_k, 52, 52, border_radius=8, border_hex=rcol))
+        elif stype == "tonic":
+            icon.setPixmap(load_pixmap("emblems", "res_insight", 52, 52, border_radius=8, border_hex=rcol))
+        else:
+            icon.setPixmap(load_pixmap("emblems", "node_shrine", 52, 52, border_radius=8, border_hex=rcol))
+        lay.addWidget(icon)
+
+        mid = QVBoxLayout()
+        mid.setSpacing(3)
+
+        top_badges = QHBoxLayout()
+        top_badges.setSpacing(5)
+        top_badges.addWidget(_make_pill(cat_txt, cat_col, cat_bg))
+        top_badges.addWidget(_make_pill(rarity.upper(), rcol))
+        top_badges.addStretch(1)
+        mid.addLayout(top_badges)
+
+        title = QLabel(name)
+        title.setStyleSheet(f"font-weight: 800; font-size: 12px; color: {rcol};")
+        mid.addWidget(title)
+
+        pills = QHBoxLayout()
+        pills.setSpacing(4)
+        for t in tags[:3]:
+            pills.addWidget(_make_pill(str(t), rcol))
+        pills.addStretch(1)
+        mid.addLayout(pills)
+
+        dlbl = QLabel(desc)
+        dlbl.setWordWrap(True)
+        dlbl.setStyleSheet("font-size: 10.5px; color: #CBD5E1;")
+        mid.addWidget(dlbl)
+
+        # Check active slot status / replacement warning / Forgemaster target validity
+        already_active = False
+        replace_warn = ""
+        target_missing = False
+        if cont is not None:
+            if stype == "tonic":
+                eid = str(slot.get("effect_id", ""))
+                already_active = eid in cont.active_tonics
+                if not already_active and len(cont.active_tonics) >= MAX_ACTIVE_TONICS:
+                    old_t = WAR_TONICS.get(cont.active_tonics[0])
+                    old_nm = old_t.name if old_t else cont.active_tonics[0]
+                    replace_warn = f"⚠ Tonic belt full ({MAX_ACTIVE_TONICS}/{MAX_ACTIVE_TONICS}) — buying replaces oldest: {old_nm}"
+            elif stype == "blessing":
+                eid = str(slot.get("effect_id", ""))
+                already_active = eid in cont.active_region_blessings
+                if not already_active and len(cont.active_region_blessings) >= MAX_ACTIVE_REGION_BLESSINGS:
+                    old_b = REGION_BLESSINGS.get(cont.active_region_blessings[0])
+                    old_nm = old_b.name if old_b else cont.active_region_blessings[0]
+                    replace_warn = f"⚠ Blessings full ({MAX_ACTIVE_REGION_BLESSINGS}/{MAX_ACTIVE_REGION_BLESSINGS}) — buying replaces oldest: {old_nm}"
+            elif stype == "forgemaster":
+                equipped_set = set(cont.expedition_relics)
+                if slot.get("target_all"):
+                    target_missing = len(equipped_set) == 0
+                else:
+                    t_ids = [str(r) for r in slot.get("target_relic_ids", [])]
+                    target_missing = not any(r in equipped_set for r in t_ids)
+
+        if replace_warn and not bought:
+            wl = QLabel(replace_warn)
+            wl.setWordWrap(True)
+            wl.setStyleSheet("font-size: 10px; font-weight: 700; color: #F6C85F;")
+            mid.addWidget(wl)
+
+        lay.addLayout(mid, 1)
+
+        if bought:
+            btn_lbl = "✓ Bought"
+            can_buy = False
+        elif purchases_left <= 0:
+            btn_lbl = f"Limit ({MAX_OUTPOST_PURCHASES}/{MAX_OUTPOST_PURCHASES})"
+            can_buy = False
+        elif already_active:
+            btn_lbl = "✓ Active"
+            can_buy = False
+        elif target_missing:
+            btn_lbl = "Target Unowned"
+            can_buy = False
+        else:
+            btn_lbl = f"{price}G"
+            can_buy = st.resources.gold + 1e-6 >= price
+
+        btn = QPushButton(btn_lbl)
+        if not bought and purchases_left > 0 and not already_active and not target_missing:
+            btn.setObjectName("primaryBtn")
+        btn.setEnabled(can_buy)
+        btn.clicked.connect(lambda _c=False, i=slot_idx: self._on_node_action(f"buy_slot:{i}"))
         lay.addWidget(btn)
         return card
 
@@ -1852,10 +2030,54 @@ class CampfireDialog(QDialog):
                     bg_grid.addWidget(_make_pill(btxt, bcol), idx // 4, idx % 4)
                 self._decision_layout.addWidget(buff_box)
 
+            # Active War Tonics (Next Battle Only) & Region Blessings (This Region Only) Strip
+            active_tonics = list(cont.active_tonics) if cont else []
+            active_blessings = list(cont.active_region_blessings) if cont else []
+            if active_tonics or active_blessings:
+                tb_card = QFrame()
+                tb_card.setProperty("class", "gameCard")
+                tbl = QVBoxLayout(tb_card)
+                tbl.setContentsMargins(8, 6, 8, 6)
+                tbl.setSpacing(5)
+                if active_tonics:
+                    trow = QHBoxLayout()
+                    trow.setSpacing(5)
+                    tlbl = QLabel(f"⚗ NEXT BATTLE ({len(active_tonics)}/{MAX_ACTIVE_TONICS}):")
+                    tlbl.setStyleSheet("font-size: 10px; font-weight: 800; color: #56D4E0;")
+                    trow.addWidget(tlbl)
+                    for tid in active_tonics:
+                        tdef = WAR_TONICS.get(tid)
+                        if tdef is None:
+                            continue
+                        tcol = RARITY_COLORS.get(tdef.rarity, "#56D4E0")
+                        pill = _make_pill(f"{tdef.name} ({tdef.stat_tags[0]})", tcol, "#102833")
+                        pill.setToolTip(_wrap_tooltip_html(f"{tdef.name} — NEXT BATTLE ONLY\n{tdef.description}", 260))
+                        trow.addWidget(pill)
+                    trow.addStretch(1)
+                    tbl.addLayout(trow)
+                if active_blessings:
+                    brow = QHBoxLayout()
+                    brow.setSpacing(5)
+                    blbl = QLabel(f"✦ THIS REGION ({len(active_blessings)}/{MAX_ACTIVE_REGION_BLESSINGS}):")
+                    blbl.setStyleSheet("font-size: 10px; font-weight: 800; color: #6BBF7A;")
+                    brow.addWidget(blbl)
+                    for bid in active_blessings:
+                        bdef = REGION_BLESSINGS.get(bid)
+                        if bdef is None:
+                            continue
+                        bcol = RARITY_COLORS.get(bdef.rarity, "#6BBF7A")
+                        pill = _make_pill(f"{bdef.name} ({bdef.stat_tags[0]})", bcol, "#10291D")
+                        pill.setToolTip(_wrap_tooltip_html(f"{bdef.name} — THIS REGION ONLY\n{bdef.description}", 260))
+                        brow.addWidget(pill)
+                    brow.addStretch(1)
+                    tbl.addLayout(brow)
+                self._decision_layout.addWidget(tb_card)
+
             if relics:
                 if self._selected_expedition_relic_id not in relics:
                     self._selected_expedition_relic_id = relics[-1]
 
+                temp_polishes = cont.temp_relic_polish if cont else {}
                 belt = QGridLayout()
                 belt.setSpacing(6)
                 for idx, rid in enumerate(relics):
@@ -1864,7 +2086,8 @@ class CampfireDialog(QDialog):
                         continue
                     is_sel = rid == self._selected_expedition_relic_id
                     r_tier = int(st.citadel.forged_relic_levels.get(rid, 0))
-                    rcol = "#56D4E0" if is_sel else RARITY_COLORS.get(rdef.rarity, "#CBD5E1")
+                    r_pol = int(temp_polishes.get(rid, 0))
+                    rcol = "#56D4E0" if is_sel else ("#C084FC" if r_pol > 0 else RARITY_COLORS.get(rdef.rarity, "#CBD5E1"))
                     slot = _ClickableCard(on_click=lambda r=rid: self._select_expedition_relic(r))
                     slot.setStyleSheet(
                         f"background: {'#202B3D' if is_sel else '#141923'}; "
@@ -1874,19 +2097,22 @@ class CampfireDialog(QDialog):
                     slay.setContentsMargins(3, 3, 3, 3)
                     ic = QLabel()
                     ic.setPixmap(load_pixmap("relics", rid, 44, 44, border_radius=6))
-                    tip_html = _build_relic_tooltip_html(rid, r_tier, is_equipped=True, compact_footer=True)
+                    tip_html = _build_relic_tooltip_html(
+                        rid, r_tier, temp_polish=r_pol, is_equipped=True, compact_footer=True
+                    )
                     ic.setToolTip(tip_html)
                     slot.setToolTip(tip_html)
                     slay.addWidget(ic, alignment=Qt.AlignmentFlag.AlignCenter)
                     belt.addWidget(slot, idx // 6, idx % 6)
                 self._decision_layout.addLayout(belt)
 
-                # Plain-English Clickable Relic Inspector Card (showing live Tempered stats!)
+                # Plain-English Clickable Relic Inspector Card (showing live Tempered + Field Polish stats!)
                 sel_def = RELICS.get(self._selected_expedition_relic_id or "")
                 if sel_def is not None:
                     scol = RARITY_COLORS.get(sel_def.rarity, "#CBD5E1")
                     sel_tier = int(st.citadel.forged_relic_levels.get(sel_def.relic_id, 0))
-                    sel_tags = format_relic_live_tags(sel_def.relic_id, sel_tier)
+                    sel_pol = int(temp_polishes.get(sel_def.relic_id, 0))
+                    sel_tags = format_relic_live_tags(sel_def.relic_id, sel_tier, temp_polish=sel_pol)
                     insp = QFrame()
                     insp.setProperty("class", "gameCardSelected")
                     il = QHBoxLayout(insp)
@@ -1904,6 +2130,8 @@ class CampfireDialog(QDialog):
                     ih.addWidget(_make_pill(sel_def.rarity.upper(), scol))
                     if sel_tier > 0:
                         ih.addWidget(_make_pill(f"Tier {sel_tier} (+{sel_tier * 15}%)", "#6BBF7A"))
+                    if sel_pol > 0:
+                        ih.addWidget(_make_pill(f"+{sel_pol} TEMP POLISH (Continent)", "#C084FC", "#261836"))
                     ih.addStretch(1)
                     icol.addLayout(ih)
                     trow = QHBoxLayout()
@@ -2013,23 +2241,52 @@ class CampfireDialog(QDialog):
 
         if kind == "outpost":
             items = list(offer.get("items", []))
-            unbought_cnt = sum(1 for it in items if not it.get("bought"))
-            all_bought = unbought_cnt == 0
+            purchases_used = int(offer.get("purchases_used", 0))
+            max_purchases = int(offer.get("max_purchases", MAX_OUTPOST_PURCHASES))
+            purchases_left = max(0, max_purchases - purchases_used)
+            at_purchase_cap = purchases_left <= 0
+
+            # Status bar showing Outpost purchase budget + active Tonic / Blessing capacity
+            stat_bar = QHBoxLayout()
+            stat_bar.setSpacing(6)
+            p_col = "#6BBF7A" if purchases_left >= 2 else ("#F6C85F" if purchases_left == 1 else "#94A3B8")
+            stat_bar.addWidget(_make_pill(f"Purchases Left: {purchases_left}/{max_purchases}", p_col))
+            if cont is not None:
+                stat_bar.addWidget(_make_pill(f"⚗ Tonics: {len(cont.active_tonics)}/{MAX_ACTIVE_TONICS}", "#56D4E0"))
+                stat_bar.addWidget(_make_pill(f"✦ Blessings: {len(cont.active_region_blessings)}/{MAX_ACTIVE_REGION_BLESSINGS}", "#6BBF7A"))
+            stat_bar.addStretch(1)
+            self._decision_layout.addLayout(stat_bar)
 
             pack_full = cont is not None and len(cont.expedition_relics) >= MAX_EXPEDITION_RELICS
-            for item in items:
-                rid = item["relic_id"]
-                price = int(item["price_gold"])
-                bought = bool(item["bought"])
-                btn_lbl = "✓ Owned (Locked)" if bought else (f"Swap ({price}G)" if pack_full else f"{price}G")
-                self._decision_layout.addWidget(
-                    self._build_relic_card(
-                        rid, btn_lbl,
-                        enabled=(not bought) and st.resources.gold + 1e-6 >= price,
-                        on_click=lambda r=rid, p=price: self._acquire_relic_choice("buy", r, f"Outpost Purchase ({p}G)"),
-                        primary=(not bought),
+            for idx, item in enumerate(items):
+                stype = str(item.get("slot_type", "relic"))
+                if stype == "relic":
+                    rid = str(item["relic_id"])
+                    price = int(item["price_gold"])
+                    bought = bool(item.get("bought", False))
+                    if bought:
+                        btn_lbl = "✓ Bought"
+                    elif at_purchase_cap:
+                        btn_lbl = f"Limit ({max_purchases}/{max_purchases})"
+                    elif pack_full:
+                        btn_lbl = f"Swap ({price}G)"
+                    else:
+                        btn_lbl = f"{price}G"
+                    self._decision_layout.addWidget(
+                        self._build_relic_card(
+                            rid, btn_lbl,
+                            enabled=(not bought) and (not at_purchase_cap) and st.resources.gold + 1e-6 >= price,
+                            on_click=lambda i=idx, r=rid, p=price: self._acquire_relic_choice(
+                                "buy_slot", r, f"Outpost Purchase ({p}G)", action_target=str(i)
+                            ),
+                            primary=(not bought) and (not at_purchase_cap),
+                            show_scope_pill=True,
+                        )
                     )
-                )
+                else:
+                    self._decision_layout.addWidget(
+                        self._build_outpost_specialty_card(idx, item, purchases_left)
+                    )
 
             rest_cost = int(offer.get("rest_cost", 35))
             rest_pct = int(offer.get("rest_heal_pct", 45))
@@ -2043,33 +2300,34 @@ class CampfireDialog(QDialog):
             self._decision_layout.addWidget(rest_btn)
 
             act_row = QHBoxLayout()
-            if all_bought:
-                rr_btn = QPushButton("✓ All Relics Bought")
+            if at_purchase_cap:
+                rr_btn = QPushButton(f"✓ Purchase Limit ({max_purchases}/{max_purchases})")
                 rr_btn.setEnabled(False)
-                rr_btn.setToolTip(_wrap_tooltip_html("Both Outpost Relic slots have been purchased — Reroll is disabled.", 240))
+                rr_btn.setToolTip(
+                    _wrap_tooltip_html(
+                        f"You have used all {max_purchases} purchases at this Outpost — Reroll is disabled.",
+                        250,
+                    )
+                )
             elif st.free_shop_rerolls > 0:
-                slot_lbl = "Unbought Slot" if unbought_cnt == 1 else "Stock"
-                rr_btn = QPushButton(f"🎲 Free Reroll {slot_lbl} ({st.free_shop_rerolls})")
+                rr_btn = QPushButton(f"🎲 Free Reroll All 3 ({st.free_shop_rerolls})")
                 rr_btn.setEnabled(True)
                 rr_btn.setToolTip(
                     _wrap_tooltip_html(
-                        "Rerolls only the unbought Relic slot (purchased slot stays locked). Reroll cost rises after each reroll."
-                        if unbought_cnt == 1
-                        else "Rerolls both unbought Relic slots. Reroll cost rises after each reroll.",
-                        250,
+                        f"Refreshes ALL 3 Mystery Slots (including bought slots). "
+                        f"You can still make {purchases_left} more purchase(s) at this Outpost.",
+                        255,
                     )
                 )
             else:
                 rc = int(offer.get("reroll_cost", 25))
-                slot_lbl = "Unbought Slot" if unbought_cnt == 1 else "Reroll"
-                rr_btn = QPushButton(f"🎲 {slot_lbl} ({rc}G)")
+                rr_btn = QPushButton(f"🎲 Reroll All 3 ({rc}G)")
                 rr_btn.setEnabled(st.resources.gold + 1e-6 >= rc)
                 rr_btn.setToolTip(
                     _wrap_tooltip_html(
-                        "Rerolls only the unbought Relic slot (purchased slot stays locked). Cost increases after each reroll."
-                        if unbought_cnt == 1
-                        else "Rerolls both unbought Relic slots. Cost increases after each reroll.",
-                        250,
+                        f"Refreshes ALL 3 Mystery Slots (including bought slots). "
+                        f"Cost increases after each reroll. Purchases left here: {purchases_left}/{max_purchases}.",
+                        255,
                     )
                 )
             rr_btn.clicked.connect(lambda _c=False: self._on_node_action("reroll"))
@@ -3696,10 +3954,11 @@ class CampfireDialog(QDialog):
         _add_dbg_btn(4, 1, "→ Jump to Next Region", lambda: self._dbg_jump(False))
         _add_dbg_btn(5, 0, "🏆 Preview Continent Complete Screen", self._dbg_preview_continent_complete, primary=True)
         _add_dbg_btn(5, 1, "🎒 Fill 6 Sample Relics (Test Swap)", self._dbg_grant_sample_relics)
-        _add_dbg_btn(6, 0, "🗺 Complete Continent (Current Pack)", lambda: self._dbg_jump(True))
+        _add_dbg_btn(6, 0, "🏪 Open 3-Slot Mystery Outpost", self._dbg_preview_outpost, primary=True)
         _add_dbg_btn(6, 1, "♥ Full Heal All Heroes", self._dbg_heal_all)
-        _add_dbg_btn(7, 0, "☄ Preview ≤1% Comet Crest Overlay", self._dbg_preview_comet)
-        _add_dbg_btn(7, 1, "♻ Reset Sandbox Database", self._dbg_reset_sandbox)
+        _add_dbg_btn(7, 0, "🗺 Complete Continent (Current Pack)", lambda: self._dbg_jump(True))
+        _add_dbg_btn(7, 1, "☄ Preview ≤1% Comet Crest Overlay", self._dbg_preview_comet)
+        _add_dbg_btn(8, 0, "♻ Reset Sandbox Database", self._dbg_reset_sandbox)
 
         self._debug_layout.addLayout(grid)
         self._debug_layout.addStretch(1)
@@ -3744,6 +4003,12 @@ class CampfireDialog(QDialog):
     def _dbg_preview_continent_complete(self) -> None:
         self._battle_revealed_id = None
         msg = debug_preview_continent_complete(self._state, self._config, calibration=self._calibration)
+        self._persist_and_refresh(f"[Sandbox] {msg}")
+        self._tabs.setCurrentIndex(0)
+
+    def _dbg_preview_outpost(self) -> None:
+        self._battle_revealed_id = None
+        msg = debug_preview_outpost(self._state, self._config, calibration=self._calibration)
         self._persist_and_refresh(f"[Sandbox] {msg}")
         self._tabs.setCurrentIndex(0)
 

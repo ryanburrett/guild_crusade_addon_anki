@@ -9,19 +9,26 @@ from typing import Any, Optional
 
 from .combat import build_encounter_enemies, run_auto_battle
 from .content import (
+    CARAVAN_TRADES,
     CITADEL_DISTRICTS,
     CONTINENT_NAMES,
     CORE_STARTER_IDS,
+    FORGEMASTER_POLISHES,
     GREAT_WONDERS,
     GUILD_CLASSES,
     HERO_MAX_RANK,
+    MAX_ACTIVE_REGION_BLESSINGS,
+    MAX_ACTIVE_TONICS,
     MAX_EXPEDITION_RELICS,
+    MAX_OUTPOST_PURCHASES,
     MAX_RELIC_FORGE_TIER,
     MONUMENT_NAMES,
+    REGION_BLESSINGS,
     RELIC_DISMANTLE_INSIGHT,
     RELIC_DISMANTLE_SALVAGE,
     RELICS,
     SHRINE_EVENTS,
+    WAR_TONICS,
     aggregate_party_and_citadel_mods,
     compute_hero_combat_stats,
     compute_party_combat_rating,
@@ -885,6 +892,12 @@ def _trigger_region_checkpoint_reset(
     lessons_insight = max(45, dismantled_count * 35)
     lessons_salvage = max(40, dismantled_count * 30)
     cont.expedition_relics = kept_relics
+    cont.active_region_blessings.clear()
+    cont.active_tonics.clear()
+    kept_set = set(kept_relics)
+    cont.temp_relic_polish = {
+        rid: lvl for rid, lvl in cont.temp_relic_polish.items() if rid in kept_set and lvl > 0
+    }
     state.resources.add(ResourceBundle(insight=float(lessons_insight), salvage=float(lessons_salvage)))
 
     new_reset_count = cont.region.reset_count + 1
@@ -1016,6 +1029,264 @@ def _record_battle_stats(
             rec["packs_cleared"] = int(rec.get("packs_cleared", 0)) + 1
 
 
+def _generate_outpost_slots(
+    state: CampaignState,
+    rng_seed: int,
+    discount: float,
+    count: int = 3,
+    avoid_keys: Optional[set[str]] = None,
+) -> list[dict[str, Any]]:
+    """Roll 3 pure weighted-random Mixed Mystery Outpost slots across Relics & 4 Specialty categories."""
+    assert state.continent is not None
+    cont = state.continent
+    rng = random.Random(rng_seed)
+    mods = aggregate_party_and_citadel_mods(state)
+    rare_bonus = mods.get("rare_relic_weight_bonus", 0.0) * 18.0
+    rarity_weights = {
+        "common": 48.0,
+        "uncommon": 30.0,
+        "rare": 16.0 + rare_bonus,
+        "mythic": 6.0 + rare_bonus * 0.4,
+    }
+
+    asc = cont.ascension
+    relic_price_scale = 2.20 + 0.30 * asc
+    spec_price_scale = 1.0 + 0.14 * asc
+    caravan_scale = 1.0 + 0.15 * asc
+
+    equipped = [r for r in cont.expedition_relics if r in RELICS]
+    active_tonics = set(cont.active_tonics)
+    active_blessings = set(cont.active_region_blessings)
+
+    relic_pool = _pick_shop_relics(state, count=count + 4, rng_seed=rng_seed ^ 0x3B11)
+    relic_cursor = 0
+
+    avoid = set(avoid_keys or set())
+    used_keys: set[str] = set()
+    slots: list[dict[str, Any]] = []
+
+    def _pick_weighted_by_rarity(candidates: list[Any]) -> Optional[Any]:
+        if not candidates:
+            return None
+        ws = [max(1.0, rarity_weights.get(c.rarity, 20.0)) for c in candidates]
+        return rng.choices(candidates, weights=ws, k=1)[0]
+
+    def _build_slot(cat: str, allow_avoided: bool = False) -> Optional[dict[str, Any]]:
+        nonlocal relic_cursor
+        if cat == "relic":
+            for pass_strict in ((True, False) if not allow_avoided else (False,)):
+                for rid in relic_pool:
+                    key = f"relic:{rid}"
+                    if key in used_keys:
+                        continue
+                    if pass_strict and key in avoid:
+                        continue
+                    used_keys.add(key)
+                    rdef = RELICS[rid]
+                    return {
+                        "slot_type": "relic",
+                        "relic_id": rid,
+                        "rarity": rdef.rarity,
+                        "price_gold": max(35, round(rdef.cost_gold * relic_price_scale * (1.0 - discount))),
+                        "bought": False,
+                    }
+            return None
+
+        if cat == "tonic":
+            cands = [
+                t for tid, t in WAR_TONICS.items()
+                if tid not in active_tonics
+                and f"tonic:{tid}" not in used_keys
+                and (allow_avoided or f"tonic:{tid}" not in avoid)
+            ]
+            chosen = _pick_weighted_by_rarity(cands)
+            if chosen is None:
+                return None
+            used_keys.add(f"tonic:{chosen.effect_id}")
+            return {
+                "slot_type": "tonic",
+                "effect_id": chosen.effect_id,
+                "name": chosen.name,
+                "rarity": chosen.rarity,
+                "duration_badge": chosen.duration_badge,
+                "stat_tags": list(chosen.stat_tags),
+                "description": chosen.description,
+                "price_gold": max(25, round(chosen.base_gold * spec_price_scale * (1.0 - discount))),
+                "bought": False,
+            }
+
+        if cat == "blessing":
+            cands = [
+                b for bid, b in REGION_BLESSINGS.items()
+                if bid not in active_blessings
+                and f"blessing:{bid}" not in used_keys
+                and (allow_avoided or f"blessing:{bid}" not in avoid)
+            ]
+            chosen = _pick_weighted_by_rarity(cands)
+            if chosen is None:
+                return None
+            used_keys.add(f"blessing:{chosen.effect_id}")
+            return {
+                "slot_type": "blessing",
+                "effect_id": chosen.effect_id,
+                "name": chosen.name,
+                "rarity": chosen.rarity,
+                "duration_badge": chosen.duration_badge,
+                "stat_tags": list(chosen.stat_tags),
+                "description": chosen.description,
+                "price_gold": max(35, round(chosen.base_gold * spec_price_scale * (1.0 - discount))),
+                "bought": False,
+            }
+
+        if cat == "caravan":
+            cands = [
+                tr for tid, tr in CARAVAN_TRADES.items()
+                if f"caravan:{tid}" not in used_keys
+                and (allow_avoided or f"caravan:{tid}" not in avoid)
+            ]
+            chosen = _pick_weighted_by_rarity(cands)
+            if chosen is None:
+                return None
+            used_keys.add(f"caravan:{chosen.trade_id}")
+            scaled_rewards = {
+                res: max(15, int(round((amt * caravan_scale) / 5.0) * 5))
+                for res, amt in chosen.base_rewards.items()
+            }
+            res_labels = {"grit": "Grit", "insight": "Insight", "salvage": "Salvage", "gold": "Gold"}
+            tags = [f"+{amt} {res_labels.get(res, res.title())}" for res, amt in scaled_rewards.items()]
+            return {
+                "slot_type": "caravan",
+                "trade_id": chosen.trade_id,
+                "name": chosen.name,
+                "rarity": chosen.rarity,
+                "duration_badge": "INSTANT RESOURCE",
+                "rewards": scaled_rewards,
+                "stat_tags": tags,
+                "description": chosen.description,
+                "price_gold": max(45, round(chosen.base_gold * caravan_scale * (1.0 - discount))),
+                "bought": False,
+            }
+
+        if cat == "forgemaster":
+            if not equipped:
+                return None
+            cands = [
+                fp for pid, fp in FORGEMASTER_POLISHES.items()
+                if f"forgemaster:{pid}" not in used_keys
+                and (fp.target_count <= len(equipped))
+                and (allow_avoided or f"forgemaster:{pid}" not in avoid)
+            ]
+            chosen = _pick_weighted_by_rarity(cands)
+            if chosen is None:
+                return None
+            used_keys.add(f"forgemaster:{chosen.polish_id}")
+            target_all = chosen.target_count == 0
+            if target_all:
+                targets = list(equipped)
+            else:
+                # Prefer equipped Relics with lowest existing temp polish (with gentle randomness)
+                scored = [(cont.temp_relic_polish.get(rid, 0), rng.random(), rid) for rid in equipped]
+                scored.sort()
+                targets = [rid for _, _, rid in scored[: chosen.target_count]]
+            target_names = [RELICS[rid].name for rid in targets if rid in RELICS]
+            if target_all:
+                target_summary = f"ALL {len(targets)} Equipped Relics"
+            else:
+                target_summary = " + ".join(target_names)
+            pct = chosen.tier_bonus * 15
+            return {
+                "slot_type": "forgemaster",
+                "polish_id": chosen.polish_id,
+                "name": chosen.name,
+                "rarity": chosen.rarity,
+                "duration_badge": "THIS CONTINENT",
+                "tier_bonus": chosen.tier_bonus,
+                "target_all": target_all,
+                "target_relic_ids": targets,
+                "target_names": target_names,
+                "stat_tags": [f"+{chosen.tier_bonus} Temp Tier (+{pct}%)", target_summary],
+                "description": (
+                    f"Temporarily polishes {target_summary} by +{chosen.tier_bonus} Tier (+{pct}% Relic stats) "
+                    "for the rest of this Continent (permanent Forge Tiers stay in Citadel)."
+                ),
+                "price_gold": max(45, round(chosen.base_gold * spec_price_scale * (1.0 - discount))),
+                "bought": False,
+            }
+
+        return None
+
+    cat_weights_base: list[tuple[str, float]] = [
+        ("relic", 35.0),
+        ("tonic", 18.0),
+        ("blessing", 17.0),
+        ("caravan", 15.0),
+    ]
+    if equipped:
+        cat_weights_base.append(("forgemaster", 15.0))
+
+    for _ in range(count):
+        cats = [c for c, _ in cat_weights_base]
+        ws = [w for _, w in cat_weights_base]
+        built: Optional[dict[str, Any]] = None
+        for _attempt in range(8):
+            pick_cat = rng.choices(cats, weights=ws, k=1)[0]
+            built = _build_slot(pick_cat, allow_avoided=False)
+            if built is not None:
+                break
+        if built is None:
+            for fallback_cat in ("relic", "caravan", "tonic", "blessing", "forgemaster"):
+                built = _build_slot(fallback_cat, allow_avoided=True)
+                if built is not None:
+                    break
+        if built is not None:
+            slots.append(built)
+
+    return slots
+
+
+def _slot_identity_key(slot: dict[str, Any]) -> str:
+    st = slot.get("slot_type", "relic")
+    if st == "relic":
+        return f"relic:{slot.get('relic_id', '')}"
+    if st in ("tonic", "blessing"):
+        return f"{st}:{slot.get('effect_id', '')}"
+    if st == "caravan":
+        return f"caravan:{slot.get('trade_id', '')}"
+    if st == "forgemaster":
+        return f"forgemaster:{slot.get('polish_id', '')}"
+    return ""
+
+
+def _build_outpost_offer(
+    state: CampaignState,
+    node_id: str,
+    title: str,
+    rng_seed: int,
+    discount: float,
+    ledger_dict: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    items = _generate_outpost_slots(state, rng_seed=rng_seed, discount=discount, count=3)
+    rest_cost = max(20, round(38 * (1.0 - discount)))
+    return {
+        "node_id": node_id,
+        "kind": "outpost",
+        "title": title,
+        "subtitle": (
+            f"3 Mystery Offerings — buy up to {MAX_OUTPOST_PURCHASES} items total (Reroll refreshes all 3 slots) "
+            "or rest by the fire."
+        ),
+        "items": items,
+        "purchases_used": 0,
+        "max_purchases": MAX_OUTPOST_PURCHASES,
+        "rest_cost": rest_cost,
+        "rest_heal_pct": 45,
+        "rested": False,
+        "reroll_cost": 25,
+        "reroll_count": 0,
+        "ledger": ledger_dict or {},
+    }
+
+
 def enter_map_node(
     state: CampaignState,
     node_id: str,
@@ -1049,30 +1320,14 @@ def enter_map_node(
     rng_seed = state.continent.seed + state.total_turns_resolved * 71 + node.col * 17 + node.row
 
     if node.kind == "outpost":
-        relic_ids = _pick_shop_relics(state, count=2, rng_seed=rng_seed)
-        price_scale = 2.20 + 0.30 * state.continent.ascension
-        items = [
-            {
-                "relic_id": rid,
-                "price_gold": max(35, round(RELICS[rid].cost_gold * price_scale * (1.0 - discount))),
-                "bought": False,
-            }
-            for rid in relic_ids
-        ]
-        rest_cost = max(20, round(38 * (1.0 - discount)))
-        state.active_node_offer = {
-            "node_id": node_id,
-            "kind": "outpost",
-            "title": node.title,
-            "subtitle": "Buy up to 2 Relics (both slots), reroll unbought slots, or rest by the lantern fire.",
-            "items": items,
-            "rest_cost": rest_cost,
-            "rest_heal_pct": 45,
-            "rested": False,
-            "reroll_cost": 25,
-            "reroll_count": 0,
-            "ledger": ledger.to_dict(),
-        }
+        state.active_node_offer = _build_outpost_offer(
+            state,
+            node_id=node_id,
+            title=node.title,
+            rng_seed=rng_seed,
+            discount=discount,
+            ledger_dict=ledger.to_dict(),
+        )
         return True, f"Arrived at {node.title}."
 
     if node.kind == "skirmish":
@@ -1123,6 +1378,7 @@ def enter_map_node(
             enemies_spec=enemies_spec,
             encounter_label=enc_label,
         )
+        state.continent.active_tonics.clear()
         _record_battle_stats(state, replay, enc_style, is_boss=False)
 
         if not replay["victory"]:
@@ -1285,6 +1541,7 @@ def enter_map_node(
         enemies_spec=boss_specs,
         encounter_label=b_label,
     )
+    state.continent.active_tonics.clear()
     _record_battle_stats(state, replay, f"boss_{b_type}", is_boss=True, boss_format=b_type)
 
     if replay["victory"]:
@@ -1404,6 +1661,7 @@ def _apply_relic_with_pack_cap(
         idx = cont.expedition_relics.index(replace_rid)
         old_name = RELICS[replace_rid].name if replace_rid in RELICS else replace_rid
         cont.expedition_relics[idx] = incoming_rid
+        cont.temp_relic_polish.pop(replace_rid, None)
         state.resources.add(ResourceBundle(insight=float(RELIC_DISMANTLE_INSIGHT), salvage=float(RELIC_DISMANTLE_SALVAGE)))
         sync_hero_hp_map(state)
         return (
@@ -1444,6 +1702,7 @@ def _advance_region_or_continent(
 
     if cont.region_index + 1 < cont.total_regions:
         cont.region_index += 1
+        cont.active_region_blessings.clear()
         subdeck = _pick_subdeck_name(cont.region_index, config, calibration)
         cont.region = generate_region_map(
             continent_number=cont.number,
@@ -1565,69 +1824,157 @@ def resolve_node_choice(
             return True, f"Campfire Rest healed all Heroes for +{gained} total Vitality!"
 
         if action_id == "reroll":
-            items = list(offer.get("items", []))
-            unbought_indices = [i for i, it in enumerate(items) if not it.get("bought")]
-            if not unbought_indices:
-                return False, "All Relic slots at this Outpost have already been purchased."
+            purchases_used = int(offer.get("purchases_used", 0))
+            max_purchases = int(offer.get("max_purchases", MAX_OUTPOST_PURCHASES))
+            if purchases_used >= max_purchases:
+                return False, f"Outpost purchase limit reached ({purchases_used}/{max_purchases}) — Reroll disabled."
 
+            items = list(offer.get("items", []))
             reroll_count = int(offer.get("reroll_count", 0))
             cur_cost = int(offer.get("reroll_cost", 25))
             if state.free_shop_rerolls > 0:
                 state.free_shop_rerolls -= 1
-                msg = "Used 1 Deep Flow free reroll!"
+                msg = "Used 1 Deep Flow free reroll — refreshed all 3 Mystery Slots!"
             else:
                 cost = ResourceBundle(gold=float(cur_cost))
                 if not state.resources.spend(cost):
                     return False, f"Not enough Gold to reroll (need {cur_cost}G)."
-                msg = f"Spent {cur_cost} Gold to refresh {'remaining slot' if len(unbought_indices) == 1 else 'offerings'}."
+                msg = f"Spent {cur_cost} Gold to refresh all 3 Outpost slots!"
 
             mods = aggregate_party_and_citadel_mods(state)
             discount = mods.get("shop_discount", 0.0)
-            price_scale = 2.20 + 0.30 * state.continent.ascension
-            # Pick fresh relics only for unbought slots; preserve purchased slots untouched!
-            prev_unbought_ids = {items[i]["relic_id"] for i in unbought_indices}
-            kept_bought_ids = {it["relic_id"] for it in items if it.get("bought")}
-            seed_val = int(time.time() * 1000) ^ (reroll_count * 97 + len(state.continent.expedition_relics) * 13)
-            candidates = _pick_shop_relics(state, count=len(unbought_indices) + 3, rng_seed=seed_val)
-            fresh = [rid for rid in candidates if rid not in kept_bought_ids and rid not in prev_unbought_ids]
-            if len(fresh) < len(unbought_indices):
-                for rid in candidates:
-                    if rid not in kept_bought_ids and rid not in fresh:
-                        fresh.append(rid)
-                    if len(fresh) >= len(unbought_indices):
-                        break
-
-            for slot_idx, new_rid in zip(unbought_indices, fresh):
-                items[slot_idx] = {
-                    "relic_id": new_rid,
-                    "price_gold": max(35, round(RELICS[new_rid].cost_gold * price_scale * (1.0 - discount))),
-                    "bought": False,
-                }
-            offer["items"] = items
+            avoid = {_slot_identity_key(it) for it in items if _slot_identity_key(it)}
+            seed_val = (
+                int(time.time() * 1000)
+                ^ ((reroll_count + 1) * 197 + purchases_used * 37 + len(state.continent.expedition_relics) * 13)
+            )
+            offer["items"] = _generate_outpost_slots(
+                state,
+                rng_seed=seed_val,
+                discount=discount,
+                count=max(3, len(items)),
+                avoid_keys=avoid,
+            )
             next_count = reroll_count + 1
             offer["reroll_count"] = next_count
             # Escalate reroll cost after each reroll: 25G -> 40G -> 70G -> 115G -> 185G...
             offer["reroll_cost"] = max(cur_cost + 15, int(round((25.0 * (1.65 ** next_count)) / 5.0) * 5))
             return True, msg
 
-        if action_id.startswith("buy:"):
-            target_rid, replace_rid, dismantle_inc = _parse_relic_action(action_id, "buy")
-            for item in offer.get("items", []):
-                if item["relic_id"] == target_rid and not item["bought"]:
-                    cost = ResourceBundle(gold=float(item["price_gold"]))
-                    if not state.resources.can_afford(cost):
-                        return False, "Not enough Gold for this Relic."
-                    if (
-                        not dismantle_inc
-                        and len(state.continent.expedition_relics) >= MAX_EXPEDITION_RELICS
-                        and (not replace_rid or replace_rid not in state.continent.expedition_relics)
-                    ):
-                        return False, f"Relic pack full ({MAX_EXPEDITION_RELICS}/{MAX_EXPEDITION_RELICS}) — select a Relic to swap."
-                    state.resources.spend(cost)
-                    item["bought"] = True
-                    ok_r, msg_r = _apply_relic_with_pack_cap(state, target_rid, replace_rid, dismantle_inc)
-                    return ok_r, f"{msg_r} ({int(cost.gold)}G)"
-            return False, "Item unavailable or already purchased."
+        if action_id.startswith("buy_slot:") or action_id.startswith("buy:"):
+            purchases_used = int(offer.get("purchases_used", 0))
+            max_purchases = int(offer.get("max_purchases", MAX_OUTPOST_PURCHASES))
+            if purchases_used >= max_purchases:
+                return False, f"Outpost purchase limit reached ({purchases_used}/{max_purchases})."
+
+            items = offer.get("items", [])
+            slot: Optional[dict[str, Any]] = None
+            replace_rid: Optional[str] = None
+            dismantle_inc = False
+
+            if action_id.startswith("buy_slot:"):
+                raw_idx, replace_rid, dismantle_inc = _parse_relic_action(action_id, "buy_slot")
+                try:
+                    s_idx = int(raw_idx)
+                except ValueError:
+                    return False, "Invalid Outpost slot."
+                if 0 <= s_idx < len(items) and not items[s_idx].get("bought"):
+                    slot = items[s_idx]
+            else:
+                target_rid, replace_rid, dismantle_inc = _parse_relic_action(action_id, "buy")
+                for it in items:
+                    if it.get("slot_type", "relic") == "relic" and it.get("relic_id") == target_rid and not it.get("bought"):
+                        slot = it
+                        break
+
+            if slot is None:
+                return False, "Item unavailable or already purchased."
+
+            cost = ResourceBundle(gold=float(slot.get("price_gold", 0)))
+            if not state.resources.can_afford(cost):
+                return False, "Not enough Gold for this offering."
+
+            stype = str(slot.get("slot_type", "relic"))
+            if stype == "relic":
+                target_rid = str(slot["relic_id"])
+                if (
+                    not dismantle_inc
+                    and len(state.continent.expedition_relics) >= MAX_EXPEDITION_RELICS
+                    and (not replace_rid or replace_rid not in state.continent.expedition_relics)
+                ):
+                    return False, f"Relic pack full ({MAX_EXPEDITION_RELICS}/{MAX_EXPEDITION_RELICS}) — select a Relic to swap."
+                state.resources.spend(cost)
+                slot["bought"] = True
+                offer["purchases_used"] = purchases_used + 1
+                ok_r, msg_r = _apply_relic_with_pack_cap(state, target_rid, replace_rid, dismantle_inc)
+                return ok_r, f"{msg_r} ({int(cost.gold)}G)"
+
+            if stype == "tonic":
+                eid = str(slot.get("effect_id", ""))
+                tdef = WAR_TONICS.get(eid)
+                if tdef is None:
+                    return False, "Unknown War Tonic."
+                if eid in state.continent.active_tonics:
+                    return False, f"{tdef.name} is already active for your next battle."
+                state.resources.spend(cost)
+                replaced_note = ""
+                if len(state.continent.active_tonics) >= MAX_ACTIVE_TONICS:
+                    old_tid = state.continent.active_tonics.pop(0)
+                    old_name = WAR_TONICS[old_tid].name if old_tid in WAR_TONICS else old_tid
+                    replaced_note = f" (replaced {old_name})"
+                state.continent.active_tonics.append(eid)
+                slot["bought"] = True
+                offer["purchases_used"] = purchases_used + 1
+                return True, f"Readied {tdef.name} for Next Battle{replaced_note} ({int(cost.gold)}G)!"
+
+            if stype == "blessing":
+                eid = str(slot.get("effect_id", ""))
+                bdef = REGION_BLESSINGS.get(eid)
+                if bdef is None:
+                    return False, "Unknown Region Blessing."
+                if eid in state.continent.active_region_blessings:
+                    return False, f"{bdef.name} is already active for this Region."
+                state.resources.spend(cost)
+                replaced_note = ""
+                if len(state.continent.active_region_blessings) >= MAX_ACTIVE_REGION_BLESSINGS:
+                    old_bid = state.continent.active_region_blessings.pop(0)
+                    old_name = REGION_BLESSINGS[old_bid].name if old_bid in REGION_BLESSINGS else old_bid
+                    replaced_note = f" (replaced {old_name})"
+                state.continent.active_region_blessings.append(eid)
+                sync_hero_hp_map(state)
+                slot["bought"] = True
+                offer["purchases_used"] = purchases_used + 1
+                return True, f"Activated {bdef.name} for This Region{replaced_note} ({int(cost.gold)}G)!"
+
+            if stype == "caravan":
+                rewards = slot.get("rewards") or {}
+                state.resources.spend(cost)
+                state.resources.add(ResourceBundle.from_dict(rewards))
+                slot["bought"] = True
+                offer["purchases_used"] = purchases_used + 1
+                tags = ", ".join(slot.get("stat_tags", []))
+                return True, f"Caravan Exchange complete: {tags} (-{int(cost.gold)}G)!"
+
+            if stype == "forgemaster":
+                tier_bonus = max(1, int(slot.get("tier_bonus", 1)))
+                target_all = bool(slot.get("target_all", False))
+                equipped_now = [r for r in state.continent.expedition_relics if r in RELICS]
+                if target_all:
+                    targets = equipped_now
+                else:
+                    targets = [r for r in slot.get("target_relic_ids", []) if r in equipped_now]
+                if not targets:
+                    return False, "Targeted Relic is no longer in your active pack."
+                state.resources.spend(cost)
+                for rid in targets:
+                    state.continent.temp_relic_polish[rid] = state.continent.temp_relic_polish.get(rid, 0) + tier_bonus
+                sync_hero_hp_map(state)
+                slot["bought"] = True
+                offer["purchases_used"] = purchases_used + 1
+                t_txt = f"ALL {len(targets)} equipped Relics" if target_all else " & ".join(RELICS[r].name for r in targets)
+                return True, f"Field Polish: +{tier_bonus} Temp Tier on {t_txt} for This Continent ({int(cost.gold)}G)!"
+
+            return False, "Unknown Outpost offering."
         return False, "Unknown Outpost action."
 
     if kind == "skirmish":
@@ -1995,6 +2342,7 @@ def debug_launch_test_battle(
             TurnLedger(cards_reviewed=50), seed,
             enemies_spec=boss_specs, encounter_label=b_label,
         )
+        state.continent.active_tonics.clear()
         if replay["victory"]:
             is_cont_boss = state.continent.region_index + 1 >= state.continent.total_regions
             if is_cont_boss:
@@ -2048,6 +2396,7 @@ def debug_launch_test_battle(
         TurnLedger(cards_reviewed=50), seed,
         enemies_spec=enemies_spec, encounter_label=s_label,
     )
+    state.continent.active_tonics.clear()
     if replay["victory"]:
         state.continent.hero_hp.update(replay["final_hero_hp"])
         sync_hero_hp_map(state)
@@ -2158,3 +2507,24 @@ def debug_preview_continent_complete(
         boss_loot={"gold": 260, "grit": 145, "insight": 160, "salvage": 210},
         boss_name=state.continent.region.boss_name,
     ).strip()
+
+
+def debug_preview_outpost(
+    state: CampaignState,
+    config: AddonConfig,
+    calibration: Optional[CollectionCalibration] = None,
+) -> str:
+    """Sandbox helper: open a fresh 3-Slot Mystery Outpost immediately to test shop offerings & rerolls."""
+    ensure_campaign_initialized(state, config, calibration)
+    assert state.continent is not None
+    mods = aggregate_party_and_citadel_mods(state)
+    discount = mods.get("shop_discount", 0.0)
+    seed = int(time.time() * 1000) & 0x7FFFFFFF
+    state.active_node_offer = _build_outpost_offer(
+        state,
+        node_id=state.continent.region.current_node_id,
+        title="[Sandbox] Frontier Bazaar",
+        rng_seed=seed,
+        discount=discount,
+    )
+    return "Opened Sandbox 3-Slot Mystery Outpost."

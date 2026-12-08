@@ -24,6 +24,7 @@ from typing import Any, Optional
 from .content import (
     ENEMY_ARCHETYPES,
     GUILD_CLASSES,
+    WAR_TONICS,
     aggregate_party_and_citadel_mods,
     compute_hero_combat_stats,
     get_biome_by_id,
@@ -154,6 +155,7 @@ class EnemyCombatant:
     skill_cooldown: int = 2
     cooldown_left: int = 1
     enraged_twin: bool = False
+    boss_dmg_taken_mult: float = 1.0
 
     @property
     def alive(self) -> bool:
@@ -195,6 +197,8 @@ def _apply_damage_to_enemy(
     dmg = max(4, round(raw_damage - eff_def * 0.55))
     if enemy.marked_rounds > 0:
         dmg = round(dmg * 1.25)
+    if enemy.is_boss and enemy.boss_dmg_taken_mult > 1.0:
+        dmg = round(dmg * enemy.boss_dmg_taken_mult)
     absorbed = min(enemy.shield, dmg)
     enemy.shield -= absorbed
     rem = dmg - absorbed
@@ -231,9 +235,35 @@ def _apply_damage_to_hero(
     return dmg
 
 
-def _build_heroes(state: CampaignState, ledger: Optional[TurnLedger]) -> list[HeroCombatant]:
+def _collect_tonic_mods(state: CampaignState) -> tuple[dict[str, float], list[str]]:
+    """Aggregate one-battle War Tonic effects active on the current Continent."""
+    t_mods: dict[str, float] = {}
+    t_names: list[str] = []
+    if state.continent is None:
+        return t_mods, t_names
+    for tid in getattr(state.continent, "active_tonics", []) or []:
+        tdef = WAR_TONICS.get(tid)
+        if tdef is None:
+            continue
+        t_names.append(tdef.name)
+        for k, v in tdef.effects.items():
+            t_mods[k] = t_mods.get(k, 0.0) + v
+    return t_mods, t_names
+
+
+def _build_heroes(
+    state: CampaignState,
+    ledger: Optional[TurnLedger],
+    tonic_mods: Optional[dict[str, float]] = None,
+) -> list[HeroCombatant]:
     mods = aggregate_party_and_citadel_mods(state)
-    start_shield_relic = int(round(mods.get("start_shield", 0.0)))
+    tmods = tonic_mods or {}
+    start_shield_relic = int(round(mods.get("start_shield", 0.0) + tmods.get("start_shield", 0.0)))
+    tonic_atk = int(round(tmods.get("party_atk", 0.0)))
+    tonic_crit = float(tmods.get("crit_bonus", 0.0))
+    tonic_dodge = float(tmods.get("dodge_bonus", 0.0))
+    tonic_skill = float(tmods.get("skill_mult", 0.0))
+    round1_ready = tmods.get("round1_skills_ready", 0.0) > 0.0
     # Honesty-proof Momentum from the cards just reviewed (subtle edge, never trivializes fights)
     cards_n = ledger.cards_reviewed if ledger else 50
     momentum_shield = min(5, max(0, round(cards_n * 0.06)))
@@ -258,19 +288,19 @@ def _build_heroes(state: CampaignState, ledger: Optional[TurnLedger]) -> list[He
                 role=cdef.role,
                 hp=cur_hp,
                 max_hp=stats["max_hp"],
-                atk=stats["atk"],
+                atk=max(8, stats["atk"] + tonic_atk),
                 defense=stats["defense"],
-                crit=min(0.70, stats["crit"] + momentum_crit),
-                dodge=stats["dodge"],
+                crit=min(0.75, stats["crit"] + momentum_crit + tonic_crit),
+                dodge=min(0.55, stats["dodge"] + tonic_dodge),
                 aggro_weight=stats["aggro_weight"],
                 skill_id=cdef.skill_id,
                 skill_name=stats["skill_name"],
                 skill_cooldown=cdef.skill_cooldown,
-                skill_power_mult=stats["skill_power_mult"],
+                skill_power_mult=round(stats["skill_power_mult"] + tonic_skill, 3),
                 has_weapon=stats["has_weapon"],
                 awakened=stats["awakened"],
                 shield=base_shield,
-                cooldown_left=_HERO_START_COOLDOWN.get(cid, 1),
+                cooldown_left=0 if round1_ready else _HERO_START_COOLDOWN.get(cid, 1),
             )
         )
     # Deterministic role-aware turn order: Tank -> Markers/Shredders -> Burst -> Healer
@@ -494,12 +524,17 @@ def run_auto_battle(
     """Run a complete turn-by-turn auto-battle (1–5 enemies) and return serializable replay data."""
     rng = random.Random(seed)
     biome = get_biome_by_id(biome_id)
-    heroes = _build_heroes(state, ledger)
+    tonic_mods, tonics_used = _collect_tonic_mods(state)
+    heroes = _build_heroes(state, ledger, tonic_mods=tonic_mods)
     mods = aggregate_party_and_citadel_mods(state)
 
-    cleave_ratio = max(0.0, float(mods.get("cleave_ratio", 0.0)))
+    cleave_ratio = max(0.0, float(mods.get("cleave_ratio", 0.0)) + float(tonic_mods.get("cleave_ratio", 0.0)))
     party_thorns = max(0.0, float(mods.get("thorns_damage", 0.0)))
     on_kill_shield = int(round(max(0.0, float(mods.get("on_kill_shield", 0.0)))))
+    tonic_boss_dmg_mult = 1.0 + max(0.0, float(tonic_mods.get("boss_dmg_mult", 0.0)))
+    tonic_heal_mult = 1.0 + max(0.0, float(tonic_mods.get("heal_mult", 0.0)))
+    tonic_debuff_immune = float(tonic_mods.get("debuff_immune", 0.0)) > 0.0
+    phoenix_saves = {"left": int(round(max(0.0, float(tonic_mods.get("phoenix_save", 0.0)))))}
 
     if enemies_spec:
         raw_specs = list(enemies_spec)
@@ -556,6 +591,7 @@ def run_auto_battle(
                 shield=max(0, int(sp.get("shield", 0))),
                 skill_cooldown=s_cd,
                 cooldown_left=cd_init,
+                boss_dmg_taken_mult=tonic_boss_dmg_mult if e_is_boss else 1.0,
             )
         )
 
@@ -648,6 +684,22 @@ def run_auto_battle(
         others.sort(key=lambda e: (e.hp, 0 if e.row == "back" else 1))
         return [primary] + others[: max(0, max_targets - 1)]
 
+    def maybe_phoenix_save(candidates: list[HeroCombatant]) -> None:
+        if phoenix_saves["left"] <= 0:
+            return
+        for h in candidates:
+            if not h.alive and phoenix_saves["left"] > 0:
+                phoenix_saves["left"] -= 1
+                rev_hp = max(15, round(h.max_hp * 0.25))
+                h.hp = min(h.max_hp, rev_hp)
+                push_event(
+                    "heal", h.class_id, h.class_id, h.hp,
+                    f"🔥 Phoenix Ember Tonic ignites — {h.name} defies defeat at 25% HP (+{h.hp} HP)!",
+                    f"PHOENIX +{h.hp}", "#F6C85F",
+                    is_crit=True, vfx="heal_beam",
+                    targets=[h.class_id], target_popups={h.class_id: f"PHOENIX +{h.hp}"},
+                )
+
     def maybe_briar_thorns(hero: HeroCombatant, hit_enemies: list[EnemyCombatant]) -> None:
         if not hero.alive:
             return
@@ -661,6 +713,7 @@ def run_auto_battle(
                     f"-{thorn} THORN", "#6BBF7A",
                     vfx="boss_thorns",
                 )
+                maybe_phoenix_save([hero])
                 if not hero.alive:
                     break
 
@@ -782,7 +835,7 @@ def run_auto_battle(
             if most_hurt.hp / max(1, most_hurt.max_hp) >= 0.88:
                 return False
 
-            heal_mult = 1.35 if hero.has_weapon else 1.0
+            heal_mult = (1.35 if hero.has_weapon else 1.0) * tonic_heal_mult
             fatigue = max(0.55, 1.0 - 0.15 * hero.heals_cast)
             hero.heals_cast += 1
             base_heal = max(
@@ -1293,6 +1346,7 @@ def run_auto_battle(
                                 f"CLEAVE -{tot}", "#FF8A4C", is_crit=True, vfx="boss_cleave",
                                 targets=t_ids, target_popups=t_pops,
                             )
+                            maybe_phoenix_save(alive_h)
                         else:
                             sole = alive_h[0]
                             d = _apply_damage_to_hero(sole, enemy.atk * 1.25 * atk_scale)
@@ -1301,6 +1355,7 @@ def run_auto_battle(
                                 f"{enemy.name} focuses Cinder Execution on lone {sole.name} for {d}!",
                                 f"EXECUTE -{d}", "#FF8A4C", is_crit=True, vfx="boss_cleave",
                             )
+                            maybe_phoenix_save([sole])
                             maybe_party_thorns(enemy, sole)
                         enemy.cooldown_left = enemy.skill_cooldown
                         continue
@@ -1323,6 +1378,7 @@ def run_auto_battle(
                                 f"CHILL -{tot}", "#7EC8E3", is_crit=False, vfx="boss_chill",
                                 targets=t_ids, target_popups=t_pops,
                             )
+                            maybe_phoenix_save(alive_h)
                         else:
                             sole = alive_h[0]
                             d = _apply_damage_to_hero(sole, enemy.atk * 1.15 * atk_scale, pierce_ratio=0.35)
@@ -1331,6 +1387,7 @@ def run_auto_battle(
                                 f"{enemy.name} impales lone {sole.name} with Permafrost Lance for {d} (+{sh} Shield)!",
                                 f"LANCE -{d}", "#7EC8E3", is_crit=True, vfx="boss_chill",
                             )
+                            maybe_phoenix_save([sole])
                             maybe_party_thorns(enemy, sole)
                         enemy.cooldown_left = enemy.skill_cooldown
                         continue
@@ -1357,6 +1414,7 @@ def run_auto_battle(
                                 f"{enemy.name} pierces armored {target.name} with Eclipse Nova for {d}!",
                                 f"NOVA -{d}", "#B07CE8", is_crit=True, vfx="boss_nova",
                             )
+                            maybe_phoenix_save([target])
                             maybe_party_thorns(enemy, target)
                             enemy.cooldown_left = enemy.skill_cooldown
                             continue
@@ -1409,6 +1467,7 @@ def run_auto_battle(
                                 f"Last-standing {enemy.name} slams {target.name} with Crushing Blow for {d}{ko_tag}!",
                                 f"CRUSH -{d}", "#FF8A4C", is_crit=True, vfx="enemy_strike",
                             )
+                            maybe_phoenix_save([target])
                             maybe_party_thorns(enemy, target)
                             continue
                 else:
@@ -1452,15 +1511,18 @@ def run_auto_battle(
                     target, _ = select_hero_target("hex_priority")
                     if target is not None:
                         d = _apply_damage_to_hero(target, enemy.atk * 0.85 * atk_scale, pierce_ratio=0.35)
-                        target.venom_on_self += 1
-                        target.anti_heal_rounds = max(target.anti_heal_rounds, 2)
+                        if not tonic_debuff_immune:
+                            target.venom_on_self += 1
+                            target.anti_heal_rounds = max(target.anti_heal_rounds, 2)
                         enemy.cooldown_left = enemy.skill_cooldown
                         ko_tag = " [KO!]" if not target.alive else ""
+                        debuff_tag = " [Purified!]" if tonic_debuff_immune else " (+1 Venom, -20% Heal)"
                         push_event(
                             "enemy_skill", enemy.enemy_id, target.class_id, d,
-                            f"{enemy.name} curses {target.name} with Bog Hex for {d} (+1 Venom, -20% Heal){ko_tag}!",
+                            f"{enemy.name} curses {target.name} with Bog Hex for {d}{debuff_tag}{ko_tag}!",
                             f"HEX -{d}", "#C084FC", vfx="enemy_hex",
                         )
+                        maybe_phoenix_save([target])
                         continue
                 else:
                     enemy.cooldown_left -= 1
@@ -1535,6 +1597,7 @@ def run_auto_battle(
                     is_crit=e_crit,
                     vfx=enemy.vfx,
                 )
+                maybe_phoenix_save([target])
                 if enemy.is_boss and enemy.trait_id == "abyssal_undertow" and dmg > 0 and enemy.alive:
                     leech = max(5, round(dmg * 0.40))
                     enemy.hp = min(enemy.max_hp, enemy.hp + leech)
@@ -1543,7 +1606,7 @@ def run_auto_battle(
                         f"Abyssal Undertow heals {enemy.name} for +{leech}!",
                         f"+{leech} HP", "#56B6C2", vfx="boss_siphon",
                     )
-                if enemy.is_boss and enemy.trait_id == "venomous_maw" and target.alive:
+                if enemy.is_boss and enemy.trait_id == "venomous_maw" and target.alive and not tonic_debuff_immune:
                     target.venom_on_self += 1
                 maybe_party_thorns(enemy, target)
 
@@ -1569,6 +1632,7 @@ def run_auto_battle(
                 t_pops[hexed_heroes[0].class_id], "#C9B063",
                 vfx="venom_tick", targets=t_ids, target_popups=t_pops,
             )
+            maybe_phoenix_save(hexed_heroes)
 
         # Decrement enemy & hero round debuffs
         for foe in enemies:
@@ -1625,4 +1689,5 @@ def run_auto_battle(
         "final_hero_hp": final_hero_hp,
         "enemy_hp_remaining": sum(e.hp for e in enemies),
         "rounds": rounds_elapsed,
+        "tonics_used": tonics_used,
     }
