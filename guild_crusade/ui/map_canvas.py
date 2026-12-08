@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import html as _html
 import math
 from typing import Callable, Optional
 
@@ -188,7 +189,12 @@ class RegionMapCanvas(QWidget):
                         else "\nBank a Turn through Anki reviews to march here"
                     )
                 )
-            QToolTip.showText(event.globalPosition().toPoint(), f"{node.title}\n{kind_desc}{extra}", self)
+            tip_body = _html.escape(f"{kind_desc}{extra}").replace("\n", "<br>")
+            tip_html = (
+                "<div style='width:270px; color:#E2E8F0; font-size:11px; line-height:1.35;'>"
+                f"<b style='color:#F6C85F;'>{_html.escape(node.title)}</b><br>{tip_body}</div>"
+            )
+            QToolTip.showText(event.globalPosition().toPoint(), tip_html, self)
         else:
             QToolTip.hideText()
 

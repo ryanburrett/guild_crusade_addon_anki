@@ -12,6 +12,7 @@ Features:
 from __future__ import annotations
 
 import datetime
+import html as _html
 import math
 import random
 from dataclasses import replace
@@ -242,12 +243,78 @@ def _make_pill(text: str, color_hex: str, bg_hex: str = "#141821") -> QLabel:
     return lbl
 
 
+def _wrap_tooltip_html(text: str, width_px: int = 270) -> str:
+    """Wrap plain text in compact rich HTML so Qt6 QToolTip word-wraps cleanly instead of stretching wide."""
+    escaped = _html.escape(text).replace("\n", "<br>")
+    return f"<div style='width:{width_px}px; color:#E2E8F0; font-size:11px; line-height:1.35;'>{escaped}</div>"
+
+
+def _build_relic_tooltip_html(
+    relic_id: str,
+    tier: int = 0,
+    *,
+    is_equipped: bool = False,
+    is_new_bp: bool = False,
+    compact_footer: bool = False,
+) -> str:
+    """Build a compact (~275px wide) rich HTML tooltip for any Relic across Shops, Belt, Forge & Reports."""
+    rdef = RELICS.get(relic_id)
+    if rdef is None:
+        return ""
+    rcol = RARITY_COLORS.get(rdef.rarity, "#CBD5E1")
+    rows = get_relic_stat_breakdown(relic_id, tier)
+    tier_txt = f"Tier {tier}/{MAX_RELIC_FORGE_TIER} (+{tier * 15}%)" if tier > 0 else "Base (Tier 0)"
+    status_bits: list[str] = [f"{rdef.rarity.title()} Relic", tier_txt]
+    if is_equipped:
+        status_bits.append("<span style='color:#F6C85F;'>Equipped</span>")
+    elif is_new_bp:
+        status_bits.append("<span style='color:#56D4E0;'>New Forge Blueprint</span>")
+
+    stat_lines: list[str] = []
+    for r in rows:
+        scope_sfx = f" <span style='color:#94A3B8;'>({_html.escape(r['scope'])})</span>" if r["scope"] else ""
+        if tier > 0:
+            val_part = (
+                f"<b style='color:{r['accent_hex']};'>{_html.escape(r['cur_str'])}</b> "
+                f"<span style='color:#94A3B8;'>(base {_html.escape(r['base_str'])})</span>"
+            )
+        else:
+            val_part = f"<b style='color:{r['accent_hex']};'>{_html.escape(r['cur_str'])}</b>"
+        stat_lines.append(f"• {val_part} {_html.escape(r['label'])}{scope_sfx}")
+
+    stats_html = "<br>".join(stat_lines)
+    if compact_footer:
+        footer = (
+            "<div style='margin-top:6px; padding-top:5px; border-top:1px solid #2A3346; color:#94A3B8; font-size:10px;'>"
+            "Click to inspect • Forge Temper Tiers never reset."
+            "</div>"
+        )
+    else:
+        footer = (
+            "<div style='margin-top:6px; padding-top:5px; border-top:1px solid #2A3346; color:#94A3B8; font-size:10px;'>"
+            "• <b>Defeat:</b> Top 50% highest-rarity (min 2) kept; rest dismantle.<br>"
+            "• <b>Region 5 Clear:</b> Carry 1 owned Relic to next Continent.<br>"
+            "• <b>Forge Temper Tiers:</b> 100% permanent (never reset)."
+            "</div>"
+        )
+
+    return (
+        "<div style='width:275px; color:#E2E8F0; font-size:11px; line-height:1.35;'>"
+        f"<div style='font-size:12px; font-weight:800; color:{rcol};'>{_html.escape(rdef.name)}</div>"
+        f"<div style='color:#94A3B8; font-size:10px; margin-bottom:5px;'>{' • '.join(status_bits)}</div>"
+        f"<div style='margin-bottom:5px;'>{stats_html}</div>"
+        f"<div style='color:#CBD5E1; font-size:10.5px;'>{_html.escape(rdef.description)}</div>"
+        f"{footer}"
+        "</div>"
+    )
+
+
 def _make_resource_chip(
     emblem_key: str, label_text: str, color_hex: str, tooltip: str
 ) -> tuple[QFrame, QLabel]:
     frame = QFrame()
     frame.setStyleSheet("background: #121620; border: 1px solid #2A3346; border-radius: 7px;")
-    frame.setToolTip(tooltip)
+    frame.setToolTip(_wrap_tooltip_html(tooltip, 240))
     lay = QHBoxLayout(frame)
     lay.setContentsMargins(6, 3, 9, 3)
     lay.setSpacing(6)
@@ -509,6 +576,7 @@ class QuickGuideDialog(QDialog):
 
         rules = [
             ("Live Auto-Battles & Individual Hero HP", "#E06C75", "Each Hero carries their own HP across the Region. Tanks draw hits, Supports heal wounded allies, and Strikers land Crits & Debuffs. Downed allies revive at 25% HP if you win; all 3 falling triggers a Region Checkpoint Reset (Citadel & earlier Regions stay 100% safe!)."),
+            ("Relics, Outposts & Permanent Relic Forge", "#F6C85F", "Buy up to 2 Relics per Outpost (Reroll refreshes only unbought slots; cost rises each reroll). On defeat, your top 50% highest-rarity Relics (min 2) stay equipped while the rest dismantle into Insight & Salvage. Clearing Region 5 lets you carry 1 owned Relic into the next Continent. Relic Forge Temper Tiers (T0–T5) NEVER reset!"),
             ("Ultra-Rare Mythic Heirlooms (~1 every ~3 Continents)", "#C084FC", "16 permanent Hero Mythic Weapons & Evolved Skill Awakenings can be discovered rarely from Region Bosses & Ancient Shrines across multi-year campaigns."),
             ("Guided Continent Scaling & Zero-Reset Flow", "#6BBF7A", "Again never resets Flow. Between Continents, your Party Power is evaluated so Regions 1–2 reward upgrades while Regions 4–5 keep challenging you to grow."),
         ]
@@ -660,8 +728,11 @@ class CampfireDialog(QDialog):
         self._flow_lbl = QLabel("Stirring 0%")
         self._flow_lbl.setStyleSheet("font-weight: 700; font-size: 11px; color: #94A3B8; padding: 3px 6px;")
         self._flow_lbl.setToolTip(
-            "Flow State Inertia (Never resets on Again!)\n"
-            "Stirring (1.00×) → Focused (1.10×) → Deep Flow (1.20× + free shop reroll) → Transcendent (1.30×)."
+            _wrap_tooltip_html(
+                "Flow State Inertia (Never resets on Again!)\n"
+                "Stirring (1.00×) → Focused (1.10×) → Deep Flow (1.20× + free shop reroll) → Transcendent (1.30×).",
+                260,
+            )
         )
         h_lay.addWidget(self._flow_lbl)
 
@@ -1104,13 +1175,14 @@ class CampfireDialog(QDialog):
 
         card = QFrame()
         card.setProperty("class", "gameCard")
-        tier_tip = f" • Tempered Tier {tier} (+{tier * 15}%)" if tier > 0 else ""
+        is_eq = self._state.continent is not None and relic_id in self._state.continent.expedition_relics
         card.setToolTip(
-            f"{rdef.name} [{rdef.rarity.title()} Relic{tier_tip}]\n"
-            + " • ".join(t for t, _ in live_tags)
-            + f"\n{rdef.description}\n\n"
-            + "Carried across Regions 1–5 of this Continent. On defeat: top 50% highest-rarity Relics (min 2) are KEPT; "
-            + "remaining Relics dismantle into Insight & Salvage. Forge Temper Tiers are 100% permanent."
+            _build_relic_tooltip_html(
+                relic_id,
+                tier,
+                is_equipped=is_eq,
+                is_new_bp=is_new_bp,
+            )
         )
         lay = QHBoxLayout(card)
         lay.setContentsMargins(8, 8, 8, 8)
@@ -1286,8 +1358,8 @@ class CampfireDialog(QDialog):
             self._decision_layout.addWidget(rh)
 
             r_rule = QLabel(
-                "Carried across Regions 1–5 • On defeat: top 50% highest-rarity (min 2) are KEPT & rest dismantle • "
-                "Full pack resets on new Continent • Forge Temper Tiers never reset."
+                "Carried across Regions 1–5 • Defeat: top 50% highest-rarity (min 2) KEPT, rest dismantle • "
+                "Region 5 Clear: carry 1 owned Relic to next Continent • Forge Tiers never reset."
             )
             r_rule.setWordWrap(True)
             r_rule.setStyleSheet("font-size: 10px; color: #94A3B8; margin-bottom: 2px;")
@@ -1325,8 +1397,9 @@ class CampfireDialog(QDialog):
                     slay.setContentsMargins(3, 3, 3, 3)
                     ic = QLabel()
                     ic.setPixmap(load_pixmap("relics", rid, 44, 44, border_radius=6))
-                    tier_str = f" Tier {r_tier} (+{r_tier * 15}%)" if r_tier > 0 else ""
-                    ic.setToolTip(f"{rdef.name} [{rdef.rarity.title()}{tier_str}] — Click to inspect")
+                    tip_html = _build_relic_tooltip_html(rid, r_tier, is_equipped=True, compact_footer=True)
+                    ic.setToolTip(tip_html)
+                    slot.setToolTip(tip_html)
                     slay.addWidget(ic, alignment=Qt.AlignmentFlag.AlignCenter)
                     belt.addWidget(slot, idx // 7, idx % 7)
                 self._decision_layout.addLayout(belt)
@@ -1488,15 +1561,18 @@ class CampfireDialog(QDialog):
             if all_bought:
                 rr_btn = QPushButton("✓ All Relics Bought")
                 rr_btn.setEnabled(False)
-                rr_btn.setToolTip("Both Outpost Relic slots have been purchased — Reroll is disabled.")
+                rr_btn.setToolTip(_wrap_tooltip_html("Both Outpost Relic slots have been purchased — Reroll is disabled.", 240))
             elif st.free_shop_rerolls > 0:
                 slot_lbl = "Unbought Slot" if unbought_cnt == 1 else "Stock"
                 rr_btn = QPushButton(f"🎲 Free Reroll {slot_lbl} ({st.free_shop_rerolls})")
                 rr_btn.setEnabled(True)
                 rr_btn.setToolTip(
-                    "Rerolls only the unbought Relic slot (purchased slot stays locked). Reroll cost rises each use."
-                    if unbought_cnt == 1
-                    else "Rerolls both unbought Relic slots. Reroll cost rises after each reroll."
+                    _wrap_tooltip_html(
+                        "Rerolls only the unbought Relic slot (purchased slot stays locked). Reroll cost rises after each reroll."
+                        if unbought_cnt == 1
+                        else "Rerolls both unbought Relic slots. Reroll cost rises after each reroll.",
+                        250,
+                    )
                 )
             else:
                 rc = int(offer.get("reroll_cost", 25))
@@ -1504,9 +1580,12 @@ class CampfireDialog(QDialog):
                 rr_btn = QPushButton(f"🎲 {slot_lbl} ({rc}G)")
                 rr_btn.setEnabled(st.resources.gold + 1e-6 >= rc)
                 rr_btn.setToolTip(
-                    "Rerolls only the unbought Relic slot (purchased slot stays locked). Cost increases after each reroll."
-                    if unbought_cnt == 1
-                    else "Rerolls both unbought Relic slots. Cost increases after each reroll."
+                    _wrap_tooltip_html(
+                        "Rerolls only the unbought Relic slot (purchased slot stays locked). Cost increases after each reroll."
+                        if unbought_cnt == 1
+                        else "Rerolls both unbought Relic slots. Cost increases after each reroll.",
+                        250,
+                    )
                 )
             rr_btn.clicked.connect(lambda _c=False: self._on_node_action("reroll"))
             act_row.addWidget(rr_btn)
@@ -1693,6 +1772,7 @@ class CampfireDialog(QDialog):
                     rtier = int(st.citadel.forged_relic_levels.get(rid, 0))
                     chip = QFrame()
                     chip.setStyleSheet(f"background: #14221C; border: 1px solid {rcol}; border-radius: 6px;")
+                    chip.setToolTip(_build_relic_tooltip_html(rid, rtier, is_equipped=True, compact_footer=True))
                     chl = QHBoxLayout(chip)
                     chl.setContentsMargins(5, 3, 6, 3)
                     chl.setSpacing(5)
@@ -1726,6 +1806,7 @@ class CampfireDialog(QDialog):
                     rtier = int(st.citadel.forged_relic_levels.get(rid, 0))
                     chip = QFrame()
                     chip.setStyleSheet("background: #1F1729; border: 1px solid #6B4E8A; border-radius: 6px;")
+                    chip.setToolTip(_build_relic_tooltip_html(rid, rtier, is_equipped=False, compact_footer=True))
                     chl = QHBoxLayout(chip)
                     chl.setContentsMargins(5, 3, 6, 3)
                     chl.setSpacing(5)
@@ -1825,6 +1906,7 @@ class CampfireDialog(QDialog):
 
                 ccard = QFrame()
                 ccard.setStyleSheet(f"background: #14221C; border: 1.5px solid {ccol}; border-radius: 7px;")
+                ccard.setToolTip(_build_relic_tooltip_html(carried_id, ctier, is_equipped=True, compact_footer=True))
                 chl = QHBoxLayout(ccard)
                 chl.setContentsMargins(7, 5, 8, 5)
                 chl.setSpacing(8)
@@ -1864,6 +1946,7 @@ class CampfireDialog(QDialog):
                     rtier = int(st.citadel.forged_relic_levels.get(rid, 0))
                     chip = QFrame()
                     chip.setStyleSheet("background: #231B14; border: 1px solid #8A6D2F; border-radius: 6px;")
+                    chip.setToolTip(_build_relic_tooltip_html(rid, rtier, is_equipped=False, compact_footer=True))
                     chl = QHBoxLayout(chip)
                     chl.setContentsMargins(5, 3, 6, 3)
                     chl.setSpacing(5)
@@ -2388,6 +2471,7 @@ class CampfireDialog(QDialog):
 
             card = _ClickableCard(lambda k=rid: self._select_forge_relic(k))
             card.setProperty("class", "gameCardSelected" if selected else ("gameCardGold" if is_eq else "gameCard"))
+            card.setToolTip(_build_relic_tooltip_html(rid, tier, is_equipped=is_eq, compact_footer=True))
             cl = QHBoxLayout(card)
             cl.setContentsMargins(10, 8, 10, 8)
             cl.setSpacing(10)
@@ -2550,8 +2634,8 @@ class CampfireDialog(QDialog):
 
         note = QLabel(
             "Lifecycle Rule: Relic Forge Temper Tiers NEVER reset. On defeat, your top 50% highest-rarity Expedition Relics (min 2) "
-            "are kept and the rest dismantle into Insight & Salvage. Carried Expedition packs also reset cleanly when advancing to a "
-            "new Continent — re-acquiring any Relic immediately equips it at its permanent Temper Tier."
+            "are kept and the rest dismantle into Insight & Salvage. Clearing Region 5 lets you carry 1 owned Relic into the next "
+            "Continent while all others retire cleanly — re-acquiring any Relic equips it at its permanent Temper Tier."
         )
         note.setWordWrap(True)
         note.setStyleSheet("font-size: 10.5px; color: #94A3B8;")
