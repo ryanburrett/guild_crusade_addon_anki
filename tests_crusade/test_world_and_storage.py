@@ -437,6 +437,53 @@ class TestWorldAndPersistence(unittest.TestCase):
             self.assertFalse(name.endswith(".pyc"))
             self.assertFalse(name.endswith(".sqlite3"))
 
+    def test_battle_watched_flag_persists_in_active_node_offer_across_reopen(self) -> None:
+        cfg = AddonConfig()
+        with tempfile.TemporaryDirectory() as tmp:
+            store = CrusadeStorage(Path(tmp) / "battle_watched.sqlite3")
+            try:
+                state = CampaignState(banked_turns=2)
+                ensure_campaign_initialized(state, cfg)
+                state.active_node_offer = {
+                    "node_id": "n1",
+                    "kind": "boss_victory",
+                    "title": "Boss Vanquished",
+                    "draft_relics": ["bloodstone_sigil", "aegis_of_quiet_hours"],
+                    "battle_replay": {"victory": True, "rounds": []},
+                    "battle_watched": True,
+                }
+                store.save_state(state)
+
+                reloaded = store.load_state()
+                self.assertIsNotNone(reloaded.active_node_offer)
+                assert reloaded.active_node_offer is not None
+                self.assertTrue(reloaded.active_node_offer.get("battle_watched"))
+                self.assertEqual(
+                    reloaded.active_node_offer.get("draft_relics"),
+                    ["bloodstone_sigil", "aegis_of_quiet_hours"],
+                )
+                self.assertIsNotNone(reloaded.active_node_offer.get("battle_replay"))
+            finally:
+                store.close()
+
+    def test_relic_swap_close_guards_and_rewatch_hooks_present(self) -> None:
+        import ast
+
+        src_path = Path(__file__).resolve().parents[1] / "guild_crusade" / "ui" / "campfire_dialog.py"
+        src = src_path.read_text(encoding="utf-8")
+        tree = ast.parse(src, filename=str(src_path))
+
+        classes = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
+        self.assertIn("RelicSwapDialog", classes)
+        swap_methods = {
+            n.name for n in classes["RelicSwapDialog"].body if isinstance(n, ast.FunctionDef)
+        }
+        self.assertTrue({"reject", "closeEvent", "_finish_dissolve_commit"}.issubset(swap_methods))
+        self.assertIn("WindowCloseButtonHint, False", src)
+        self.assertIn("self._committed", src)
+        self.assertIn("battle_watched", src)
+        self.assertIn("_force_rewatch_token", src)
+
 
 if __name__ == "__main__":
     unittest.main()

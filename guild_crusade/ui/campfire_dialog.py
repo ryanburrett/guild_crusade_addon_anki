@@ -629,6 +629,7 @@ class _DustDissolveWidget(QWidget):
         self._timer.start()
 
     def stop(self) -> None:
+        self._done = True
         if self._timer.isActive():
             self._timer.stop()
 
@@ -821,6 +822,8 @@ class RelicSwapDialog(QDialog):
         self.setObjectName("GuildCrusadeCampfire")
         self.setWindowTitle(f"Relic Pack Full ({MAX_EXPEDITION_RELICS}/{MAX_EXPEDITION_RELICS}) — Swap or Dismantle")
         self.setModal(True)
+        if not allow_cancel:
+            self.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
         self.resize(690, 585)
         self.setStyleSheet(DIALOG_QSS)
 
@@ -828,6 +831,7 @@ class RelicSwapDialog(QDialog):
         self._incoming_relic_id = incoming_relic_id
         self._source_label = source_label
         self._allow_cancel = allow_cancel
+        self._committed: bool = False
         self._selected_replace_id: Optional[str] = None
         self._dissolve_widget: Optional[_DustDissolveWidget] = None
 
@@ -839,7 +843,34 @@ class RelicSwapDialog(QDialog):
         self._root.setSpacing(12)
         self._render_picker()
 
+    def _finish_dissolve_commit(self) -> None:
+        if self._dissolve_widget is not None:
+            self._dissolve_widget.stop()
+        if self.result() != QDialog.DialogCode.Accepted:
+            self.accept()
+
+    def reject(self) -> None:
+        """Handle Esc / Cancel: commit immediately if mid-dissolve; block on mandatory swaps."""
+        if self._committed:
+            self._finish_dissolve_commit()
+            return
+        if not self._allow_cancel:
+            return
+        super().reject()
+
     def closeEvent(self, event: Any) -> None:
+        if self.result() == QDialog.DialogCode.Accepted:
+            if self._dissolve_widget is not None:
+                self._dissolve_widget.stop()
+            super().closeEvent(event)
+            return
+        if self._committed:
+            self._finish_dissolve_commit()
+            event.accept()
+            return
+        if not self._allow_cancel:
+            event.ignore()
+            return
         if self._dissolve_widget is not None:
             self._dissolve_widget.stop()
         super().closeEvent(event)
@@ -1030,6 +1061,7 @@ class RelicSwapDialog(QDialog):
         old_rid = self._selected_replace_id
         old_def = RELICS[old_rid]
         inc_def = RELICS[self._incoming_relic_id]
+        self._committed = True
         self.result_mode = "replace"
         self.replace_relic_id = old_rid
         self._play_dust_dissolve(
@@ -1041,6 +1073,7 @@ class RelicSwapDialog(QDialog):
 
     def _confirm_dismantle_incoming(self) -> None:
         inc_def = RELICS[self._incoming_relic_id]
+        self._committed = True
         self.result_mode = "dismantle"
         self.replace_relic_id = None
         self._play_dust_dissolve(
@@ -1063,7 +1096,7 @@ class RelicSwapDialog(QDialog):
             relic_name=discarded_name,
             rarity_hex=rarity_hex,
             action_summary=summary,
-            on_finished=self.accept,
+            on_finished=self._finish_dissolve_commit,
             parent=self,
         )
         self._root.addWidget(self._dissolve_widget, 1)
@@ -1111,6 +1144,7 @@ class _RelicWheelWidget(QWidget):
         self._timer.timeout.connect(self._tick)
 
     def stop(self) -> None:
+        self._done = True
         if self._timer.isActive():
             self._timer.stop()
 
@@ -1398,6 +1432,7 @@ class CampfireDialog(QDialog):
 
         self._status_message = "Climb upward by clicking a glowing frontier medallion."
         self._battle_revealed_id: Optional[str] = None  # Tracks which active_node_offer finished animation
+        self._force_rewatch_token: Optional[str] = None  # One-shot override when clicking ↻ Replay
         self._active_arena: Optional[BattleArenaWidget] = None
         self._selected_expedition_relic_id: Optional[str] = None
         self._selected_carry_relic_id: Optional[str] = None
@@ -1781,6 +1816,7 @@ class CampfireDialog(QDialog):
 
     def _on_map_node_clicked(self, node_id: str) -> None:
         self._battle_revealed_id = None
+        self._force_rewatch_token = None
         ok, msg = enter_map_node(self._state, node_id, self._config, self._calibration)
         self._persist_and_refresh(msg)
 
@@ -1799,6 +1835,7 @@ class CampfireDialog(QDialog):
         ok, msg = resolve_node_choice(self._state, action_id, self._config, self._calibration)
         if ok and self._state.active_node_offer is None:
             self._battle_revealed_id = None
+            self._force_rewatch_token = None
             if offer_kind:
                 self._storage.append_turn_history(cont_num, region_name, offer_kind, offer_title, msg)
         self._persist_and_refresh(msg)
@@ -2344,14 +2381,23 @@ class CampfireDialog(QDialog):
             kind = offer.get("kind")
             offer_token = f"{kind}:{offer.get('node_id')}:{st.total_turns_resolved}"
             replay = offer.get("battle_replay")
-            if replay is not None and self._battle_revealed_id != offer_token:
+            force_rewatch = self._force_rewatch_token == offer_token
+            already_watched = (not force_rewatch) and (
+                bool(offer.get("battle_watched", False)) or (self._battle_revealed_id == offer_token)
+            )
+            if replay is not None and not already_watched:
                 self._decision_spotlight.overlay.set_active(False)
                 self._header.setVisible(False)
                 self._tabs.setVisible(False)
                 self._battle_stage_container.setVisible(True)
 
                 def _on_battle_done(tok: str = offer_token) -> None:
+                    self._force_rewatch_token = None
                     self._battle_revealed_id = tok
+                    cur_offer = self._state.active_node_offer
+                    if isinstance(cur_offer, dict) and not cur_offer.get("battle_watched"):
+                        cur_offer["battle_watched"] = True
+                        self._storage.save_state(self._state)
                     self._render_decision_panel()
 
                 arena = BattleArenaWidget(
@@ -3748,6 +3794,10 @@ class CampfireDialog(QDialog):
         self._persist_and_refresh(self._wheel_pending_msg or "Carry Relic Wheel finished!")
 
     def _rewatch_battle(self) -> None:
+        offer = self._state.active_node_offer
+        if isinstance(offer, dict):
+            kind = offer.get("kind")
+            self._force_rewatch_token = f"{kind}:{offer.get('node_id')}:{self._state.total_turns_resolved}"
         self._battle_revealed_id = None
         self._render_decision_panel()
 
@@ -3770,6 +3820,7 @@ class CampfireDialog(QDialog):
             self._wheel_widget.stop()
             self._wheel_widget = None
         self._wheel_animating = False
+        self._force_rewatch_token = None
         self._active_arena = None
         _clear_layout(self._battle_stage_layout)
         super().closeEvent(event)
