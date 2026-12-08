@@ -94,12 +94,16 @@ from ..engine.world import (
     build_weighted_crate_reel_strip,
     contribute_to_wonder,
     debug_advance_stage,
+    debug_fill_tonics_and_blessings,
     debug_grant_sample_relics,
     debug_launch_test_battle,
     debug_preview_continent_complete,
     debug_preview_convoy,
     debug_preview_outpost,
     debug_preview_outpost_showcase,
+    debug_preview_rich_battle_rewards,
+    debug_preview_rich_haul_convoy,
+    debug_preview_rich_haul_shrine,
     debug_preview_shrine,
     debug_trigger_relic_crate,
     debug_trigger_relic_swap,
@@ -8391,7 +8395,11 @@ class CampfireDialog(QDialog):
         _add_dbg_btn(10, 1, "🚫 +2 Wheel Banish Seals", self._dbg_add_banishes)
         _add_dbg_btn(11, 0, "⛩ Preview Shrine Dilemma", self._dbg_preview_shrine)
         _add_dbg_btn(11, 1, "📦 Preview Supply Convoy", self._dbg_preview_convoy)
-        _add_dbg_btn(12, 0, "♻ Reset Sandbox Database", self._dbg_reset_sandbox)
+        _add_dbg_btn(12, 0, "✦ Preview Rich Haul + Exclusive Shrine", self._dbg_preview_rich_haul_shrine, primary=True)
+        _add_dbg_btn(12, 1, "✦ Preview Rich Haul + Exclusive Convoy", self._dbg_preview_rich_haul_convoy, primary=True)
+        _add_dbg_btn(13, 0, "✦ Preview Rich Loot + Battle Mythic", self._dbg_preview_rich_battle_rewards, primary=True)
+        _add_dbg_btn(13, 1, "⚗ Fill 2/2 Tonics + Blessings (Test Swap)", self._dbg_fill_tonics_and_blessings)
+        _add_dbg_btn(14, 0, "♻ Reset Sandbox Database", self._dbg_reset_sandbox)
 
         self._debug_layout.addLayout(grid)
         self._debug_layout.addStretch(1)
@@ -8481,6 +8489,28 @@ class CampfireDialog(QDialog):
         msg = debug_preview_convoy(self._state, self._config, calibration=self._calibration)
         self._persist_and_refresh(f"[Sandbox] {msg}")
         self._tabs.setCurrentIndex(0)
+
+    def _dbg_preview_rich_haul_shrine(self) -> None:
+        self._battle_revealed_id = None
+        msg = debug_preview_rich_haul_shrine(self._state, self._config, calibration=self._calibration)
+        self._persist_and_refresh(f"[Sandbox] {msg}")
+        self._tabs.setCurrentIndex(0)
+
+    def _dbg_preview_rich_haul_convoy(self) -> None:
+        self._battle_revealed_id = None
+        msg = debug_preview_rich_haul_convoy(self._state, self._config, calibration=self._calibration)
+        self._persist_and_refresh(f"[Sandbox] {msg}")
+        self._tabs.setCurrentIndex(0)
+
+    def _dbg_preview_rich_battle_rewards(self) -> None:
+        self._battle_revealed_id = None
+        msg = debug_preview_rich_battle_rewards(self._state, self._config, calibration=self._calibration)
+        self._persist_and_refresh(f"[Sandbox] {msg}")
+        self._tabs.setCurrentIndex(0)
+
+    def _dbg_fill_tonics_and_blessings(self) -> None:
+        msg = debug_fill_tonics_and_blessings(self._state, self._config, calibration=self._calibration)
+        self._persist_and_refresh(f"[Sandbox] {msg}")
 
     def _dbg_add_free_rerolls(self) -> None:
         self._state.free_shop_rerolls = min(9, self._state.free_shop_rerolls + 3)

@@ -3907,3 +3907,211 @@ def debug_preview_convoy(
         allow_contraband=include_contraband,
     )
     return "Opened Sandbox Supply Convoy (with 5% Contraband Crate preview)." if include_contraband else "Opened Sandbox Supply Convoy."
+
+
+def debug_preview_rich_haul_shrine(
+    state: CampaignState,
+    config: AddonConfig,
+    calibration: Optional[CollectionCalibration] = None,
+) -> str:
+    """Sandbox helper: open a curated Shrine with a +9% Rich Haul mixed heal card & 0.1% Sanctuary Ambrosia."""
+    ensure_campaign_initialized(state, config, calibration)
+    assert state.continent is not None
+    amb = WAR_TONICS["sanctuary_ambrosia"]
+    state.active_node_offer = {
+        "node_id": state.continent.region.current_node_id,
+        "kind": "shrine",
+        "event_id": "wandering_smith",
+        "title": "[Sandbox] The Wandering Siege-Smith (Rich Haul Showcase)",
+        "subtitle": "Hover the Rich Haul badge & card to inspect exact +9% roll context, or claim 0.1% Sanctuary Ambrosia.",
+        "heirloom_found": None,
+        "choices": [
+            {
+                "choice_id": "rest_hearth",
+                "slot_kind": "fixed",
+                "rarity": "fixed",
+                "effect_family": "heal",
+                "label": "Rest Beside the Forge",
+                "stat_tags": ["+22% Squad HP", "+49 Insight"],
+                "description": "Mend every hero's wounds and trade field notes by the fire.",
+                "cost": {},
+                "reward": {"insight": 49},
+                "hp_delta": 22,
+                "boss_damage_pct": 0.0,
+                "grant_relic_rarity": "",
+                "is_rich_haul": True,
+                "variance_pct": 9,
+            },
+            {
+                "choice_id": f"tonic:{amb.effect_id}",
+                "slot_kind": "tonic",
+                "rarity": amb.rarity,
+                "effect_id": amb.effect_id,
+                "effect_family": amb.effect_family,
+                "is_exclusive": True,
+                "label": amb.name,
+                "duration_badge": amb.duration_badge,
+                "stat_tags": list(amb.stat_tags),
+                "description": amb.description,
+                "cost": {},
+                "reward": {},
+                "hp_delta": 0,
+                "boss_damage_pct": 0.0,
+                "grant_relic_rarity": "",
+                "is_rich_haul": False,
+                "variance_pct": 0,
+            },
+        ],
+        "ledger": {},
+    }
+    return "Opened Sandbox Rich Haul + 0.1% Sanctuary Ambrosia Shrine."
+
+
+def debug_preview_rich_haul_convoy(
+    state: CampaignState,
+    config: AddonConfig,
+    calibration: Optional[CollectionCalibration] = None,
+) -> str:
+    """Sandbox helper: open a curated Convoy with +8% & +10% Rich Haul crates, 0.1% Imperial Reserve Flask & Contraband."""
+    ensure_campaign_initialized(state, config, calibration)
+    assert state.continent is not None
+    scale = 1.0 + 0.12 * state.continent.ascension + 0.06 * state.continent.region_index
+    prov_grit = max(15, round(65 * scale * 1.08))
+    tr_gold = max(20, round(85 * scale * 1.10))
+    tr_sal = max(15, round(55 * scale * 1.10))
+    flask = WAR_TONICS["imperial_reserve_flask"]
+    crates: list[dict[str, Any]] = [
+        {
+            "crate_id": "provisions_siege",
+            "slot_kind": "fixed",
+            "rarity": "fixed",
+            "effect_family": "heal",
+            "label": "Field Provisions & Siege",
+            "stat_tags": ["+25% Squad HP", f"+{prov_grit} Grit", "-15% Boss HP"],
+            "description": "Heals all 3 Heroes and softens the Region Boss.",
+            "reward": {"grit": prov_grit},
+            "hp_delta": 25,
+            "boss_damage_pct": 0.15,
+            "is_rich_haul": True,
+            "variance_pct": 8,
+        },
+        {
+            "crate_id": "gold_salvage",
+            "slot_kind": "fixed",
+            "rarity": "fixed",
+            "effect_family": "economy",
+            "label": "Treasury & Salvage Crate",
+            "stat_tags": [f"+{tr_gold} Gold", f"+{tr_sal} Salvage"],
+            "description": "High-value expedition currency & reclamation dust.",
+            "reward": {"gold": tr_gold, "salvage": tr_sal},
+            "is_rich_haul": True,
+            "variance_pct": 10,
+        },
+        {
+            "crate_id": f"tonic:{flask.effect_id}",
+            "slot_kind": "tonic",
+            "rarity": flask.rarity,
+            "effect_id": flask.effect_id,
+            "effect_family": flask.effect_family,
+            "is_exclusive": True,
+            "label": flask.name,
+            "duration_badge": flask.duration_badge,
+            "stat_tags": list(flask.stat_tags),
+            "description": flask.description,
+            "reward": {},
+            "is_rich_haul": False,
+            "variance_pct": 0,
+        },
+    ]
+    contra = roll_convoy_contraband_crate(state, int(time.time() * 1000) & 0xFFFFFFFF, force_spawn=True)
+    if contra is not None:
+        crates.append(contra)
+    state.active_node_offer = {
+        "node_id": state.continent.region.current_node_id,
+        "kind": "convoy",
+        "title": "[Sandbox] Rich Haul & Exclusive Convoy",
+        "subtitle": "Hover both Rich Haul crates (+8% mixed & +10% pure), test 0.1% Imperial Reserve Flask, or spin Contraband:",
+        "has_contraband": contra is not None,
+        "crates": crates,
+        "ledger": {},
+    }
+    return "Opened Sandbox Rich Haul + 0.1% Imperial Reserve Flask Convoy."
+
+
+def debug_preview_rich_battle_rewards(
+    state: CampaignState,
+    config: AddonConfig,
+    calibration: Optional[CollectionCalibration] = None,
+) -> str:
+    """Sandbox helper: jump straight to Skirmish Rewards showing Rich Loot ribbon, Rich Haul Spoils & 0.1% Mythic Tonic."""
+    ensure_campaign_initialized(state, config, calibration)
+    assert state.continent is not None
+    region = state.continent.region
+    seed = int(time.time() * 1000) & 0xFFFFF
+    raider = SKIRMISH_ENEMY_NAMES.get(region.biome_id, ("Frontier Raiders",))[0]
+    s_hp, s_atk, s_def = _compute_skirmish_stats(
+        state.continent.number,
+        state.continent.region_index,
+        state.continent.difficulty_scale,
+        state.citadel.deck_profile.boss_intensity_mult,
+    )
+    enemies_spec = build_encounter_enemies("pack", region.biome_id, raider, s_hp, s_atk, s_def, seed=seed)
+    replay = run_auto_battle(
+        state, raider, False, region.biome_id, s_hp, s_atk, s_def,
+        TurnLedger(cards_reviewed=50), seed,
+        enemies_spec=enemies_spec, encounter_label="3-Enemy Pack",
+    )
+    replay["victory"] = True
+    state.active_node_offer = {
+        "node_id": region.current_node_id,
+        "kind": "skirmish",
+        "title": f"[Sandbox] Rich Haul Victory vs. {raider}!",
+        "subtitle": "Looted +56 Gold, +31 Grit, +26 Salvage (✦ Rich Haul!). Choose 1 Battlefield Spoil:",
+        "battle_replay": replay,
+        "battle_watched": True,
+        "spoils_choices": [
+            {
+                "spoils_id": "war_chest",
+                "rarity": "fixed",
+                "label": "War Chest",
+                "stat_tags": ["+60 Gold", "+38 Salvage"],
+                "description": "Claim captured coin and frontier salvage for Outposts & Citadel.",
+                "reward": {"gold": 60, "salvage": 38},
+                "heal_pct": 0,
+                "is_rich_haul": True,
+                "variance_pct": 8,
+            },
+            {
+                "spoils_id": "field_bandage",
+                "rarity": "fixed",
+                "label": "Field Bandage & Trophies",
+                "stat_tags": ["+15% Squad HP", "+34 Grit"],
+                "description": "Tend every Hero's wounds after the clash and claim extra Grit.",
+                "reward": {"grit": 34},
+                "heal_pct": 15,
+                "is_rich_haul": True,
+                "variance_pct": 7,
+            },
+        ],
+        "draft_relics": [],
+        "bonus_tonic_id": "warlords_blood_distillate",
+        "bonus_tonic_claimed": False,
+        "base_loot_rich_haul": True,
+        "base_loot_variance_pct": 9,
+        "skip_salvage_bonus": 35,
+    }
+    return "Opened Sandbox Rich Loot + Rich Haul Spoils + 0.1% Warlord's Blood-Distillate Rewards."
+
+
+def debug_fill_tonics_and_blessings(
+    state: CampaignState,
+    config: AddonConfig,
+    calibration: Optional[CollectionCalibration] = None,
+) -> str:
+    """Sandbox helper: fill 2/2 War Tonics and 2/2 Region Blessings to test TonicBlessingSwapDialog immediately."""
+    ensure_campaign_initialized(state, config, calibration)
+    assert state.continent is not None
+    state.continent.active_tonics = ["ironbark_draught", "quickstep_oil"]
+    state.continent.active_region_blessings = ["marching_rations", "sharpened_banner"]
+    sync_hero_hp_map(state)
+    return "Filled 2/2 War Tonics (Ironbark Draught, Quickstep Oil) & 2/2 Region Blessings (Marching Rations, Sharpened Banner)."

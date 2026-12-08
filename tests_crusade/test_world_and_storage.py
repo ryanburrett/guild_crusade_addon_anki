@@ -1145,7 +1145,36 @@ class TestWorldAndPersistence(unittest.TestCase):
         self.assertGreaterEqual(len(prov_grits), 8)
         self.assertTrue(saw_rich)
 
-        # Verify Rich Haul hover helpers exist in campfire_dialog.py
+        # Verify Rich Haul hover helpers & sandbox preview helpers work cleanly
+        from guild_crusade.engine.world import (
+            debug_fill_tonics_and_blessings,
+            debug_preview_rich_battle_rewards,
+            debug_preview_rich_haul_convoy,
+            debug_preview_rich_haul_shrine,
+        )
+
+        debug_fill_tonics_and_blessings(state, cfg)
+        self.assertEqual(len(state.continent.active_tonics), 2)
+        self.assertEqual(len(state.continent.active_region_blessings), 2)
+
+        debug_preview_rich_haul_shrine(state, cfg)
+        assert state.active_node_offer is not None
+        self.assertTrue(state.active_node_offer["choices"][0]["is_rich_haul"])
+        self.assertEqual(state.active_node_offer["choices"][0]["variance_pct"], 9)
+        self.assertEqual(state.active_node_offer["choices"][1]["effect_id"], "sanctuary_ambrosia")
+
+        debug_preview_rich_haul_convoy(state, cfg)
+        assert state.active_node_offer is not None
+        self.assertTrue(state.active_node_offer["crates"][0]["is_rich_haul"])
+        self.assertTrue(state.active_node_offer["crates"][1]["is_rich_haul"])
+        self.assertEqual(state.active_node_offer["crates"][2]["effect_id"], "imperial_reserve_flask")
+
+        debug_preview_rich_battle_rewards(state, cfg)
+        assert state.active_node_offer is not None
+        self.assertTrue(state.active_node_offer["base_loot_rich_haul"])
+        self.assertEqual(state.active_node_offer["base_loot_variance_pct"], 9)
+        self.assertEqual(state.active_node_offer["bonus_tonic_id"], "warlords_blood_distillate")
+
         camp_src = (Path(__file__).resolve().parents[1] / "guild_crusade" / "ui" / "campfire_dialog.py").read_text(
             encoding="utf-8"
         )
