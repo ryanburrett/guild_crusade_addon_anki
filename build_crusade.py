@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import shutil
+import os
 import tempfile
 import zipfile
 from pathlib import Path
@@ -32,8 +32,8 @@ def build_package() -> Path:
     if not files:
         raise RuntimeError(f"No add-on files found in {ADDON_DIR}")
 
-    # Write zip to a local temp file first so cloud-synced drives (e.g. Google Drive)
-    # never expose a half-flushed central directory on immediate read-back.
+    # Build in local temp file, then write + fsync to OUTPUT_FILE so cloud-mounted drives
+    # (e.g. Google Drive) flush the zip central directory cleanly before immediate read-back.
     with tempfile.NamedTemporaryFile(suffix=".ankiaddon", delete=False) as tf:
         tmp_path = Path(tf.name)
     try:
@@ -41,7 +41,11 @@ def build_package() -> Path:
             for file_path in files:
                 arcname = file_path.relative_to(ADDON_DIR).as_posix()
                 zf.write(file_path, arcname)
-        shutil.copyfile(tmp_path, OUTPUT_FILE)
+        raw = tmp_path.read_bytes()
+        with open(OUTPUT_FILE, "wb") as out_f:
+            out_f.write(raw)
+            out_f.flush()
+            os.fsync(out_f.fileno())
     finally:
         tmp_path.unlink(missing_ok=True)
 

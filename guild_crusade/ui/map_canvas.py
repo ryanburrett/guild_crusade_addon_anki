@@ -55,14 +55,17 @@ class RegionMapCanvas(QWidget):
         self,
         parent: Optional[QWidget] = None,
         on_node_clicked: Optional[Callable[[str], None]] = None,
+        on_blocked_click: Optional[Callable[[], None]] = None,
     ) -> None:
         super().__init__(parent)
         self._region: Optional[RegionMap] = None
         self._continent_num: int = 1
         self._reachable_ids: set[str] = set()
         self._can_spend_turn: bool = False
+        self._has_pending_choice: bool = False
         self._hovered_id: Optional[str] = None
         self._on_node_clicked = on_node_clicked
+        self._on_blocked_click = on_blocked_click
         self._node_centers: dict[str, QPointF] = {}
 
         # Tall vertical canvas designed to live inside a QScrollArea (auto-centered on party!)
@@ -74,10 +77,12 @@ class RegionMapCanvas(QWidget):
         region: RegionMap,
         continent_num: int,
         can_spend_turn: bool,
+        has_pending_choice: bool = False,
     ) -> None:
         self._region = region
         self._continent_num = continent_num
         self._can_spend_turn = can_spend_turn
+        self._has_pending_choice = has_pending_choice
         self._reachable_ids = {n.node_id for n in get_reachable_nodes(region)}
         self._recompute_layout()
         self.update()
@@ -167,22 +172,34 @@ class RegionMapCanvas(QWidget):
                     extra += (
                         "\nClick to march here (uses 1 Banked Turn)"
                         if self._can_spend_turn
-                        else "\nBank a Turn through Anki reviews to march here"
+                        else (
+                            "\nFinish your pending choice on the right panel first →"
+                            if self._has_pending_choice
+                            else "\nBank a Turn through Anki reviews to march here"
+                        )
                     )
             elif hit in self._reachable_ids:
                 extra = (
                     "\nClick to march here (uses 1 Banked Turn)"
                     if self._can_spend_turn
-                    else "\nBank a Turn through Anki reviews to march here"
+                    else (
+                        "\nFinish your pending choice on the right panel first →"
+                        if self._has_pending_choice
+                        else "\nBank a Turn through Anki reviews to march here"
+                    )
                 )
             QToolTip.showText(event.globalPosition().toPoint(), f"{node.title}\n{kind_desc}{extra}", self)
         else:
             QToolTip.hideText()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.LeftButton and self._on_node_clicked is not None:
+        if event.button() == Qt.MouseButton.LeftButton:
             hit = self._hit_test(event.position())
-            if hit is not None and hit in self._reachable_ids and self._can_spend_turn:
+            if self._has_pending_choice and self._on_blocked_click is not None:
+                self._on_blocked_click()
+                event.accept()
+                return
+            if self._on_node_clicked is not None and hit is not None and hit in self._reachable_ids and self._can_spend_turn:
                 self._on_node_clicked(hit)
                 event.accept()
                 return
@@ -253,7 +270,7 @@ class RegionMapCanvas(QWidget):
                     painter.setBrush(Qt.BrushStyle.NoBrush)
                     painter.drawPath(trail)
 
-                    if is_active_frontier:
+                    if is_active_frontier and not self._has_pending_choice:
                         # Warm glowing amber torch-path!
                         glow_pen = QPen(QColor(246, 200, 95, 75), 10.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
                         painter.setPen(glow_pen)
@@ -288,6 +305,10 @@ class RegionMapCanvas(QWidget):
                 if center is None:
                     continue
                 self._draw_node(painter, node, center, nid == current_id)
+
+            # 4. Dim map slightly when a right-panel choice is pending so the choice spotlight dominates attention
+            if self._has_pending_choice:
+                painter.fillRect(rect, QColor(8, 11, 18, 92))
         finally:
             painter.end()
 
@@ -297,8 +318,8 @@ class RegionMapCanvas(QWidget):
         is_hovered = node.node_id == self._hovered_id
         radius = 30.0 if node.kind == "boss" else 18.0
 
-        # Glowing amber halo for reachable frontier nodes
-        if is_reachable:
+        # Glowing amber halo for reachable frontier nodes (suppressed while choice is pending!)
+        if is_reachable and not self._has_pending_choice:
             halo_col = QColor("#F6C85F") if self._can_spend_turn else QColor(246, 200, 95, 95)
             if is_hovered and self._can_spend_turn:
                 halo_col = QColor("#FFF0B3")

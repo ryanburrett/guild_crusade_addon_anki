@@ -12,20 +12,27 @@ Features:
 from __future__ import annotations
 
 import datetime
+import math
+import random
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 from aqt.qt import (
     QCheckBox,
+    QColor,
     QDialog,
     QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QPainter,
+    QPen,
+    QPointF,
     QProgressBar,
     QPushButton,
+    QRectF,
     QScrollArea,
     QSpinBox,
     Qt,
@@ -273,6 +280,179 @@ class _ClickableCard(QFrame):
             event.accept()
             return
         super().mousePressEvent(event)
+
+
+class _ChoiceAttentionOverlay(QWidget):
+    """Click-through animated golden pulse & floating ember particles highlighting pending choices."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self._active: bool = False
+        self._phase: float = 0.0
+        self._nudge_boost: float = 0.0
+        self._rng = random.Random(777)
+        # Ambient perimeter embers: [u (0..1 around edge), drift_v, size, alpha_phase, is_cyan]
+        self._embers: list[list[float]] = [
+            [i / 14.0, self._rng.uniform(0.004, 0.009), self._rng.uniform(2.0, 3.8), self._rng.uniform(0.0, 6.28), 1.0 if i % 5 == 0 else 0.0]
+            for i in range(14)
+        ]
+        # Burst sparks triggered when user clicks the locked map: [x, y, vx, vy, life, max_life, size]
+        self._sparks: list[list[float]] = []
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(33)  # ~30 FPS, only runs while a choice is pending
+        self._timer.timeout.connect(self._tick)
+        self.hide()
+
+    def set_active(self, active: bool) -> None:
+        if active == self._active:
+            return
+        self._active = active
+        if active:
+            self.setGeometry(self.parentWidget().rect())  # type: ignore[union-attr]
+            self.raise_()
+            self.show()
+            if not self._timer.isActive():
+                self._timer.start()
+        else:
+            self._timer.stop()
+            self._sparks.clear()
+            self._nudge_boost = 0.0
+            self.hide()
+
+    def trigger_nudge_burst(self) -> None:
+        """Flash bright gold and spawn inward spark particles when player clicks the locked map."""
+        if not self._active:
+            return
+        self._nudge_boost = 1.0
+        w = max(80.0, float(self.width()))
+        h = max(80.0, float(self.height()))
+        for _ in range(18):
+            edge = self._rng.randrange(4)
+            if edge == 0:  # top
+                x, y = self._rng.uniform(16.0, w - 16.0), 6.0
+                vx, vy = self._rng.uniform(-1.5, 1.5), self._rng.uniform(1.8, 4.2)
+            elif edge == 1:  # left (facing the map!)
+                x, y = 6.0, self._rng.uniform(20.0, h * 0.7)
+                vx, vy = self._rng.uniform(2.2, 5.2), self._rng.uniform(-1.6, 1.6)
+            elif edge == 2:  # right
+                x, y = w - 6.0, self._rng.uniform(20.0, h * 0.7)
+                vx, vy = self._rng.uniform(-4.5, -1.8), self._rng.uniform(-1.5, 1.5)
+            else:  # bottom
+                x, y = self._rng.uniform(16.0, w - 16.0), h - 6.0
+                vx, vy = self._rng.uniform(-1.5, 1.5), self._rng.uniform(-4.0, -1.6)
+            life = self._rng.uniform(0.55, 0.95)
+            self._sparks.append([x, y, vx, vy, life, life, self._rng.uniform(2.6, 4.8)])
+        self.raise_()
+        self.update()
+
+    def stop(self) -> None:
+        self._timer.stop()
+
+    def _tick(self) -> None:
+        self._phase = (self._phase + 0.105) % (math.pi * 200.0)
+        if self._nudge_boost > 0.0:
+            self._nudge_boost = max(0.0, self._nudge_boost - 0.055)
+        for em in self._embers:
+            em[0] = (em[0] + em[1]) % 1.0
+            em[3] += 0.14
+        alive_sparks: list[list[float]] = []
+        for sp in self._sparks:
+            sp[0] += sp[2]
+            sp[1] += sp[3]
+            sp[2] *= 0.95
+            sp[3] *= 0.95
+            sp[4] -= 0.033
+            if sp[4] > 0.0:
+                alive_sparks.append(sp)
+        self._sparks = alive_sparks
+        self.update()
+
+    def _edge_point(self, u: float, w: float, h: float, inset: float = 5.0) -> QPointF:
+        perim = 2.0 * (w + h)
+        d = (u % 1.0) * perim
+        if d < w:
+            return QPointF(inset + (d / max(1.0, w)) * (w - 2.0 * inset), inset)
+        d -= w
+        if d < h:
+            return QPointF(w - inset, inset + (d / max(1.0, h)) * (h - 2.0 * inset))
+        d -= h
+        if d < w:
+            return QPointF(w - inset - (d / max(1.0, w)) * (w - 2.0 * inset), h - inset)
+        d -= w
+        return QPointF(inset, h - inset - (d / max(1.0, h)) * (h - 2.0 * inset))
+
+    def paintEvent(self, _event: object) -> None:
+        if not self._active:
+            return
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            w = float(self.width())
+            h = float(self.height())
+            if w < 20.0 or h < 20.0:
+                return
+
+            pulse = 0.5 + 0.5 * math.sin(self._phase)  # 0.0 .. 1.0
+            boost = self._nudge_boost
+
+            # Outer soft golden aura + crisp animated inner border
+            aura_alpha = min(230, int(45 + 70 * pulse + 115 * boost))
+            edge_alpha = min(255, int(130 + 115 * pulse + 90 * boost))
+            border_col = QColor(255, 224, 130, edge_alpha) if boost > 0.25 else QColor(246, 200, 95, edge_alpha)
+
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(246, 200, 95, aura_alpha), 6.5 + 3.5 * boost))
+            painter.drawRoundedRect(QRectF(3.5, 3.5, w - 7.0, h - 7.0), 10.0, 10.0)
+
+            painter.setPen(QPen(border_col, 2.4 + 1.0 * boost))
+            painter.drawRoundedRect(QRectF(2.0, 2.0, w - 4.0, h - 4.0), 10.0, 10.0)
+
+            # Subtle animated top-edge glint sweep
+            sweep_x = 18.0 + ((self._phase * 28.0) % max(40.0, w - 76.0))
+            painter.setPen(QPen(QColor(255, 245, 200, int(120 + 95 * pulse)), 2.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawLine(QPointF(sweep_x, 2.2), QPointF(sweep_x + 42.0, 2.2))
+
+            # Orbiting / shimmering perimeter ember particles
+            painter.setPen(Qt.PenStyle.NoPen)
+            for u, _v, sz, a_ph, is_cyan in self._embers:
+                pt = self._edge_point(u, w, h, inset=6.0)
+                twinkle = 0.45 + 0.55 * math.sin(a_ph)
+                a = min(245, int((95 + 125 * twinkle) * (0.85 + 0.35 * boost)))
+                col = QColor(86, 212, 224, a) if is_cyan > 0.5 else QColor(255, 226, 138, a)
+                glow = QColor(col.red(), col.green(), col.blue(), a // 3)
+                painter.setBrush(glow)
+                painter.drawEllipse(pt, sz * 1.9, sz * 1.9)
+                painter.setBrush(col)
+                painter.drawEllipse(pt, sz * 0.85, sz * 0.85)
+
+            # Burst nudge sparks
+            for x, y, _vx, _vy, life, max_life, sz in self._sparks:
+                frac = max(0.0, min(1.0, life / max(0.01, max_life)))
+                a = int(255 * frac)
+                painter.setBrush(QColor(255, 236, 165, a // 3))
+                painter.drawEllipse(QPointF(x, y), sz * 2.0, sz * 2.0)
+                painter.setBrush(QColor(255, 244, 196, a))
+                painter.drawEllipse(QPointF(x, y), sz * 0.85, sz * 0.85)
+        finally:
+            painter.end()
+
+
+class _SpotlightContainer(QWidget):
+    """Wrapper keeping its click-through _ChoiceAttentionOverlay sized to match the decision scroll."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.overlay = _ChoiceAttentionOverlay(self)
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        self.overlay.setGeometry(self.rect())
+        if self.overlay.isVisible():
+            self.overlay.raise_()
 
 
 class QuickGuideDialog(QDialog):
@@ -553,9 +733,23 @@ class CampfireDialog(QDialog):
         mf_lay.setContentsMargins(6, 6, 6, 6)
         mf_lay.setSpacing(6)
 
+        self._map_lock_banner = QLabel("🔒 MAP PAUSED — Complete your choice on the right panel to continue →")
+        self._map_lock_banner.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._map_lock_banner.setWordWrap(True)
+        self._map_lock_banner.setStyleSheet(
+            "background: #2C2111; border: 1.5px solid #F6C85F; border-radius: 7px; "
+            "color: #FDE68A; font-size: 11.5px; font-weight: 800; padding: 5px 8px;"
+        )
+        self._map_lock_banner.setVisible(False)
+        mf_lay.addWidget(self._map_lock_banner)
+
         self._map_scroll = QScrollArea()
         self._map_scroll.setWidgetResizable(True)
-        self._map_canvas = RegionMapCanvas(self._map_scroll, on_node_clicked=self._on_map_node_clicked)
+        self._map_canvas = RegionMapCanvas(
+            self._map_scroll,
+            on_node_clicked=self._on_map_node_clicked,
+            on_blocked_click=self._on_map_blocked_click,
+        )
         self._map_scroll.setWidget(self._map_canvas)
         mf_lay.addWidget(self._map_scroll, 1)
 
@@ -578,17 +772,23 @@ class CampfireDialog(QDialog):
         mf_lay.addLayout(legend_row)
         body.addWidget(map_frame, 5)
 
-        # Right: Decision / Large Boss Showcase / Active Buffs Panel
-        right_scroll = QScrollArea()
-        right_scroll.setWidgetResizable(True)
-        right_scroll.setMinimumWidth(430)
+        # Right: Decision / Large Boss Showcase / Active Buffs Panel (with pulsing attention spotlight!)
+        self._decision_spotlight = _SpotlightContainer()
+        sp_lay = QVBoxLayout(self._decision_spotlight)
+        sp_lay.setContentsMargins(0, 0, 0, 0)
+        sp_lay.setSpacing(0)
+
+        self._decision_scroll = QScrollArea()
+        self._decision_scroll.setWidgetResizable(True)
+        self._decision_scroll.setMinimumWidth(430)
         right_inner = QFrame()
         right_inner.setProperty("class", "cardBox")
         self._decision_layout = QVBoxLayout(right_inner)
         self._decision_layout.setContentsMargins(12, 10, 12, 10)
         self._decision_layout.setSpacing(8)
-        right_scroll.setWidget(right_inner)
-        body.addWidget(right_scroll, 5)
+        self._decision_scroll.setWidget(right_inner)
+        sp_lay.addWidget(self._decision_scroll, 1)
+        body.addWidget(self._decision_spotlight, 5)
 
         exp_lay.addWidget(self._exp_normal_container, 1)
 
@@ -754,6 +954,12 @@ class CampfireDialog(QDialog):
         ok, msg = enter_map_node(self._state, node_id, self._config, self._calibration)
         self._persist_and_refresh(msg)
 
+    def _on_map_blocked_click(self) -> None:
+        """Draw immediate visual attention to the pending choice panel when a player clicks the locked map."""
+        self._decision_scroll.verticalScrollBar().setValue(0)
+        self._decision_spotlight.overlay.trigger_nudge_burst()
+        self._status_lbl.setText("⚡ Finish your choice on the right panel first to unlock the next map step →")
+
     def _on_node_action(self, action_id: str, goto_citadel: bool = False) -> None:
         cont_num = self._state.continent.number if self._state.continent else 1
         region_name = self._state.continent.region.name if self._state.continent else ""
@@ -839,10 +1045,13 @@ class CampfireDialog(QDialog):
                 f"Region {cont.region_index + 1}/{cont.total_regions}: {cont.region.name}  •  "
                 f"Boss: {cont.region.boss_name}"
             )
+            has_pending = st.active_node_offer is not None
+            self._map_lock_banner.setVisible(has_pending)
             self._map_canvas.set_region(
                 cont.region,
                 cont.number,
-                can_spend_turn=(st.banked_turns > 0 and st.active_node_offer is None),
+                can_spend_turn=(st.banked_turns > 0 and not has_pending),
+                has_pending_choice=has_pending,
             )
             QTimer.singleShot(0, self._scroll_map_to_party)
 
@@ -981,6 +1190,7 @@ class CampfireDialog(QDialog):
             offer_token = f"{kind}:{offer.get('node_id')}:{st.total_turns_resolved}"
             replay = offer.get("battle_replay")
             if replay is not None and self._battle_revealed_id != offer_token:
+                self._decision_spotlight.overlay.set_active(False)
                 self._header.setVisible(False)
                 self._tabs.setVisible(False)
                 self._battle_stage_container.setVisible(True)
@@ -1006,6 +1216,7 @@ class CampfireDialog(QDialog):
         self._exp_normal_container.setVisible(True)
 
         if offer is None:
+            self._decision_spotlight.overlay.set_active(False)
             # --- Idle Expedition Panel: Enlarged Zero-Spoiler Boss Showcase + Live Buffs + Clickable Relic Belt ---
             if cont is not None:
                 biome = get_biome_by_id(cont.region.biome_id)
@@ -1167,7 +1378,30 @@ class CampfireDialog(QDialog):
             return
 
         # --- Post-Battle / Non-Combat Decision Cards ---
+        self._decision_spotlight.overlay.set_active(True)
+        self._decision_scroll.verticalScrollBar().setValue(0)
         kind = offer.get("kind")
+
+        # High-visibility Choice Required Ribbon drawing the eye straight to the pending action
+        action_prompts = {
+            "skirmish": "✦ CHOICE REQUIRED — Claim a Relic or Battlefield Spoils below to unlock the Map →",
+            "boss_victory": "✦ TROPHY CHOICE REQUIRED — Draft a Trophy Relic below to advance →",
+            "outpost": "✦ OUTPOST OPEN — Buy a Relic, Campfire Rest, or click 'Depart Outpost' to continue →",
+            "shrine": "✦ SHRINE DILEMMA — Pick one of the two choices below to continue →",
+            "convoy": "✦ CONVOY ARRIVED — Claim a Supply Crate below to unlock the Map →",
+            "region_defeat": "✦ REPORT READY — Review Post-Defeat Report and click a button below to continue →",
+            "continent_complete": "✦ CONTINENT RECLAIMED — Review Chronicle and set sail below to continue →",
+        }
+        cue = QLabel(action_prompts.get(str(kind), "✦ ACTION REQUIRED — Complete your choice below to unlock the Map →"))
+        cue.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        cue.setWordWrap(True)
+        cue.setStyleSheet(
+            "background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #3A2A12, stop:0.5 #4A3514, stop:1 #3A2A12); "
+            "border: 1.5px solid #F6C85F; border-radius: 7px; color: #FFF0B3; "
+            "font-size: 11px; font-weight: 800; padding: 6px 8px;"
+        )
+        self._decision_layout.addWidget(cue)
+
         replay = offer.get("battle_replay")
         hdr_card = QFrame()
         hdr_card.setProperty("class", "gameCardDanger" if kind == "region_defeat" else "gameCardGold")
@@ -1622,6 +1856,7 @@ class CampfireDialog(QDialog):
         super().keyPressEvent(event)
 
     def closeEvent(self, event: Any) -> None:
+        self._decision_spotlight.overlay.stop()
         self._active_arena = None
         _clear_layout(self._battle_stage_layout)
         super().closeEvent(event)
