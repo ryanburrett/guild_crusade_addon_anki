@@ -70,7 +70,9 @@ from ..engine.world import (
     ascend_eternal_spire,
     contribute_to_wonder,
     debug_advance_stage,
+    debug_grant_sample_relics,
     debug_launch_test_battle,
+    debug_preview_continent_complete,
     enter_map_node,
     grant_ultra_rare_heirloom,
     promote_guild_class,
@@ -3166,10 +3168,12 @@ class CampfireDialog(QDialog):
         _add_dbg_btn(3, 1, "☠ Force Boss Defeat (Test Region Reset)", lambda: self._dbg_battle(True, True, "boss_solo"))
         _add_dbg_btn(4, 0, "✦ Grant Ultra-Rare Mythic Heirloom", self._dbg_grant_heirloom)
         _add_dbg_btn(4, 1, "→ Jump to Next Region", lambda: self._dbg_jump(False))
-        _add_dbg_btn(5, 0, "🗺 Complete Continent (Test Power Eval)", lambda: self._dbg_jump(True))
-        _add_dbg_btn(5, 1, "♥ Full Heal All Heroes", self._dbg_heal_all)
-        _add_dbg_btn(6, 0, "☄ Preview ≤1% Comet Crest Overlay", self._dbg_preview_comet)
-        _add_dbg_btn(6, 1, "♻ Reset Sandbox Database", self._dbg_reset_sandbox)
+        _add_dbg_btn(5, 0, "🏆 Preview Continent Complete Screen", self._dbg_preview_continent_complete, primary=True)
+        _add_dbg_btn(5, 1, "🎒 Grant 4 Sample Relics", self._dbg_grant_sample_relics)
+        _add_dbg_btn(6, 0, "🗺 Complete Continent (Current Pack)", lambda: self._dbg_jump(True))
+        _add_dbg_btn(6, 1, "♥ Full Heal All Heroes", self._dbg_heal_all)
+        _add_dbg_btn(7, 0, "☄ Preview ≤1% Comet Crest Overlay", self._dbg_preview_comet)
+        _add_dbg_btn(7, 1, "♻ Reset Sandbox Database", self._dbg_reset_sandbox)
 
         self._debug_layout.addLayout(grid)
         self._debug_layout.addStretch(1)
@@ -3201,8 +3205,21 @@ class CampfireDialog(QDialog):
         self._persist_and_refresh(msg)
 
     def _dbg_jump(self, whole_continent: bool) -> None:
+        self._battle_revealed_id = None
         msg = debug_advance_stage(self._state, self._config, whole_continent=whole_continent, calibration=self._calibration)
         self._persist_and_refresh(f"[Sandbox] {msg}")
+        if whole_continent:
+            self._tabs.setCurrentIndex(0)
+
+    def _dbg_grant_sample_relics(self) -> None:
+        msg = debug_grant_sample_relics(self._state, self._config, calibration=self._calibration)
+        self._persist_and_refresh(f"[Sandbox] {msg}")
+
+    def _dbg_preview_continent_complete(self) -> None:
+        self._battle_revealed_id = None
+        msg = debug_preview_continent_complete(self._state, self._config, calibration=self._calibration)
+        self._persist_and_refresh(f"[Sandbox] {msg}")
+        self._tabs.setCurrentIndex(0)
 
     def _dbg_heal_all(self) -> None:
         sync_hero_hp_map(self._state, full_heal=True)

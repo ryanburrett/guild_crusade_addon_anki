@@ -1995,3 +1995,59 @@ def debug_advance_stage(
     if whole_continent:
         state.continent.region_index = state.continent.total_regions - 1
     return _advance_region_or_continent(state, config, calibration).strip()
+
+
+def debug_grant_sample_relics(
+    state: CampaignState,
+    config: AddonConfig,
+    calibration: Optional[CollectionCalibration] = None,
+) -> str:
+    """Sandbox helper: equip 4 mixed-rarity Relics (and unlock them in Relic Forge)."""
+    ensure_campaign_initialized(state, config, calibration)
+    assert state.continent is not None
+    samples = ("starforged_sextant", "aether_furnace", "bloodfire_cleaver", "whetstone_charm", "brass_compass")
+    added: list[str] = []
+    for rid in samples:
+        if rid not in state.continent.expedition_relics:
+            _grant_relic(state, rid)
+            added.append(RELICS[rid].name)
+        if len(added) >= 4:
+            break
+    if not added:
+        return "All sample Relics are already equipped in your Expedition pack."
+    return f"Equipped {len(added)} sample Relics: {', '.join(added)}."
+
+
+def debug_preview_continent_complete(
+    state: CampaignState,
+    config: AddonConfig,
+    calibration: Optional[CollectionCalibration] = None,
+) -> str:
+    """Sandbox helper: launch the full-screen Continent Reclaimed Ceremony with sample Relics & Boss Spoils."""
+    ensure_campaign_initialized(state, config, calibration)
+    assert state.continent is not None
+    state.active_node_offer = None
+
+    # Ensure a rich mix of Relics (including tempered ones) so the Carry-Forward Picker shines
+    if len(state.continent.expedition_relics) < 4:
+        for rid in ("starforged_sextant", "aether_furnace", "reapers_aegis", "bloodfire_cleaver", "whetstone_charm"):
+            if rid not in state.continent.expedition_relics:
+                _grant_relic(state, rid)
+            if len(state.continent.expedition_relics) >= 5:
+                break
+        state.citadel.forged_relic_levels.setdefault("aether_furnace", 2)
+        state.citadel.forged_relic_levels.setdefault("whetstone_charm", 3)
+
+    if state.continent.cards_in_continent < 250:
+        state.continent.cards_in_continent = 1_450
+    if state.continent.turns_in_continent < 10:
+        state.continent.turns_in_continent = 38
+
+    state.continent.region_index = state.continent.total_regions - 1
+    return _advance_region_or_continent(
+        state,
+        config,
+        calibration,
+        boss_loot={"gold": 260, "grit": 145, "insight": 160, "salvage": 210},
+        boss_name=state.continent.region.boss_name,
+    ).strip()
