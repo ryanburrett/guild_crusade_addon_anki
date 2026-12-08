@@ -1649,7 +1649,6 @@ class _DustDissolveWidget(QWidget):
         self._timer.start()
 
     def stop(self) -> None:
-        self._done = True
         if self._timer.isActive():
             self._timer.stop()
 
@@ -1865,6 +1864,7 @@ class RelicSwapDialog(QDialog):
 
     def _finish_dissolve_commit(self) -> None:
         if self._dissolve_widget is not None:
+            self._dissolve_widget._done = True
             self._dissolve_widget.stop()
         if self.result() != QDialog.DialogCode.Accepted:
             self.accept()
@@ -2164,7 +2164,6 @@ class _RelicWheelWidget(QWidget):
         self._timer.timeout.connect(self._tick)
 
     def stop(self) -> None:
-        self._done = True
         if self._timer.isActive():
             self._timer.stop()
 

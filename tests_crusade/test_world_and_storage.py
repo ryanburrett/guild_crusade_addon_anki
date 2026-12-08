@@ -486,6 +486,14 @@ class TestWorldAndPersistence(unittest.TestCase):
         self.assertIn("_jump_to_citadel_hero", src)
         self.assertNotIn("_select_expedition_relic", src)
 
+        # Ensure _DustDissolveWidget.stop() never prematurely sets _done=True before _tick() fires _on_finished
+        self.assertIn("_DustDissolveWidget", classes)
+        dissolve_stop = next(
+            n for n in classes["_DustDissolveWidget"].body if isinstance(n, ast.FunctionDef) and n.name == "stop"
+        )
+        stop_src = ast.get_source_segment(src, dissolve_stop) or ""
+        self.assertNotIn("_done = True", stop_src)
+
 
 if __name__ == "__main__":
     unittest.main()
