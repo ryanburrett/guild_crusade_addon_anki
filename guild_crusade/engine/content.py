@@ -1135,3 +1135,97 @@ def summarize_expedition_relic_buffs(state: Any) -> list[tuple[str, str]]:
     if totals.get("shop_discount", 0.0) >= 0.005:
         chips.append((f"-{round(totals['shop_discount'] * 100)}% Shop", "#F6C85F"))
     return chips
+
+
+# Single source of truth for per-Relic live stat formatting (Forge, Shops, Drafts, Active Belt)
+# Tuple: (stat_label, scope_hint, is_pct, sign, accent_hex)
+RELIC_EFFECT_META: dict[str, tuple[str, str, bool, str, str]] = {
+    "party_atk": ("Hero ATK", "all 3 Heroes", False, "+", "#F6C85F"),
+    "armor_bonus": ("Hero DEF", "all 3 Heroes", False, "+", "#56D4E0"),
+    "max_hp_bonus": ("Hero Max HP", "all 3 Heroes", False, "+", "#6BBF7A"),
+    "start_shield": ("Start Shield", "all 3 Heroes", False, "+", "#56D4E0"),
+    "thorns_damage": ("Thorns Reflect", "per hit taken", False, "+", "#6BBF7A"),
+    "on_kill_shield": ("Shield on KO", "to killer", False, "+", "#56D4E0"),
+    "crit_bonus": ("Crit Chance", "all 3 Heroes", True, "+", "#F6C85F"),
+    "dodge_bonus": ("Dodge Chance", "all 3 Heroes", True, "+", "#A5B4FC"),
+    "skill_mult": ("Skill Power", "dmg / heal / shield", True, "+", "#C084FC"),
+    "cleave_ratio": ("Attack Cleave", "basic hit splash", True, "+", "#FF8A4C"),
+    "gold_mult": ("Gold Yield", "from reviews", True, "+", "#F6C85F"),
+    "grit_mult": ("Grit Yield", "from reviews", True, "+", "#FF8A4C"),
+    "insight_mult": ("Insight Yield", "from reviews", True, "+", "#56D4E0"),
+    "salvage_mult": ("Salvage Yield", "from reviews", True, "+", "#C084FC"),
+    "overdue_mult": ("Overdue Salvage", "backlog cards", True, "+", "#C084FC"),
+    "flow_gain_bonus": ("Flow Speed", "review buildup", True, "+", "#6BBF7A"),
+    "shop_discount": ("Outpost Prices", "shop discount", True, "-", "#F6C85F"),
+}
+
+
+def _fmt_relic_effect_val(val: float, is_pct: bool, sign: str = "+") -> str:
+    num = val * 100.0 if is_pct else val
+    rounded = round(num, 1)
+    if abs(rounded - round(rounded)) < 0.05:
+        txt = f"{int(round(rounded))}"
+    else:
+        txt = f"{rounded:.1f}"
+    suffix = "%" if is_pct else ""
+    return f"{sign}{txt}{suffix}"
+
+
+def get_relic_stat_breakdown(relic_id: str, tier: int = 0) -> list[dict[str, Any]]:
+    """Return exact Base -> Current -> Next stat rows for a Relic at a given Temper Tier."""
+    rdef = RELICS.get(relic_id)
+    if rdef is None:
+        return []
+    t = max(0, min(MAX_RELIC_FORGE_TIER, int(tier)))
+    cur_scale = 1.0 + 0.15 * t
+    has_next = t < MAX_RELIC_FORGE_TIER
+    nxt_scale = 1.0 + 0.15 * (t + 1) if has_next else cur_scale
+
+    rows: list[dict[str, Any]] = []
+    for key, base_val in rdef.effects.items():
+        label, scope, is_pct, sign, accent = RELIC_EFFECT_META.get(
+            key, (key.replace("_", " ").title(), "", False, "+", "#CBD5E1")
+        )
+        cur_val = base_val * cur_scale
+        nxt_val = base_val * nxt_scale
+        delta_val = base_val * 0.15
+        rows.append(
+            {
+                "key": key,
+                "label": label,
+                "scope": scope,
+                "is_pct": is_pct,
+                "accent_hex": accent,
+                "base_val": base_val,
+                "cur_val": cur_val,
+                "next_val": nxt_val if has_next else None,
+                "delta_val": delta_val if has_next else None,
+                "base_str": _fmt_relic_effect_val(base_val, is_pct, sign),
+                "cur_str": _fmt_relic_effect_val(cur_val, is_pct, sign),
+                "next_str": _fmt_relic_effect_val(nxt_val, is_pct, sign) if has_next else None,
+                "delta_str": _fmt_relic_effect_val(delta_val, is_pct, sign) if has_next else None,
+                "has_fractional_flat": (not is_pct) and (
+                    abs(cur_val - round(cur_val)) > 1e-4 or (has_next and abs(nxt_val - round(nxt_val)) > 1e-4)
+                ),
+            }
+        )
+    return rows
+
+
+def format_relic_live_tags(relic_id: str, tier: int = 0) -> list[tuple[str, str]]:
+    """Return live scaled (pill_text, accent_hex) tags for a Relic at its current Temper Tier."""
+    rows = get_relic_stat_breakdown(relic_id, tier)
+    if not rows:
+        return []
+    # Collapse Starforged Sextant's 4 identical yield multipliers into one clean "+X% All Yields" chip
+    yield_keys = ("gold_mult", "grit_mult", "insight_mult", "salvage_mult")
+    by_key = {r["key"]: r for r in rows}
+    if all(k in by_key for k in yield_keys) and len({by_key[k]["cur_str"] for k in yield_keys}) == 1:
+        chips: list[tuple[str, str]] = []
+        for r in rows:
+            if r["key"] in yield_keys:
+                continue
+            chips.append((f"{r['cur_str']} {r['label']}", r["accent_hex"]))
+        chips.append((f"{by_key['gold_mult']['cur_str']} All Yields", "#F6C85F"))
+        return chips
+    return [(f"{r['cur_str']} {r['label']}", r["accent_hex"]) for r in rows]

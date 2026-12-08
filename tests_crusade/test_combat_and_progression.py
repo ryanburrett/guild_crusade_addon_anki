@@ -20,6 +20,8 @@ from guild_crusade.engine.content import (
     compute_party_combat_rating,
     district_upgrade_cost,
     eternal_spire_cost,
+    format_relic_live_tags,
+    get_relic_stat_breakdown,
     hero_promotion_cost,
     summarize_expedition_relic_buffs,
 )
@@ -650,6 +652,70 @@ class TestCombatAndProgression(unittest.TestCase):
         labels = [ev["label"] for ev in rep["events"]]
         self.assertTrue(any("Beacon Mend" in l for l in labels))
         self.assertTrue(any("Radiant Smite" in l for l in labels))
+
+    def test_relic_stat_breakdown_and_live_tempered_tags(self) -> None:
+        # Flat combat relic (Whetstone Charm +2 ATK) at T0 -> T1 and T5 (max)
+        rows_t0 = get_relic_stat_breakdown("whetstone_charm", 0)
+        self.assertEqual(len(rows_t0), 1)
+        self.assertEqual(rows_t0[0]["base_str"], "+2")
+        self.assertEqual(rows_t0[0]["cur_str"], "+2")
+        self.assertEqual(rows_t0[0]["next_str"], "+2.3")
+        self.assertEqual(rows_t0[0]["delta_str"], "+0.3")
+        self.assertTrue(rows_t0[0]["has_fractional_flat"])
+
+        rows_max = get_relic_stat_breakdown("whetstone_charm", MAX_RELIC_FORGE_TIER)
+        self.assertEqual(rows_max[0]["cur_str"], "+3.5")
+        self.assertIsNone(rows_max[0]["next_str"])
+
+        # Negative shop discount + percentage yield (Gilded Vault Ledger at T2 = 1.30x)
+        tags_vl = [t for t, _ in format_relic_live_tags("vault_ledger", 2)]
+        self.assertIn("+41.6% Gold Yield", tags_vl)
+        self.assertIn("-23.4% Outpost Prices", tags_vl)
+
+        # Mythic Starforged Sextant collapses 4 identical yield multipliers cleanly at T4 (1.60x)
+        tags_sx = [t for t, _ in format_relic_live_tags("starforged_sextant", 4)]
+        self.assertIn("+9.6 Hero ATK", tags_sx)
+        self.assertIn("+12.8% Crit Chance", tags_sx)
+        self.assertIn("+40% All Yields", tags_sx)
+
+    def test_defeat_protects_small_relic_packs_and_tiebreaks_by_forge_tier(self) -> None:
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+
+        # Pack of 2 Relics -> 100% protected on defeat (min 2 kept, 0 dismantled, baseline +45 I / +40 S)
+        state.continent.expedition_relics = ["whetstone_charm", "brass_compass"]
+        debug_launch_test_battle(state, cfg, is_boss=True, force_defeat=True)
+        assert state.active_node_offer is not None
+        self.assertEqual(state.active_node_offer["kind"], "region_defeat")
+        self.assertEqual(len(state.continent.expedition_relics), 2)
+        self.assertEqual(state.active_node_offer["dismantled_relics"], [])
+        self.assertEqual(state.active_node_offer["lessons_insight"], 45)
+        self.assertEqual(state.active_node_offer["lessons_salvage"], 40)
+
+        # Pack of 5 Relics -> keeps ceil(5/2) = 3; among 3 commons, higher Forge Temper Tier wins!
+        state.active_node_offer = None
+        state.continent.expedition_relics = [
+            "whetstone_charm",   # common T0
+            "iron_pauldron",     # common T4 -> kept over T0 commons!
+            "starforged_sextant",  # mythic -> kept #1
+            "aether_furnace",    # rare -> kept #2
+            "brass_compass",     # common T0
+        ]
+        state.citadel.forged_relic_levels = {"iron_pauldron": 4, "whetstone_charm": 1}
+        debug_launch_test_battle(state, cfg, is_boss=True, force_defeat=True)
+        assert state.active_node_offer is not None
+        self.assertEqual(
+            state.continent.expedition_relics,
+            ["starforged_sextant", "aether_furnace", "iron_pauldron"],
+        )
+        self.assertEqual(
+            state.active_node_offer["dismantled_relics"],
+            ["whetstone_charm", "brass_compass"],
+        )
+        # Dismantled relic's permanent Forge Tier stays untouched!
+        self.assertEqual(state.citadel.forged_relic_levels["whetstone_charm"], 1)
 
 
 if __name__ == "__main__":

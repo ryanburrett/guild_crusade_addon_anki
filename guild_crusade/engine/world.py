@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import random
 import time
 from typing import Any, Optional
@@ -849,16 +850,38 @@ def _trigger_region_checkpoint_reset(
     cause_title: str,
     battle_replay: dict[str, Any],
 ) -> None:
-    """Reset ONLY the current Region on defeat; dismantle Relics into Insight & Salvage."""
+    """Reset ONLY the current Region on defeat.
+
+    Keep the top 50% highest-rarity Expedition Relics (rounded up, minimum 2, tie-broken by
+    highest Forge Temper Tier), dismantle the remaining lower-rarity Relics into Insight & Salvage,
+    and keep 100% of Citadel Relic Forge Temper Tiers, Blueprints, Hero Ranks, and earlier Regions.
+    """
     assert state.continent is not None
     cont = state.continent
     state.total_region_resets += 1
     cont.resets_in_continent += 1
 
-    dismantled_count = len(cont.expedition_relics)
+    rarity_order = {"mythic": 3, "rare": 2, "uncommon": 1, "common": 0}
+    forged = state.citadel.forged_relic_levels
+    indexed = [
+        (idx, rid) for idx, rid in enumerate(cont.expedition_relics) if rid in RELICS
+    ]
+    indexed.sort(
+        key=lambda pair: (
+            -rarity_order.get(RELICS[pair[1]].rarity, 0),
+            -int(forged.get(pair[1], 0)),
+            pair[0],
+        )
+    )
+    total_carried = len(indexed)
+    keep_count = min(total_carried, max(2, math.ceil(total_carried / 2))) if total_carried > 0 else 0
+    kept_relics = [rid for _, rid in indexed[:keep_count]]
+    dismantled_relics = [rid for _, rid in indexed[keep_count:]]
+
+    dismantled_count = len(dismantled_relics)
     lessons_insight = max(45, dismantled_count * 35)
     lessons_salvage = max(40, dismantled_count * 30)
-    cont.expedition_relics = []
+    cont.expedition_relics = kept_relics
     state.resources.add(ResourceBundle(insight=float(lessons_insight), salvage=float(lessons_salvage)))
 
     new_reset_count = cont.region.reset_count + 1
@@ -875,18 +898,36 @@ def _trigger_region_checkpoint_reset(
     )
     sync_hero_hp_map(state, full_heal=True)
 
+    if total_carried == 0:
+        relic_summary = f"No Expedition Relics carried — received +{lessons_insight} Insight & +{lessons_salvage} Salvage recovery lessons."
+    elif dismantled_count == 0:
+        relic_summary = (
+            f"All {len(kept_relics)} carried Relic(s) were protected and KEPT! "
+            f"Received +{lessons_insight} Insight & +{lessons_salvage} Salvage."
+        )
+    else:
+        relic_summary = (
+            f"Kept top {len(kept_relics)} highest-rarity Relic(s); dismantled {dismantled_count} into "
+            f"+{lessons_insight} Insight & +{lessons_salvage} Salvage."
+        )
+
     state.active_node_offer = {
         "node_id": cont.region.current_node_id,
         "kind": "region_defeat",
         "title": f"Expedition Repelled — {cause_title}",
         "subtitle": (
-            f"Your squad fell! Region {cont.region_index + 1} has reset to a fresh route "
-            f"(earlier Regions & your Citadel remain 100% intact). "
-            f"{dismantled_count} Relic(s) dismantled into +{lessons_insight} Insight & +{lessons_salvage} Salvage."
+            f"Only Region {cont.region_index + 1} of Continent {cont.number} refreshed to a new route "
+            f"(earlier Regions, Citadel & Forge Temper Tiers are 100% safe). {relic_summary}"
         ),
         "battle_replay": battle_replay,
         "lessons_insight": lessons_insight,
         "lessons_salvage": lessons_salvage,
+        "kept_relics": kept_relics,
+        "dismantled_relics": dismantled_relics,
+        "kept_count": len(kept_relics),
+        "dismantled_count": dismantled_count,
+        "region_number": cont.region_index + 1,
+        "continent_number": cont.number,
     }
 
 

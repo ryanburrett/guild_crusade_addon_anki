@@ -47,7 +47,9 @@ from ..engine.content import (
     compute_party_combat_rating,
     district_upgrade_cost,
     eternal_spire_cost,
+    format_relic_live_tags,
     get_biome_by_id,
+    get_relic_stat_breakdown,
     hero_promotion_cost,
     relic_temper_cost,
     summarize_expedition_relic_buffs,
@@ -883,12 +885,23 @@ class CampfireDialog(QDialog):
     ) -> QFrame:
         rdef = RELICS[relic_id]
         rcol = RARITY_COLORS.get(rdef.rarity, "#CBD5E1")
+        cit = self._state.citadel
+        tier = int(cit.forged_relic_levels.get(relic_id, 0))
+        discovered = set(cit.discovered_relics)
+        if self._state.continent is not None:
+            discovered.update(self._state.continent.expedition_relics)
+        is_new_bp = relic_id not in discovered
+        live_tags = format_relic_live_tags(relic_id, tier)
+
         card = QFrame()
         card.setProperty("class", "gameCard")
+        tier_tip = f" • Tempered Tier {tier} (+{tier * 15}%)" if tier > 0 else ""
         card.setToolTip(
-            f"{rdef.name} [{rdef.rarity.title()} Relic]\n"
-            + " • ".join(rdef.stat_tags)
-            + f"\n{rdef.description}"
+            f"{rdef.name} [{rdef.rarity.title()} Relic{tier_tip}]\n"
+            + " • ".join(t for t, _ in live_tags)
+            + f"\n{rdef.description}\n\n"
+            + "Carried across Regions 1–5 of this Continent. On defeat: top 50% highest-rarity Relics (min 2) are KEPT; "
+            + "remaining Relics dismantle into Insight & Salvage. Forge Temper Tiers are 100% permanent."
         )
         lay = QHBoxLayout(card)
         lay.setContentsMargins(8, 8, 8, 8)
@@ -900,14 +913,22 @@ class CampfireDialog(QDialog):
 
         mid = QVBoxLayout()
         mid.setSpacing(3)
+        trow = QHBoxLayout()
+        trow.setSpacing(5)
         title = QLabel(rdef.name)
         title.setStyleSheet(f"font-weight: 800; font-size: 12px; color: {rcol};")
-        mid.addWidget(title)
+        trow.addWidget(title)
+        if tier > 0:
+            trow.addWidget(_make_pill(f"Tier {tier} (+{tier * 15}%)", "#6BBF7A"))
+        elif is_new_bp:
+            trow.addWidget(_make_pill("NEW FORGE BP", "#56D4E0"))
+        trow.addStretch(1)
+        mid.addLayout(trow)
 
         pills = QHBoxLayout()
         pills.setSpacing(4)
-        for tag in rdef.stat_tags[:3]:
-            pills.addWidget(_make_pill(tag, rcol))
+        for tag_txt, tag_col in live_tags[:3]:
+            pills.addWidget(_make_pill(tag_txt, tag_col if tier > 0 else rcol))
         pills.addStretch(1)
         mid.addLayout(pills)
         lay.addLayout(mid, 1)
@@ -1053,6 +1074,14 @@ class CampfireDialog(QDialog):
             rh.setStyleSheet("font-weight: 800; font-size: 12px; color: #E2E8F0; margin-top: 4px;")
             self._decision_layout.addWidget(rh)
 
+            r_rule = QLabel(
+                "Carried across Regions 1–5 • On defeat: top 50% highest-rarity (min 2) are KEPT; "
+                "rest dismantle into Insight & Salvage • Forge Temper Tiers never reset."
+            )
+            r_rule.setWordWrap(True)
+            r_rule.setStyleSheet("font-size: 10px; color: #94A3B8; margin-bottom: 2px;")
+            self._decision_layout.addWidget(r_rule)
+
             if buff_chips:
                 buff_box = QFrame()
                 buff_box.setProperty("class", "gameCard")
@@ -1074,6 +1103,7 @@ class CampfireDialog(QDialog):
                     if rdef is None:
                         continue
                     is_sel = rid == self._selected_expedition_relic_id
+                    r_tier = int(st.citadel.forged_relic_levels.get(rid, 0))
                     rcol = "#56D4E0" if is_sel else RARITY_COLORS.get(rdef.rarity, "#CBD5E1")
                     slot = _ClickableCard(on_click=lambda r=rid: self._select_expedition_relic(r))
                     slot.setStyleSheet(
@@ -1084,15 +1114,18 @@ class CampfireDialog(QDialog):
                     slay.setContentsMargins(3, 3, 3, 3)
                     ic = QLabel()
                     ic.setPixmap(load_pixmap("relics", rid, 44, 44, border_radius=6))
-                    ic.setToolTip(f"{rdef.name} [{rdef.rarity.title()}] — Click to inspect")
+                    tier_str = f" Tier {r_tier} (+{r_tier * 15}%)" if r_tier > 0 else ""
+                    ic.setToolTip(f"{rdef.name} [{rdef.rarity.title()}{tier_str}] — Click to inspect")
                     slay.addWidget(ic, alignment=Qt.AlignmentFlag.AlignCenter)
                     belt.addWidget(slot, idx // 7, idx % 7)
                 self._decision_layout.addLayout(belt)
 
-                # Plain-English Clickable Relic Inspector Card
+                # Plain-English Clickable Relic Inspector Card (showing live Tempered stats!)
                 sel_def = RELICS.get(self._selected_expedition_relic_id or "")
                 if sel_def is not None:
                     scol = RARITY_COLORS.get(sel_def.rarity, "#CBD5E1")
+                    sel_tier = int(st.citadel.forged_relic_levels.get(sel_def.relic_id, 0))
+                    sel_tags = format_relic_live_tags(sel_def.relic_id, sel_tier)
                     insp = QFrame()
                     insp.setProperty("class", "gameCardSelected")
                     il = QHBoxLayout(insp)
@@ -1108,11 +1141,19 @@ class CampfireDialog(QDialog):
                     inm.setStyleSheet(f"font-weight: 800; font-size: 12px; color: {scol};")
                     ih.addWidget(inm)
                     ih.addWidget(_make_pill(sel_def.rarity.upper(), scol))
+                    if sel_tier > 0:
+                        ih.addWidget(_make_pill(f"Tier {sel_tier} (+{sel_tier * 15}%)", "#6BBF7A"))
                     ih.addStretch(1)
                     icol.addLayout(ih)
+                    trow = QHBoxLayout()
+                    trow.setSpacing(4)
+                    for t_txt, t_col in sel_tags:
+                        trow.addWidget(_make_pill(t_txt, t_col))
+                    trow.addStretch(1)
+                    icol.addLayout(trow)
                     idesc = QLabel(sel_def.description)
                     idesc.setWordWrap(True)
-                    idesc.setStyleSheet("color: #E2E8F0; font-size: 11px;")
+                    idesc.setStyleSheet("color: #CBD5E1; font-size: 11px;")
                     icol.addWidget(idesc)
                     il.addLayout(icol, 1)
                     self._decision_layout.addWidget(insp)
@@ -1331,6 +1372,104 @@ class CampfireDialog(QDialog):
             haul.addWidget(_make_pill("♥ Squad Healed 100%", "#6BBF7A"))
             haul.addStretch(1)
             self._decision_layout.addLayout(haul)
+
+            # Explicit Post-Defeat Relic & Checkpoint Report
+            report = QFrame()
+            report.setProperty("class", "gameCard")
+            rlay = QVBoxLayout(report)
+            rlay.setContentsMargins(10, 9, 10, 9)
+            rlay.setSpacing(6)
+
+            rep_hdr = QLabel("POST-DEFEAT REPORT — WHAT HAPPENED TO YOUR RELICS & PROGRESS")
+            rep_hdr.setStyleSheet("font-size: 11px; font-weight: 800; color: #F6C85F; letter-spacing: 0.4px;")
+            rlay.addWidget(rep_hdr)
+
+            kept_ids = [r for r in offer.get("kept_relics", []) if r in RELICS]
+            dism_ids = [r for r in offer.get("dismantled_relics", []) if r in RELICS]
+            reg_num = int(offer.get("region_number", (cont.region_index + 1) if cont else 1))
+            cont_num = int(offer.get("continent_number", cont.number if cont else 1))
+
+            # 1. Kept Expedition Relics (Top 50% Highest Rarity, min 2)
+            kept_hdr = QLabel(f"🛡 KEPT IN EXPEDITION PACK ({len(kept_ids)}) — Top 50% Highest Rarity (min 2):")
+            kept_hdr.setStyleSheet("font-size: 11px; font-weight: 800; color: #6BBF7A;")
+            rlay.addWidget(kept_hdr)
+            if kept_ids:
+                kgrid = QGridLayout()
+                kgrid.setSpacing(5)
+                for idx, rid in enumerate(kept_ids):
+                    rdef = RELICS[rid]
+                    rcol = RARITY_COLORS.get(rdef.rarity, "#CBD5E1")
+                    rtier = int(st.citadel.forged_relic_levels.get(rid, 0))
+                    chip = QFrame()
+                    chip.setStyleSheet(f"background: #14221C; border: 1px solid {rcol}; border-radius: 6px;")
+                    chl = QHBoxLayout(chip)
+                    chl.setContentsMargins(5, 3, 6, 3)
+                    chl.setSpacing(5)
+                    cic = QLabel()
+                    cic.setPixmap(load_pixmap("relics", rid, 22, 22, border_radius=4))
+                    chl.addWidget(cic)
+                    t_sfx = f" (T{rtier})" if rtier > 0 else ""
+                    clbl = QLabel(f"{rdef.name}{t_sfx}")
+                    clbl.setStyleSheet(f"font-size: 10.5px; font-weight: 700; color: {rcol};")
+                    chl.addWidget(clbl)
+                    kgrid.addWidget(chip, idx // 2, idx % 2)
+                rlay.addLayout(kgrid)
+            else:
+                k_none = QLabel("No Expedition Relics were carried in your pack.")
+                k_none.setStyleSheet("font-size: 11px; color: #94A3B8;")
+                rlay.addWidget(k_none)
+
+            # 2. Dismantled Expedition Relics
+            dism_hdr = QLabel(
+                f"⚒ DISMANTLED INTO LOOT ({len(dism_ids)}) — +35 Insight & +30 Salvage each (min +45/+40):"
+            )
+            dism_hdr.setWordWrap(True)
+            dism_hdr.setStyleSheet("font-size: 11px; font-weight: 800; color: #C084FC; margin-top: 2px;")
+            rlay.addWidget(dism_hdr)
+            if dism_ids:
+                dgrid = QGridLayout()
+                dgrid.setSpacing(5)
+                for idx, rid in enumerate(dism_ids):
+                    rdef = RELICS[rid]
+                    rcol = RARITY_COLORS.get(rdef.rarity, "#CBD5E1")
+                    rtier = int(st.citadel.forged_relic_levels.get(rid, 0))
+                    chip = QFrame()
+                    chip.setStyleSheet("background: #1F1729; border: 1px solid #6B4E8A; border-radius: 6px;")
+                    chl = QHBoxLayout(chip)
+                    chl.setContentsMargins(5, 3, 6, 3)
+                    chl.setSpacing(5)
+                    cic = QLabel()
+                    cic.setPixmap(load_pixmap("relics", rid, 22, 22, border_radius=4))
+                    chl.addWidget(cic)
+                    t_sfx = f" (T{rtier} Forge Kept)" if rtier > 0 else ""
+                    clbl = QLabel(f"{rdef.name}{t_sfx}")
+                    clbl.setStyleSheet("font-size: 10.5px; font-weight: 600; color: #CBD5E1;")
+                    chl.addWidget(clbl)
+                    dgrid.addWidget(chip, idx // 2, idx % 2)
+                rlay.addLayout(dgrid)
+            else:
+                d_none = QLabel(
+                    "None dismantled — packs of 2 or fewer Relics are 100% protected on defeat! "
+                    "You still received the baseline Recovery Bonus (+45 Insight, +40 Salvage)."
+                )
+                d_none.setWordWrap(True)
+                d_none.setStyleSheet("font-size: 11px; color: #CBD5E1;")
+                rlay.addWidget(d_none)
+
+            # 3. Permanently Safe Reassurance Checklist
+            safe_lbl = QLabel(
+                f"✓ PERMANENTLY SAFE (NEVER RESET ON DEATH):\n"
+                f"  • All Relic Forge Temper Tiers (T0–T5) & Discovered Blueprints stay unlocked forever.\n"
+                f"  • Only Region {reg_num} of Continent {cont_num} refreshed — earlier conquered Regions stay cleared.\n"
+                f"  • All Hero Ranks, Citadel Districts, Great Wonders, Eternal Spire & Mythic Heirlooms are 100% intact."
+            )
+            safe_lbl.setWordWrap(True)
+            safe_lbl.setStyleSheet(
+                "font-size: 10.5px; color: #A7F3D0; background: #10241D; "
+                "border: 1px solid #2A5C48; border-radius: 6px; padding: 6px 8px; margin-top: 2px;"
+            )
+            rlay.addWidget(safe_lbl)
+            self._decision_layout.addWidget(report)
 
             cit_btn = QPushButton("🏰 Open Citadel && Upgrade Squad →")
             cit_btn.setObjectName("primaryBtn")
@@ -1810,9 +1949,16 @@ class CampfireDialog(QDialog):
             top_r.addStretch(1)
             mc.addLayout(top_r)
 
+            stat_row = QHBoxLayout()
+            stat_row.setSpacing(4)
+            for t_txt, t_col in format_relic_live_tags(rid, tier)[:3]:
+                stat_row.addWidget(_make_pill(t_txt, t_col))
+            stat_row.addStretch(1)
+            mc.addLayout(stat_row)
+
             desc = QLabel(rdef.description)
             desc.setWordWrap(True)
-            desc.setStyleSheet("font-size: 11px; color: #94A3B8;")
+            desc.setStyleSheet("font-size: 10.5px; color: #94A3B8;")
             mc.addWidget(desc)
             cl.addLayout(mc, 1)
             self._citadel_left_layout.addWidget(card)
@@ -1822,9 +1968,9 @@ class CampfireDialog(QDialog):
     def _render_relic_forge_inspector(self) -> None:
         st = self._state
         cit = st.citadel
+        equipped = set(st.continent.expedition_relics) if st.continent else set()
         discovered = set(cit.discovered_relics)
-        if st.continent is not None:
-            discovered.update(st.continent.expedition_relics)
+        discovered.update(equipped)
 
         rid = self._selected_forge_relic_id
         if rid not in RELICS or rid not in discovered:
@@ -1838,6 +1984,7 @@ class CampfireDialog(QDialog):
         rdef = RELICS[rid]
         rcol = RARITY_COLORS.get(rdef.rarity, "#CBD5E1")
         tier = int(cit.forged_relic_levels.get(rid, 0))
+        is_eq = rid in equipped
 
         top = QHBoxLayout()
         art = QLabel()
@@ -1858,26 +2005,95 @@ class CampfireDialog(QDialog):
         top.addLayout(mc, 1)
         self._citadel_inspector_layout.addLayout(top)
 
+        # Detailed Stat-by-Stat Base -> Current -> Next Upgrade Breakdown Table
+        rows = get_relic_stat_breakdown(rid, tier)
         cur_mult = 100 + tier * 15
         nxt_mult = 100 + min(MAX_RELIC_FORGE_TIER, tier + 1) * 15
+        has_next = tier < MAX_RELIC_FORGE_TIER
+
         box = QFrame()
         box.setProperty("class", "gameCard")
         gl = QGridLayout(box)
         gl.setContentsMargins(10, 8, 10, 8)
         gl.setSpacing(6)
-        gl.addWidget(QLabel("Permanent Power Scale"), 0, 0)
-        cl = QLabel(f"{cur_mult}%")
-        cl.setStyleSheet("font-weight: 700; color: #F8FAFC;")
-        gl.addWidget(cl, 0, 1)
-        if tier < MAX_RELIC_FORGE_TIER:
-            nl = QLabel(f"→  {nxt_mult}% (+15%)")
-            nl.setStyleSheet("font-weight: 800; color: #6BBF7A;")
-            gl.addWidget(nl, 0, 2)
+
+        hdrs = ["Stat Effect", "Base (T0)", f"Now (T{tier})"]
+        if has_next:
+            hdrs.append(f"Next (T{tier + 1})")
+        for col_i, htxt in enumerate(hdrs):
+            hlbl = QLabel(htxt)
+            hlbl.setStyleSheet("font-size: 10px; font-weight: 800; color: #94A3B8;")
+            gl.addWidget(hlbl, 0, col_i)
+
+        any_frac_flat = False
+        for r_i, row in enumerate(rows, start=1):
+            if row["has_fractional_flat"]:
+                any_frac_flat = True
+            scope_sfx = f" ({row['scope']})" if row["scope"] else ""
+            sl = QLabel(f"{row['label']}{scope_sfx}")
+            sl.setStyleSheet("font-size: 11px; color: #E2E8F0; font-weight: 600;")
+            gl.addWidget(sl, r_i, 0)
+
+            bl = QLabel(row["base_str"])
+            bl.setStyleSheet("font-size: 11px; color: #94A3B8;")
+            gl.addWidget(bl, r_i, 1)
+
+            cl = QLabel(row["cur_str"])
+            cl.setStyleSheet(f"font-size: 11.5px; font-weight: 800; color: {row['accent_hex']};")
+            gl.addWidget(cl, r_i, 2)
+
+            if has_next and row["next_str"] is not None:
+                nl = QLabel(f"→ {row['next_str']} ({row['delta_str']})")
+                nl.setStyleSheet("font-size: 11.5px; font-weight: 800; color: #6BBF7A;")
+                gl.addWidget(nl, r_i, 3)
+
+        scale_row = len(rows) + 1
+        ml = QLabel("Power Multiplier")
+        ml.setStyleSheet("font-size: 10.5px; color: #94A3B8; font-weight: 700;")
+        gl.addWidget(ml, scale_row, 0)
+        mbase = QLabel("100%")
+        mbase.setStyleSheet("font-size: 10.5px; color: #94A3B8;")
+        gl.addWidget(mbase, scale_row, 1)
+        mcur = QLabel(f"{cur_mult}%")
+        mcur.setStyleSheet("font-size: 10.5px; font-weight: 700; color: #F8FAFC;")
+        gl.addWidget(mcur, scale_row, 2)
+        if has_next:
+            mnxt = QLabel(f"→ {nxt_mult}% (+15%)")
+            mnxt.setStyleSheet("font-size: 10.5px; font-weight: 800; color: #6BBF7A;")
+            gl.addWidget(mnxt, scale_row, 3)
         self._citadel_inspector_layout.addWidget(box)
 
-        note = QLabel("Tempered Relic tiers persist forever across ALL future Continents whenever you equip this Relic.")
+        if any_frac_flat:
+            frac_note = QLabel(
+                "Note: Fractional flat bonuses (e.g. +2.3 ATK) sum across all equipped Relics before rounding to whole hero stats."
+            )
+            frac_note.setWordWrap(True)
+            frac_note.setStyleSheet("font-size: 10px; color: #94A3B8;")
+            self._citadel_inspector_layout.addWidget(frac_note)
+
+        # Active vs Blueprint status clarity
+        status_banner = QLabel(
+            "✓ CURRENTLY EQUIPPED — Tempering immediately boosts your active squad stats on this Expedition right now."
+            if is_eq
+            else "📦 PERMANENT BLUEPRINT — Not in your current pack; tempering permanently boosts this Relic's base stats every time you draft or buy it."
+        )
+        status_banner.setWordWrap(True)
+        status_banner.setStyleSheet(
+            "font-size: 10.5px; font-weight: 600; padding: 6px 8px; border-radius: 6px; "
+            + (
+                "color: #FDE68A; background: #262012; border: 1px solid #8A6D2F;"
+                if is_eq
+                else "color: #BAE6FD; background: #12212E; border: 1px solid #2A5B7A;"
+            )
+        )
+        self._citadel_inspector_layout.addWidget(status_banner)
+
+        note = QLabel(
+            "Lifecycle Rule: Relic Forge Temper Tiers NEVER reset. On defeat, your top 50% highest-rarity Expedition Relics (min 2) "
+            "are kept and the rest dismantle into Insight & Salvage — re-acquiring any dismantled Relic equips it at its permanent Temper Tier."
+        )
         note.setWordWrap(True)
-        note.setStyleSheet("font-size: 11px; color: #94A3B8;")
+        note.setStyleSheet("font-size: 10.5px; color: #94A3B8;")
         self._citadel_inspector_layout.addWidget(note)
 
         if tier < MAX_RELIC_FORGE_TIER:

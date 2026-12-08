@@ -160,10 +160,17 @@ class TestWorldAndPersistence(unittest.TestCase):
         ensure_campaign_initialized(state, cfg)
         assert state.continent is not None
 
-        # Simulate already being in Region 2 (index 1) with 2 Relics and low HP right before Boss
+        # Simulate already being in Region 2 (index 1) with 4 mixed-rarity Relics and low HP right before Boss
         state.continent.region_index = 1
         state.continent.region = generate_region_map(1, 1, state.continent.seed)
-        state.continent.expedition_relics = ["brass_compass", "iron_pauldron"]
+        state.continent.expedition_relics = [
+            "brass_compass",      # common
+            "aether_furnace",     # rare (kept #1)
+            "iron_pauldron",      # common
+            "guild_banner",       # uncommon (kept #2)
+        ]
+        state.citadel.discovered_relics = list(state.continent.expedition_relics)
+        state.citadel.forged_relic_levels = {"brass_compass": 2, "aether_furnace": 1}
         state.citadel.districts["observatory"] = 3
 
         boss_node = next(n for n in state.continent.region.nodes.values() if n.kind == "boss")
@@ -190,11 +197,18 @@ class TestWorldAndPersistence(unittest.TestCase):
         self.assertEqual(state.continent.region_index, 1)
         self.assertEqual(state.continent.region.current_node_id, "n_0_1")
         self.assertEqual(state.continent.region.reset_count, 1)
-        self.assertEqual(state.continent.expedition_relics, [])
+        # Top 50% highest-rarity Relics (aether_furnace + guild_banner) KEPT; bottom 2 commons dismantled!
+        self.assertEqual(state.continent.expedition_relics, ["aether_furnace", "guild_banner"])
+        self.assertEqual(state.active_node_offer["kept_relics"], ["aether_furnace", "guild_banner"])
+        self.assertEqual(state.active_node_offer["dismantled_relics"], ["brass_compass", "iron_pauldron"])
+        # Relic Forge Temper Tiers & discovered blueprints are 100% permanent across death!
+        self.assertEqual(state.citadel.forged_relic_levels.get("brass_compass"), 2)
+        self.assertEqual(state.citadel.forged_relic_levels.get("aether_furnace"), 1)
+        self.assertIn("brass_compass", state.citadel.discovered_relics)
         self.assertEqual(state.continent.party_hp, state.continent.party_max_hp)
         self.assertEqual(state.citadel.districts["observatory"], 3)
-        self.assertGreaterEqual(state.resources.insight, 70.0)  # 2 relics * 35 Insight
-        self.assertGreaterEqual(state.resources.salvage, 60.0)  # 2 relics * 30 Salvage
+        self.assertGreaterEqual(state.resources.insight, 70.0)  # 2 dismantled relics * 35 Insight
+        self.assertGreaterEqual(state.resources.salvage, 60.0)  # 2 dismantled relics * 30 Salvage
 
         ok_res, _ = resolve_node_choice(state, "continue", cfg)
         self.assertTrue(ok_res)

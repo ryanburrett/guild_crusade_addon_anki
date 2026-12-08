@@ -29,7 +29,7 @@ Open the **Campfire & Grand Atlas** modal anytime (`Ctrl+Shift+G` or click **Tur
 - **Multi-Enemy Formations:** Battle **3-Enemy Packs**, **5-Enemy Swarms**, **Elite Duos**, **Solo Titans**, **Boss + 2 Escorts**, and **Twin Bosses** (where slaying one Twin triggers **Avenging Fury `+20% ATK`** on the survivor).
 - **Situational & Comp-Aware Enemy AI:** Six enemy archetypes (*Raider*, *Brute*, *Marksman*, *Hex-Shaman*, *Stalker*, *Boss Guard*) act in tactical role order — Guards shield wounded/Marked allies, Hex-Shamans cleanse heavy Venom or cast `-20% Heal` Bog Hex, Marksmen snipe backliners or fire armor-piercing Bodkin Shots into Taunt, Raiders sunder shields, and Stalkers pounce on wounded Heroes.
 - **Interactive Battle Arena:** Full-stage dark painted & SVG arena with saved `1× / 2× / 4×` playback speed, scrollable color-coded **Action Log**, MVP stats strip, stage status badges, and keyboard shortcuts (`Space` Play/Pause, `1/2/4` Speed, `S` Skip, `R` Replay, `Enter` Continue).
-- **Region Checkpoint Reset:** Defeat resets only the current Region, dismantling temporary Expedition Relics into bonus Insight & Salvage while preserving 100% of your Citadel, Hero Ranks, Heirlooms, and Continent progress.
+- **Region Checkpoint Reset:** Defeat resets only the current Region, **keeping your top 50% highest-rarity Expedition Relics (minimum 2)** while dismantling the rest into bonus Insight & Salvage — and preserving 100% of your Citadel, Relic Forge Temper Tiers, Hero Ranks, Heirlooms, and earlier conquered Regions.
 
 ---
 
