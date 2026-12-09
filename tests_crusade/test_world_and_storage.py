@@ -1783,6 +1783,61 @@ class TestWorldAndPersistence(unittest.TestCase):
         camp_src = (ui_dir / "campfire_dialog.py").read_text(encoding="utf-8")
         self.assertIn("_dbg_ultimates_debuffs_battle", camp_src)
 
+    def test_phase1_relic_dismantle_banish_rarity_and_turn_pip_badges(self) -> None:
+        from guild_crusade.engine.world import _generate_outpost_slots
+        from guild_crusade.engine.content import relic_dismantle_payout
+
+        cfg = AddonConfig()
+        state = CampaignState(banked_turns=5)
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+
+        # 1. Skirmish & Boss Relic dismantle action works cleanly, grants rarity-scaled Insight + Salvage, and discovers Blueprint
+        state.citadel.discovered_relics.clear()
+        state.resources.insight = 0.0
+        state.resources.salvage = 0.0
+        target_rid = "aether_furnace"  # rare
+        exp_ins, exp_sal = relic_dismantle_payout(target_rid, ascension=state.continent.ascension)
+        state.active_node_offer = {
+            "node_id": "n_1_0",
+            "kind": "skirmish",
+            "draft_relics": [target_rid],
+            "spoils_choices": [],
+            "skip_salvage_bonus": exp_sal,
+        }
+        ok, msg = resolve_node_choice(state, f"draft:{target_rid}:dismantle", cfg)
+        self.assertTrue(ok, msg)
+        self.assertEqual(int(state.resources.insight), exp_ins)
+        self.assertEqual(int(state.resources.salvage), exp_sal)
+        self.assertIn(target_rid, state.citadel.discovered_relics)
+        self.assertNotIn(target_rid, state.continent.expedition_relics)
+
+        # 2. Wheel Banish Seal Outpost frequency is rare (~9-15% per Outpost across 800 rolls, down from ~34%)
+        state.continent.expedition_relics = ["whetstone_charm"]
+        state.continent.wheel_banishes = 0
+        banish_hits = 0
+        trials = 800
+        for s in range(trials):
+            slots = _generate_outpost_slots(state, rng_seed=5000 + s * 17, discount=0.0, count=3)
+            if any(sl.get("slot_type") == "banish" for sl in slots):
+                banish_hits += 1
+        rate = banish_hits / float(trials)
+        self.assertGreaterEqual(rate, 0.05, f"Banish Seal too rare: {rate:.3f}")
+        self.assertLessEqual(rate, 0.18, f"Banish Seal still too common: {rate:.3f}")
+
+        # 3. UI verification: Skirmish & Boss Relic Dismantle cards wired + Turn-pip badges replace cramped 'r' suffix
+        ui_dir = Path(__file__).resolve().parents[1] / "guild_crusade" / "ui"
+        camp_src = (ui_dir / "campfire_dialog.py").read_text(encoding="utf-8")
+        self.assertIn("DISMANTLE RELIC • KEEP BLUEPRINT", camp_src)
+        self.assertIn("draft:{r_}:dismantle", camp_src)
+
+        arena_src = (ui_dir / "battle_arena.py").read_text(encoding="utf-8")
+        self.assertIn("rounds: int = 0", arena_src)
+        self.assertIn("stacks: int = 0", arena_src)
+        self.assertNotIn('f"{tr}r"', arena_src)
+        self.assertNotIn('f"{hr}r"', arena_src)
+        self.assertNotIn('f"{mr}r"', arena_src)
+
 
 if __name__ == "__main__":
     unittest.main()

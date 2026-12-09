@@ -1660,7 +1660,7 @@ def _generate_outpost_slots(
     if equipped:
         cat_weights_base.append(("forgemaster", 12.0))
     if int(getattr(cont, "wheel_banishes", 0)) < MAX_WHEEL_BANISHES:
-        cat_weights_base.append(("banish", 13.0))
+        cat_weights_base.append(("banish", 3.8))
 
     for _ in range(count):
         cats = [c for c, _ in cat_weights_base]
@@ -2257,7 +2257,11 @@ def enter_map_node(
         fb_var, fb_rich = _roll_variance(rng)
         fb_grit = max(10, round(32 * spoils_scale * fb_var))
         skip_var, _ = _roll_variance(rng)
-        skip_salvage = max(20, round(35 * skip_var))
+        if bonus_relic_ids:
+            _, skip_sal_base = relic_dismantle_payout(bonus_relic_ids[0], ascension=state.continent.ascension)
+            skip_salvage = max(20, int(skip_sal_base))
+        else:
+            skip_salvage = max(20, round(35 * spoils_scale * skip_var))
 
         spoils_choices = [
             {

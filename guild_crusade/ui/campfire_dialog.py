@@ -483,7 +483,10 @@ def _build_chronicle_event_details(
             parts = action_id.split(":")
             rid = parts[1] if len(parts) > 1 else ""
             if rid in RELICS:
-                details["choice_label"] = f"Relic: {RELICS[rid].name} ({RELICS[rid].rarity.title()})"
+                if action_id.endswith(":dismantle"):
+                    details["choice_label"] = f"Dismantled Relic: {RELICS[rid].name} ({RELICS[rid].rarity.title()})"
+                else:
+                    details["choice_label"] = f"Relic: {RELICS[rid].name} ({RELICS[rid].rarity.title()})"
         elif action_id.startswith("spoils:"):
             sid = action_id.split(":", 1)[1]
             for sp in offer.get("spoils_choices") or []:
@@ -5118,16 +5121,53 @@ class CampfireDialog(QDialog):
                     )
                 )
                 cl.addWidget(btn)
+                reward_btns.append(btn)
+
+                if is_boss_victory:
+                    d_ins, d_sal = relic_dismantle_payout(rid, ascension=(cont.ascension if cont else 0))
+                    dbtn = QPushButton(f"🔥 Dismantle (+{d_ins}I / +{d_sal}S)")
+                    dbtn.setMinimumHeight(26)
+                    dbtn.setStyleSheet(
+                        "QPushButton { background: #141A26; color: #CBD5E1; border: 1px solid #3A4966; "
+                        "border-radius: 6px; font-size: 10px; font-weight: 700; padding: 2px 8px; } "
+                        "QPushButton:hover { background: #1F2A3E; color: #F8FAFC; border-color: #64748B; }"
+                    )
+                    dbtn.setToolTip(
+                        build_rich_tooltip_html(
+                            f"Dismantle {rdef.name}",
+                            subtitle=f"{rdef.rarity.upper()} DISMANTLE • BLUEPRINT KEPT",
+                            bullets=[
+                                (f"+{d_ins} Insight", "for Observatory, Classes & Citadel"),
+                                (f"+{d_sal} Salvage", "for Relic Forge & Great Wonders"),
+                            ],
+                            description=(
+                                "Shatter this Trophy Relic instead of equipping it. "
+                                "Its Blueprint is still recorded in your Relic Forge."
+                            ),
+                            accent_hex=rcol,
+                        )
+                    )
+                    dbtn.clicked.connect(
+                        lambda _c=False, cw=card, r=rid: _claim_with_burst(
+                            cw,
+                            "#94A3B8",
+                            lambda r_=r: self._on_node_action(f"draft:{r_}:dismantle"),
+                        )
+                    )
+                    cl.addWidget(dbtn)
+                    reward_btns.append(dbtn)
 
                 reward_cards.append(card)
-                reward_btns.append(btn)
                 cards_row.addWidget(card)
                 _attach_deal(card, card_idx, rcol)
                 card_idx += 1
 
-            # Skirmish Relic Drop pairs the Relic with a balanced 2nd Salvage Cache card
+            # Skirmish Relic Drop pairs the Relic with a Rarity-Scaled Dismantle option (keeps Blueprint!)
             if kind == "skirmish":
-                skip_amt = int(offer.get("skip_salvage_bonus", 35))
+                rid0 = draft_relics[0]
+                r0_def = RELICS[rid0]
+                r0_col = RARITY_COLORS.get(r0_def.rarity, "#CBD5E1")
+                d_ins, d_sal = relic_dismantle_payout(rid0, ascension=(cont.ascension if cont else 0))
                 scard = QFrame()
                 scard.setFixedWidth(card_w)
                 scard.setStyleSheet(
@@ -5135,11 +5175,17 @@ class CampfireDialog(QDialog):
                 )
                 scard.setToolTip(
                     build_rich_tooltip_html(
-                        "Salvage Cache",
-                        subtitle="SKIP RELIC • INSTANT CITADEL RESOURCE",
-                        bullets=[(f"+{skip_amt} Salvage", "for Relic Forge & Great Wonders")],
-                        description="Pass on the dropped Relic and claim raw Salvage dust instead.",
-                        accent_hex="#CBD5E1",
+                        f"Dismantle {r0_def.name}",
+                        subtitle=f"{r0_def.rarity.upper()} DISMANTLE • BLUEPRINT KEPT",
+                        bullets=[
+                            (f"+{d_ins} Insight", "for Observatory, Classes & Citadel"),
+                            (f"+{d_sal} Salvage", "for Relic Forge & Great Wonders"),
+                        ],
+                        description=(
+                            f"Shatter {r0_def.name} into rarity-scaled Insight and Salvage instead of equipping it. "
+                            "Its Blueprint is still unlocked in your Relic Forge."
+                        ),
+                        accent_hex=r0_col,
                     )
                 )
                 _wire_hover(scard, card_idx, "#CBD5E1")
@@ -5147,46 +5193,57 @@ class CampfireDialog(QDialog):
                 sl.setContentsMargins(14, 10, 14, 10)
                 sl.setSpacing(6)
 
-                scat = QLabel("📦 SKIP RELIC • INSTANT SALVAGE")
+                scat = QLabel("🔥 DISMANTLE RELIC • KEEP BLUEPRINT")
                 scat.setStyleSheet(
-                    "color: #94A3B8; background: #121824; border: 1px solid #2A354D; "
+                    "color: #CBD5E1; background: #121824; border: 1px solid #3A4966; "
                     "border-radius: 5px; padding: 2px 7px; font-size: 9px; font-weight: 800;"
                 )
                 sl.addWidget(scat, alignment=Qt.AlignmentFlag.AlignCenter)
 
                 sart = QLabel()
                 sart.setStyleSheet("border: none; background: transparent;")
-                sart.setPixmap(load_pixmap("caravan", "salvage_wagon", 64, 64, border_radius=9, border_hex="#64748B"))
+                sart.setPixmap(load_pixmap("caravan", "salvage_wagon", 64, 64, border_radius=9, border_hex=r0_col))
                 sl.addWidget(sart, alignment=Qt.AlignmentFlag.AlignCenter)
 
-                snm = QLabel("Salvage Cache")
+                snm = QLabel("Dismantle Relic")
                 snm.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 snm.setStyleSheet("font-size: 13.5px; font-weight: 800; color: #E2E8F0; border: none; background: transparent;")
                 sl.addWidget(snm)
 
                 srow = QHBoxLayout()
+                srow.setSpacing(5)
                 srow.addStretch(1)
-                sp = QLabel(f"+{skip_amt} Salvage")
-                sp.setStyleSheet(
-                    "color: #E2E8F0; background: #111622; border: 1px solid #2E3A52; "
-                    "border-radius: 5px; padding: 2px 8px; font-size: 10.5px; font-weight: 700;"
+                sp_i = QLabel(f"+{d_ins} Insight")
+                sp_i.setStyleSheet(
+                    "color: #7EC8E3; background: #111622; border: 1px solid #2E4A62; "
+                    "border-radius: 5px; padding: 2px 7px; font-size: 10px; font-weight: 700;"
                 )
-                srow.addWidget(sp)
+                sp_s = QLabel(f"+{d_sal} Salvage")
+                sp_s.setStyleSheet(
+                    "color: #E7C87B; background: #111622; border: 1px solid #4F4226; "
+                    "border-radius: 5px; padding: 2px 7px; font-size: 10px; font-weight: 700;"
+                )
+                srow.addWidget(sp_i)
+                srow.addWidget(sp_s)
                 srow.addStretch(1)
                 sl.addLayout(srow)
 
-                sdesc = QLabel("Leave the Relic behind and harvest Salvage dust for your Relic Forge and Great Wonders.")
+                sdesc = QLabel(
+                    f"Shatter {r0_def.name} ({r0_def.rarity.title()}) into Citadel Insight & Salvage while keeping its Forge Blueprint."
+                )
                 sdesc.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 sdesc.setWordWrap(True)
-                sdesc.setStyleSheet("font-size: 10.5px; color: #94A3B8; border: none; background: transparent;")
+                sdesc.setStyleSheet("font-size: 10px; color: #94A3B8; border: none; background: transparent;")
                 sl.addWidget(sdesc)
                 sl.addStretch(1)
 
-                sbtn = QPushButton(f"Claim +{skip_amt} Salvage")
+                sbtn = QPushButton(f"Dismantle (+{d_ins}I / +{d_sal}S)")
                 sbtn.setObjectName("shopBuyBtn")
                 sbtn.setMinimumHeight(34)
                 sbtn.clicked.connect(
-                    lambda _c=False, cw=scard: _claim_with_burst(cw, "#CBD5E1", lambda: self._on_node_action("skip"))
+                    lambda _c=False, cw=scard, r=rid0: _claim_with_burst(
+                        cw, "#CBD5E1", lambda r_=r: self._on_node_action(f"draft:{r_}:dismantle")
+                    )
                 )
                 sl.addWidget(sbtn)
 

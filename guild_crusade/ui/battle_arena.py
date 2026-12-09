@@ -593,30 +593,95 @@ class _BattleStageCanvas(QWidget):
         x: float,
         y: float,
         symbol: str,
-        count_txt: str,
         accent_hex: str,
         tip_html: str,
+        *,
+        rounds: int = 0,
+        stacks: int = 0,
     ) -> float:
-        """Draw a crisp sculpted Forged-Slate status icon badge and register its hover tooltip."""
-        has_cnt = bool(count_txt)
-        bw = 34.0 if (has_cnt and len(count_txt) >= 2) else (28.0 if has_cnt else 21.0)
-        bh = 17.0
+        """Draw a sculpted Forged-Slate status token with glowing turn pips (duration) or ×N corner badge (stacks)."""
+        is_stacked = stacks > 0
+        has_rounds = rounds > 0 and not is_stacked
+        bw = 26.0 if is_stacked else 22.0
+        bh = 22.0
         rect = QRectF(x, y, bw, bh)
         p = QPainterPath()
-        p.addRoundedRect(rect, 5.0, 5.0)
-        painter.fillPath(p, QColor(14, 19, 30, 240))
-        painter.setPen(QPen(QColor(accent_hex), 1.25))
+        p.addRoundedRect(rect, 6.0, 6.0)
+        painter.fillPath(p, QColor(13, 18, 30, 245))
+
+        # Subtle upper metallic bevel sheen
+        painter.setPen(QPen(QColor(255, 255, 255, 28), 1.0))
+        painter.drawLine(QPointF(x + 4.0, y + 1.5), QPointF(x + bw - 4.0, y + 1.5))
+
+        acc_col = QColor(accent_hex)
+        painter.setPen(QPen(acc_col, 1.35))
         painter.drawPath(p)
 
-        bf = QFont("Segoe UI", 8)
-        bf.setBold(True)
-        painter.setFont(bf)
-        painter.setPen(QColor(accent_hex if not has_cnt else "#F8FAFC"))
-        txt = f"{symbol}{count_txt}" if has_cnt else symbol
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, txt)
+        if is_stacked:
+            # Left-centered icon + top-right ×N stack micro-badge
+            sf = QFont("Segoe UI", 9)
+            sf.setBold(True)
+            painter.setFont(sf)
+            painter.setPen(acc_col)
+            painter.drawText(QRectF(x + 1.0, y + 1.0, 15.0, bh - 2.0), Qt.AlignmentFlag.AlignCenter, symbol)
+
+            pill_r = QRectF(x + bw - 14.0, y - 3.0, 16.0, 11.5)
+            pp = QPainterPath()
+            pp.addRoundedRect(pill_r, 4.0, 4.0)
+            painter.fillPath(pp, QColor(18, 22, 34, 248))
+            painter.setPen(QPen(acc_col, 1.0))
+            painter.drawPath(pp)
+            cf = QFont("Segoe UI", 7)
+            cf.setBold(True)
+            painter.setFont(cf)
+            painter.setPen(QColor("#F8FAFC"))
+            painter.drawText(pill_r, Qt.AlignmentFlag.AlignCenter, f"×{stacks}")
+        elif has_rounds:
+            # Upper-centered icon + glowing duration turn pips along bottom bezel (no cramped "r" suffix!)
+            sf = QFont("Segoe UI", 9)
+            sf.setBold(True)
+            painter.setFont(sf)
+            painter.setPen(QColor("#F8FAFC"))
+            painter.drawText(QRectF(x, y + 0.5, bw, 15.0), Qt.AlignmentFlag.AlignCenter, symbol)
+
+            if rounds <= 4:
+                pip_r = 1.85
+                pitch = 4.9 if rounds >= 4 else 5.4
+                start_px = x + bw * 0.5 - ((rounds - 1) * pitch) * 0.5
+                pip_y = y + bh - 3.6
+                for i in range(rounds):
+                    cx_p = start_px + i * pitch
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    glow = QColor(acc_col)
+                    glow.setAlpha(110)
+                    painter.setBrush(glow)
+                    painter.drawEllipse(QPointF(cx_p, pip_y), pip_r + 1.0, pip_r + 1.0)
+                    painter.setBrush(acc_col)
+                    painter.drawEllipse(QPointF(cx_p, pip_y), pip_r, pip_r)
+                    painter.setBrush(QColor(255, 255, 255, 210))
+                    painter.drawEllipse(QPointF(cx_p, pip_y), 0.75, 0.75)
+            else:
+                pill_r = QRectF(x + bw - 12.0, y + bh - 10.5, 13.5, 11.5)
+                pp = QPainterPath()
+                pp.addRoundedRect(pill_r, 4.5, 4.5)
+                painter.fillPath(pp, QColor(18, 22, 34, 248))
+                painter.setPen(QPen(acc_col, 1.0))
+                painter.drawPath(pp)
+                cf = QFont("Segoe UI", 7)
+                cf.setBold(True)
+                painter.setFont(cf)
+                painter.setPen(QColor("#F8FAFC"))
+                painter.drawText(pill_r, Qt.AlignmentFlag.AlignCenter, str(rounds))
+        else:
+            # Passive / permanent status (e.g., Enraged Fury): dead-center icon
+            sf = QFont("Segoe UI", 10)
+            sf.setBold(True)
+            painter.setFont(sf)
+            painter.setPen(acc_col)
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, symbol)
 
         self._hover_targets.append((rect, tip_html))
-        return x + bw + 4.0
+        return x + bw + 4.5
 
     def _build_hero_hover_html(self, hero: dict[str, Any]) -> str:
         cid = str(hero.get("class_id", ""))
@@ -639,14 +704,20 @@ class _BattleStageCanvas(QWidget):
         sk_name = str(hero.get("skill_name") or (cdef.awakened_skill_name if (cdef and hero.get("awakened")) else (cdef.skill_name if cdef else "")))
         if sk_name:
             cd_left = hero.get("cooldown_left")
-            cd_txt = "Ready next turn!" if cd_left == 0 else (f"CD: {int(cd_left)}r" if cd_left is not None else "")
+            if cd_left == 0:
+                cd_txt = "Ready next turn!"
+            elif cd_left is not None:
+                n_cd = int(cd_left)
+                cd_txt = f"CD: {n_cd} {'turn' if n_cd == 1 else 'turns'}"
+            else:
+                cd_txt = ""
             bullets.append(("Signature Skill:", f"{sk_name}" + (f" ({cd_txt})" if cd_txt else "")))
         if hero.get("taunting"):
             tr = int(hero.get("taunt_rounds", 1) or 1)
-            bullets.append(("🛡 Taunting:", f"Draws enemy single-target attacks ({tr}r left)"))
+            bullets.append(("🛡 Taunting:", f"Draws enemy single-target attacks ({tr} {'turn' if tr == 1 else 'turns'} left)"))
         if hero.get("hexed"):
             hr = int(hero.get("hex_rounds", 1) or 1)
-            bullets.append(("🔮 Bog Hex:", f"-20% healing received ({hr}r left)"))
+            bullets.append(("🔮 Bog Hex:", f"-20% healing received ({hr} {'turn' if hr == 1 else 'turns'} left)"))
         if int(hero.get("venom", 0) or 0) > 0:
             v = int(hero["venom"])
             vd = int(hero.get("venom_dmg", v * 5) or v * 5)
@@ -681,20 +752,20 @@ class _BattleStageCanvas(QWidget):
             bullets.append(("🔥 Avenging Fury:", "+20% Attack after Twin Boss partner fell"))
         if enemy.get("guarding"):
             gr = int(enemy.get("guard_rounds", 1) or 1)
-            bullets.append(("🛡 Guarding:", f"Intercepts Hero single-target attacks ({gr}r left)"))
+            bullets.append(("🛡 Guarding:", f"Intercepts Hero single-target attacks ({gr} {'turn' if gr == 1 else 'turns'} left)"))
         if enemy.get("marked"):
             mr = int(enemy.get("marked_rounds", 1) or 1)
-            bullets.append(("🎯 Marked:", f"+25% damage taken & draws Squad focus ({mr}r left)"))
+            bullets.append(("🎯 Marked:", f"+25% damage taken & draws Squad focus ({mr} {'turn' if mr == 1 else 'turns'} left)"))
         if int(enemy.get("venom", 0) or 0) > 0:
             v = int(enemy["venom"])
             vd = int(enemy.get("venom_dmg", v * 6) or v * 6)
             bullets.append((f"☠ Blight Venom ×{v}:", f"Takes ~{vd} Poison damage per round"))
         if enemy.get("weakened"):
             wr = int(enemy.get("weakened_rounds", 1) or 1)
-            bullets.append(("⬇ Weakened:", f"-35% Attack damage ({wr}r left)"))
+            bullets.append(("⬇ Weakened:", f"-35% Attack damage ({wr} {'turn' if wr == 1 else 'turns'} left)"))
         if enemy.get("stunned"):
             sr = int(enemy.get("stunned_rounds", 1) or 1)
-            bullets.append(("💫 Stunned:", f"Skips next combat turn ({sr}r left)"))
+            bullets.append(("💫 Stunned:", f"Skips next combat turn ({sr} {'turn' if sr == 1 else 'turns'} left)"))
         if enemy.get("is_boss"):
             desc = str(enemy.get("trait_name", "") or (adef.kit_desc if adef is not None else ""))
         else:
@@ -994,7 +1065,7 @@ class _BattleStageCanvas(QWidget):
 
                 # Pinned Per-Hero Sculpted Status Badges (zero cross-column bleed!)
                 badge_x = bar_x
-                badge_y = py + 40.0
+                badge_y = py + 39.0
                 has_hero_badge = False
                 if hero["alive"] and hero.get("taunting"):
                     tr = int(hero.get("taunt_rounds", 1) or 1)
@@ -1003,15 +1074,15 @@ class _BattleStageCanvas(QWidget):
                         badge_x,
                         badge_y,
                         "🛡",
-                        f"{tr}r",
                         "#56D4E0",
                         build_rich_tooltip_html(
                             f"Taunting — {hero['name']}",
-                            subtitle=f"{tr} ROUND" + ("S" if tr != 1 else "") + " REMAINING",
+                            subtitle=f"{tr} {'TURN' if tr == 1 else 'TURNS'} REMAINING",
                             description="Forces enemy single-target attacks onto this Hero.",
                             accent_hex="#56D4E0",
                             width_px=240,
                         ),
+                        rounds=tr,
                     )
                     has_hero_badge = True
                 if hero["alive"] and hero.get("hexed"):
@@ -1021,15 +1092,15 @@ class _BattleStageCanvas(QWidget):
                         badge_x,
                         badge_y,
                         "🔮",
-                        f"{hr}r",
                         "#C084FC",
                         build_rich_tooltip_html(
                             f"Bog Hex — {hero['name']}",
-                            subtitle=f"{hr} ROUND" + ("S" if hr != 1 else "") + " REMAINING",
+                            subtitle=f"{hr} {'TURN' if hr == 1 else 'TURNS'} REMAINING",
                             description="Cursed by Hex-Shaman: healing received by this Hero is reduced by -20%.",
                             accent_hex="#C084FC",
                             width_px=245,
                         ),
+                        rounds=hr,
                     )
                     has_hero_badge = True
                 if hero["alive"] and int(hero.get("venom", 0) or 0) > 0:
@@ -1040,7 +1111,6 @@ class _BattleStageCanvas(QWidget):
                         badge_x,
                         badge_y,
                         "☠",
-                        f"×{v_cnt}",
                         "#C9B063",
                         build_rich_tooltip_html(
                             f"Bog Venom ×{v_cnt} — {hero['name']}",
@@ -1049,6 +1119,7 @@ class _BattleStageCanvas(QWidget):
                             accent_hex="#C9B063",
                             width_px=245,
                         ),
+                        stacks=v_cnt,
                     )
                     has_hero_badge = True
 
@@ -1164,12 +1235,11 @@ class _BattleStageCanvas(QWidget):
 
                 # Pinned Sculpted Hoverable Status Badges centered directly beneath Enemy HP bar!
                 if is_alive:
-                    e_badges: list[tuple[str, str, str, str]] = []
+                    e_badges: list[tuple[str, str, str, int, int]] = []
                     if enemy.get("enraged"):
                         e_badges.append(
                             (
                                 "🔥",
-                                "",
                                 "#FF5A67",
                                 build_rich_tooltip_html(
                                     f"Avenging Fury — {enemy['name']}",
@@ -1178,6 +1248,8 @@ class _BattleStageCanvas(QWidget):
                                     accent_hex="#FF5A67",
                                     width_px=235,
                                 ),
+                                0,
+                                0,
                             )
                         )
                     if enemy.get("guarding"):
@@ -1185,15 +1257,16 @@ class _BattleStageCanvas(QWidget):
                         e_badges.append(
                             (
                                 "🛡",
-                                f"{gr}r",
                                 "#56D4E0",
                                 build_rich_tooltip_html(
                                     f"Guarding — {enemy['name']}",
-                                    subtitle=f"{gr} ROUND" + ("S" if gr != 1 else "") + " REMAINING",
+                                    subtitle=f"{gr} {'TURN' if gr == 1 else 'TURNS'} REMAINING",
                                     description="Forces Hero single-target attacks onto this enemy.",
                                     accent_hex="#56D4E0",
                                     width_px=235,
                                 ),
+                                gr,
+                                0,
                             )
                         )
                     if enemy.get("marked"):
@@ -1201,15 +1274,16 @@ class _BattleStageCanvas(QWidget):
                         e_badges.append(
                             (
                                 "🎯",
-                                f"{mr}r",
                                 "#F6C85F",
                                 build_rich_tooltip_html(
                                     f"Marked — {enemy['name']}",
-                                    subtitle=f"+25% DAMAGE TAKEN • {mr}R LEFT",
+                                    subtitle=f"+25% DAMAGE TAKEN • {mr} {'TURN' if mr == 1 else 'TURNS'} LEFT",
                                     description="Takes +25% bonus damage from all hits and draws Hero focus fire.",
                                     accent_hex="#F6C85F",
                                     width_px=245,
                                 ),
+                                mr,
+                                0,
                             )
                         )
                     if int(enemy.get("venom", 0) or 0) > 0:
@@ -1218,7 +1292,6 @@ class _BattleStageCanvas(QWidget):
                         e_badges.append(
                             (
                                 "☠",
-                                f"×{ev_cnt}",
                                 "#C084FC",
                                 build_rich_tooltip_html(
                                     f"Blight Venom ×{ev_cnt} — {enemy['name']}",
@@ -1227,6 +1300,8 @@ class _BattleStageCanvas(QWidget):
                                     accent_hex="#C084FC",
                                     width_px=245,
                                 ),
+                                0,
+                                ev_cnt,
                             )
                         )
                     if enemy.get("weakened"):
@@ -1234,15 +1309,16 @@ class _BattleStageCanvas(QWidget):
                         e_badges.append(
                             (
                                 "⬇",
-                                f"{wr}r",
                                 "#7EC8E3",
                                 build_rich_tooltip_html(
                                     f"Weakened — {enemy['name']}",
-                                    subtitle=f"-35% ATTACK • {wr}R LEFT",
+                                    subtitle=f"-35% ATTACK • {wr} {'TURN' if wr == 1 else 'TURNS'} LEFT",
                                     description="Enemy attack damage is reduced by 35%.",
                                     accent_hex="#7EC8E3",
                                     width_px=235,
                                 ),
+                                wr,
+                                0,
                             )
                         )
                     if enemy.get("stunned"):
@@ -1250,26 +1326,29 @@ class _BattleStageCanvas(QWidget):
                         e_badges.append(
                             (
                                 "💫",
-                                f"{sr}r",
                                 "#F6C85F",
                                 build_rich_tooltip_html(
                                     f"Stunned — {enemy['name']}",
-                                    subtitle=f"SKIPS TURN • {sr}R LEFT",
+                                    subtitle=f"SKIPS TURN • {sr} {'TURN' if sr == 1 else 'TURNS'} LEFT",
                                     description="Incapacitated and will skip its next combat turn.",
                                     accent_hex="#F6C85F",
                                     width_px=235,
                                 ),
+                                sr,
+                                0,
                             )
                         )
                     if e_badges:
                         total_bw = sum(
-                            (34.0 if (cnt and len(cnt) >= 2) else (28.0 if cnt else 21.0)) + 4.0
-                            for _, cnt, _, _ in e_badges
-                        ) - 4.0
+                            (26.0 if stks > 0 else 22.0) + 4.5
+                            for _, _, _, _, stks in e_badges
+                        ) - 4.5
                         cur_bx = ex - total_bw / 2.0
                         cur_by = eb_rect.bottom() + 4.0
-                        for sym, cnt, acc, tip in e_badges:
-                            cur_bx = self._draw_status_badge(painter, cur_bx, cur_by, sym, cnt, acc, tip)
+                        for sym, acc, tip, rnds, stks in e_badges:
+                            cur_bx = self._draw_status_badge(
+                                painter, cur_bx, cur_by, sym, acc, tip, rounds=rnds, stacks=stks
+                            )
 
             # --- Draw Active Simultaneous Projectiles / Beams / Slash Arcs ---
             if self._active_actor and self._hit_targets:
