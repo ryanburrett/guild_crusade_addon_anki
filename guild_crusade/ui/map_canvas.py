@@ -32,10 +32,10 @@ from .assets import load_pixmap
 
 NODE_META: dict[str, tuple[str, str, str]] = {
     "start": ("node_start", "#94A3B8", "Expedition Trailhead"),
-    "outpost": ("node_outpost", "#E7C87B", "Frontier Outpost — Shop, Relics, Tonics & Campfire Rest"),
-    "skirmish": ("skirmish_pack", "#E06C75", "Frontier Skirmish — Live Auto-Battle + Spoils / Relic Drop"),
-    "shrine": ("node_shrine", "#C084FC", "Ancient Shrine — 2-Choice Dilemma (Ultra-Rare Heirloom chance)"),
-    "convoy": ("node_convoy", "#56D4E0", "Supply Convoy — Claim Provisions, Resource Crates or Contraband"),
+    "outpost": ("node_outpost", "#E7C87B", "Frontier Outpost — Up to 3 purchases & 38% Squad HP Campfire Rest"),
+    "skirmish": ("skirmish_pack", "#E06C75", "Frontier Skirmish — Live Auto-Battle + Battlefield Spoils"),
+    "shrine": ("node_shrine", "#C084FC", "Ancient Shrine — 2 variable choices (rare Relic Crate or Heirloom chance)"),
+    "convoy": ("node_convoy", "#56D4E0", "Supply Convoy — 1 guaranteed Healing/Siege crate + 2 variable crates"),
     "boss": ("node_boss", "#F6C85F", "Region Citadel Boss — Live Showdown Battle"),
 }
 
@@ -53,14 +53,14 @@ SKIRMISH_NODE_META: dict[str, tuple[str, str, str, str, str]] = {
         "#FF8A4C",
         "Swarm ×5",
         "×5",
-        "5-Enemy Swarm — High enemy count & bonus spoils (AoE shines!)",
+        "5-Enemy Swarm — Bonus spoils & AoE value",
     ),
     "duo": (
         "skirmish_duo",
         "#F6C85F",
         "Duo ×2",
         "×2",
-        "Elite Duo — 2 heavy-armored foes with elevated loot & Relic odds",
+        "Elite Duo — 2 heavy foes with bonus spoils & Relic odds",
     ),
 }
 
@@ -71,42 +71,42 @@ SHRINE_NODE_META: dict[str, tuple[str, str, str, str, str]] = {
         "#56D4E0",
         "Archive",
         "✦",
-        "2.5× Affinity: Insight/Economy & Skill Burst",
+        "Higher odds of Insight/Economy & Skill Burst (variable rewards)",
     ),
     "wandering_smith": (
         "shrine_wandering_smith",
         "#6BBF7A",
         "Siege-Smith",
         "♥",
-        "2.5× Affinity: ♥ Squad Healing, Boss Ward & ATK/Crit",
+        "Higher odds of Healing, Boss Ward & ATK/Crit (variable rewards)",
     ),
     "obsidian_obelisk": (
         "shrine_obsidian_obelisk",
         "#C084FC",
         "Obelisk",
         "★",
-        "2.5× Affinity: ★ Rare Relics, Skill Burst & Loot",
+        "Higher odds of Rare Relics, Skill Burst & Loot (variable rewards)",
     ),
     "merchant_caravan": (
         "shrine_merchant_caravan",
         "#F6C85F",
         "Relic Cart",
         "◈",
-        "2.5× Affinity: ♥ Squad Healing, ★ Rare Relics & Coin",
+        "Higher odds of Healing, Rare Relics & Coin (variable rewards)",
     ),
     "watchtower_cache": (
         "shrine_watchtower_cache",
         "#E7C87B",
         "Watchtower",
         "⚔",
-        "2.5× Affinity: Boss Ward & Shield/Defense",
+        "Higher odds of Boss Ward & Shield/Defense (variable rewards)",
     ),
     "echoing_vault": (
         "shrine_echoing_vault",
         "#D4A853",
         "Vault",
         "♥",
-        "2.5× Affinity: ♥ Squad Healing, Boss Ward & Shield",
+        "Higher odds of Healing, Boss Ward & Shield (variable rewards)",
     ),
 }
 

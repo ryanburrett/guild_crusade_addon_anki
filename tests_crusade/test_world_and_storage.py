@@ -1699,6 +1699,78 @@ class TestWorldAndPersistence(unittest.TestCase):
         self.assertIn("party_ids=list(st.citadel.active_party[:3])", camp_src)
         self.assertIn("self._map_canvas.stop_animations()", camp_src)
 
+    def test_battle_debuff_snapshots_skill_callouts_and_showcase_debug(self) -> None:
+        import ast
+        from guild_crusade.engine.world import debug_launch_ultimates_debuffs_showcase
+        from guild_crusade.engine.content import WAR_TONICS
+
+        cfg = AddonConfig()
+        state = CampaignState(banked_turns=5)
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+
+        prev_tonics = list(state.continent.active_tonics)
+        prev_awakened = list(state.citadel.awakened_skills)
+        msg = debug_launch_ultimates_debuffs_showcase(state, cfg)
+        self.assertIn("Showcase", msg)
+        # Temporary showcase buffs must be cleanly restored after simulation
+        self.assertEqual(state.continent.active_tonics, prev_tonics)
+        self.assertEqual(state.citadel.awakened_skills, prev_awakened)
+
+        offer = state.active_node_offer
+        self.assertIsNotNone(offer)
+        assert offer is not None
+        self.assertEqual(offer.get("kind"), "skirmish")
+        replay = offer.get("battle_replay")
+        self.assertIsInstance(replay, dict)
+        events = replay.get("events", [])
+        self.assertGreater(len(events), 3)
+
+        # Verify per-character snapshot fields for hoverable status badges
+        first_ev = events[0]
+        self.assertTrue(first_ev.get("heroes"))
+        self.assertTrue(first_ev.get("enemies"))
+        h0 = first_ev["heroes"][0]
+        for key in ("atk", "defense", "crit", "dodge", "skill_name", "cooldown_left", "skill_cooldown", "taunt_rounds", "hex_rounds", "venom_dmg"):
+            self.assertIn(key, h0, f"Hero snapshot missing {key}")
+        e0 = first_ev["enemies"][0]
+        for key in ("atk", "crit", "dodge", "marked_rounds", "guard_rounds", "weakened_rounds", "stunned_rounds", "venom_dmg"):
+            self.assertIn(key, e0, f"Enemy snapshot missing {key}")
+
+        # Verify Ultimate/Awakened/Enemy skill callout metadata is emitted
+        skill_events = [ev for ev in events if ev.get("skill_name")]
+        self.assertGreaterEqual(len(skill_events), 2)
+        self.assertTrue(any(ev.get("skill_tier") == "awakened" for ev in skill_events))
+        self.assertTrue(any(ev.get("skill_tier") in ("hero", "boss", "enemy") for ev in skill_events))
+
+        # Verify hover accuracy fixes & Battle Arena UI hooks
+        self.assertNotIn("0.1%", WAR_TONICS["sanctuary_ambrosia"].description)
+        self.assertNotIn("0.1%", WAR_TONICS["imperial_reserve_flask"].description)
+
+        ui_dir = Path(__file__).resolve().parents[1] / "guild_crusade" / "ui"
+        arena_src = (ui_dir / "battle_arena.py").read_text(encoding="utf-8")
+        arena_tree = ast.parse(arena_src, filename=str(ui_dir / "battle_arena.py"))
+        self.assertNotIn("QGraphicsOpacityEffect", arena_src)
+        self.assertNotIn("QGraphicsBlurEffect", arena_src)
+        arena_cls = next(n for n in arena_tree.body if isinstance(n, ast.ClassDef) and n.name == "_BattleStageCanvas")
+        arena_methods = {n.name for n in arena_cls.body if isinstance(n, ast.FunctionDef)}
+        for expected in (
+            "mouseMoveEvent",
+            "leaveEvent",
+            "_draw_status_badge",
+            "_build_hero_hover_html",
+            "_build_enemy_hover_html",
+        ):
+            self.assertIn(expected, arena_methods)
+        self.assertIn("self._skill_callouts", arena_src)
+        self.assertIn("Weakened", arena_src)
+
+        map_src = (ui_dir / "map_canvas.py").read_text(encoding="utf-8")
+        self.assertIn("variable rewards", map_src)
+
+        camp_src = (ui_dir / "campfire_dialog.py").read_text(encoding="utf-8")
+        self.assertIn("_dbg_ultimates_debuffs_battle", camp_src)
+
 
 if __name__ == "__main__":
     unittest.main()

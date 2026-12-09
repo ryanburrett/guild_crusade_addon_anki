@@ -98,6 +98,7 @@ from ..engine.world import (
     debug_fill_tonics_and_blessings,
     debug_grant_sample_relics,
     debug_launch_test_battle,
+    debug_launch_ultimates_debuffs_showcase,
     debug_preview_continent_complete,
     debug_preview_convoy,
     debug_preview_outpost,
@@ -6269,33 +6270,41 @@ class CampfireDialog(QDialog):
         t_list = list(cont.active_tonics) if cont else []
         b_list = list(cont.active_region_blessings) if cont else []
         t_pill = _make_pill(f"⚗ {len(t_list)}/{MAX_ACTIVE_TONICS}", "#94A3B8", "#121824")
-        if t_list:
-            t_pill.setToolTip(
-                _wrap_tooltip_html(
-                    "Active War Tonics:\n" + "\n".join(f"• {WAR_TONICS[t].name}: {WAR_TONICS[t].description}" for t in t_list if t in WAR_TONICS),
-                    260,
-                )
+        t_pill.setToolTip(
+            build_rich_tooltip_html(
+                f"Active War Tonics ({len(t_list)}/{MAX_ACTIVE_TONICS})",
+                subtitle="CONSUMED AFTER NEXT BATTLE",
+                bullets=[(WAR_TONICS[t].name, f"— {WAR_TONICS[t].description}") for t in t_list if t in WAR_TONICS],
+                description="" if t_list else "No War Tonics equipped for your next fight.",
+                accent_hex="#56D4E0",
             )
+        )
         ll.addWidget(t_pill)
 
         b_pill = _make_pill(f"✦ {len(b_list)}/{MAX_ACTIVE_REGION_BLESSINGS}", "#94A3B8", "#121824")
-        if b_list:
-            b_pill.setToolTip(
-                _wrap_tooltip_html(
-                    "Active Region Blessings:\n" + "\n".join(f"• {REGION_BLESSINGS[b].name}: {REGION_BLESSINGS[b].description}" for b in b_list if b in REGION_BLESSINGS),
-                    260,
-                )
+        b_pill.setToolTip(
+            build_rich_tooltip_html(
+                f"Active Region Blessings ({len(b_list)}/{MAX_ACTIVE_REGION_BLESSINGS})",
+                subtitle="ACTIVE UNTIL REGION ENDS",
+                bullets=[(REGION_BLESSINGS[b].name, f"— {REGION_BLESSINGS[b].description}") for b in b_list if b in REGION_BLESSINGS],
+                description="" if b_list else "No Region Blessings active right now.",
+                accent_hex="#6BBF7A",
             )
+        )
         ll.addWidget(b_pill)
 
         wb_cnt = int(getattr(cont, "wheel_banishes", 0)) if cont else 0
         wb_pill = _make_pill(f"🚫 {wb_cnt}/{MAX_WHEEL_BANISHES}", "#E06C75" if wb_cnt > 0 else "#94A3B8", "#2B1722" if wb_cnt > 0 else "#121824")
         wb_pill.setToolTip(
-            _wrap_tooltip_html(
-                f"Wheel Banish Seals ({wb_cnt}/{MAX_WHEEL_BANISHES}) — Cross out unwanted Relics from the "
-                "End-of-Continent Carry Wheel before spinning! "
-                f"Unused seals convert into +{WHEEL_BANISH_REFUND_INSIGHT} Insight & +{WHEEL_BANISH_REFUND_SALVAGE} Salvage.",
-                265,
+            build_rich_tooltip_html(
+                f"Wheel Banish Seals ({wb_cnt}/{MAX_WHEEL_BANISHES})",
+                subtitle="END-OF-CONTINENT CARRY WHEEL",
+                bullets=[
+                    ("Before Spinning:", "Cross out unwanted Relics from the Carry Wheel"),
+                    ("Unused Refund:", f"+{WHEEL_BANISH_REFUND_INSIGHT} Insight & +{WHEEL_BANISH_REFUND_SALVAGE} Salvage per seal"),
+                ],
+                footer="Stops appearing in Outposts once you hold 2/2.",
+                accent_hex="#E06C75",
             )
         )
         ll.addWidget(wb_pill)
@@ -6319,7 +6328,18 @@ class CampfireDialog(QDialog):
                 hslot.setStyleSheet(
                     f"QFrame {{ background: #101520; border: 1px solid {hcol}; border-radius: 6px; }}"
                 )
-                hslot.setToolTip(_wrap_tooltip_html(f"{hs['name']} ({hs['role']})\nHP: {chp} / {mhp} ({int(round(pct * 100))}%)", 200))
+                hslot.setToolTip(
+                    build_rich_tooltip_html(
+                        hs["name"],
+                        subtitle=f"Rank {hs['rank']} • {hs['role']}",
+                        bullets=[
+                            (f"HP {chp}/{mhp}", f"({int(round(pct * 100))}%)"),
+                            (f"ATK {hs['atk']} • DEF {hs['defense']}", f"• CRIT {int(round(hs['crit'] * 100))}%"),
+                        ],
+                        description=f"{hs['skill_name']}: {hs['skill_desc']}",
+                        accent_hex=hcol,
+                    )
+                )
                 hsl = QHBoxLayout(hslot)
                 hsl.setContentsMargins(4, 2, 6, 2)
                 hsl.setSpacing(5)
@@ -10312,6 +10332,7 @@ class CampfireDialog(QDialog):
         _add_dbg_btn(13, 0, "✦ Preview Rich Loot + Battle Mythic", self._dbg_preview_rich_battle_rewards, primary=True)
         _add_dbg_btn(13, 1, "⚗ Fill 2/2 Tonics + Blessings (Test Swap)", self._dbg_fill_tonics_and_blessings)
         _add_dbg_btn(14, 0, "♻ Reset Sandbox Database", self._dbg_reset_sandbox)
+        _add_dbg_btn(14, 1, "✦ Showcase: Ultimates && Debuffs Battle", self._dbg_ultimates_debuffs_battle, primary=True)
 
         self._debug_layout.addLayout(grid)
         self._debug_layout.addStretch(1)
@@ -10442,6 +10463,14 @@ class CampfireDialog(QDialog):
             self._on_debug_preview_comet()
             self._status_message = "[Sandbox] Triggered ≤1% Comet Crest preview on Anki window."
             self._status_lbl.setText(self._status_message)
+
+    def _dbg_ultimates_debuffs_battle(self) -> None:
+        self._battle_revealed_id = None
+        msg = debug_launch_ultimates_debuffs_showcase(
+            self._state, self._config, calibration=self._calibration
+        )
+        self._persist_and_refresh(f"[Sandbox] {msg}")
+        self._tabs.setCurrentIndex(0)
 
     def _dbg_reset_sandbox(self) -> None:
         if self._on_debug_reset_sandbox is not None:

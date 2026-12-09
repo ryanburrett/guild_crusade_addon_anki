@@ -4197,3 +4197,159 @@ def debug_fill_tonics_and_blessings(
     state.continent.active_region_blessings = ["marching_rations", "sharpened_banner"]
     sync_hero_hp_map(state)
     return "Filled 2/2 War Tonics (Ironbark Draught, Quickstep Oil) & 2/2 Region Blessings (Marching Rations, Sharpened Banner)."
+
+
+def debug_launch_ultimates_debuffs_showcase(
+    state: CampaignState,
+    config: AddonConfig,
+    calibration: Optional[CollectionCalibration] = None,
+) -> str:
+    """Sandbox Showcase Battle: Round-1 Awakened & Signature Ultimates vs. Boss + Brute + Hex-Shaman (all debuffs)."""
+    ensure_campaign_initialized(state, config, calibration)
+    assert state.continent is not None
+    region = state.continent.region
+    sync_hero_hp_map(state, full_heal=True)
+
+    s_hp, s_atk, s_def = _compute_skirmish_stats(
+        state.continent.number,
+        state.continent.region_index,
+        state.continent.difficulty_scale,
+        state.citadel.deck_profile.boss_intensity_mult,
+    )
+    # Curated 3-foe formation guaranteed to showcase Guard, Bog Hex, Bog Venom, Marked, and Ultimates!
+    showcase_enemies = [
+        {
+            "enemy_id": "e_0",
+            "name": "Mire-Crown Hydra",
+            "archetype": "boss",
+            "row": "front",
+            "is_boss": True,
+            "biome_id": "gilded_marsh",
+            "portrait_category": "bosses",
+            "portrait_key": "gilded_marsh",
+            "hp": max(180, round(s_hp * 1.15)),
+            "max_hp": max(180, round(s_hp * 1.15)),
+            "atk": max(12, round(s_atk * 0.72)),
+            "defense": max(4, round(s_def * 0.90)),
+            "crit": 0.12,
+            "dodge": 0.04,
+            "aggro_weight": 1.6,
+            "trait_id": "venomous_maw",
+            "trait_name": "Venomous Maw",
+            "vfx": "venom_flask",
+            "shield": 0,
+        },
+        {
+            "enemy_id": "e_1",
+            "name": "Ironclad Brute",
+            "archetype": "brute",
+            "row": "front",
+            "is_boss": False,
+            "biome_id": "gilded_marsh",
+            "portrait_category": "enemies",
+            "portrait_key": "brute",
+            "hp": max(110, round(s_hp * 0.72)),
+            "max_hp": max(110, round(s_hp * 0.72)),
+            "atk": max(10, round(s_atk * 0.55)),
+            "defense": max(4, round(s_def * 1.05)),
+            "crit": 0.06,
+            "dodge": 0.02,
+            "aggro_weight": 2.0,
+            "trait_id": "brute_guard",
+            "trait_name": "Shield Guard",
+            "vfx": "enemy_strike",
+            "shield": 0,
+        },
+        {
+            "enemy_id": "e_2",
+            "name": "Bog Hex-Shaman",
+            "archetype": "hex_shaman",
+            "row": "back",
+            "is_boss": False,
+            "biome_id": "gilded_marsh",
+            "portrait_category": "enemies",
+            "portrait_key": "hex_shaman",
+            "hp": max(95, round(s_hp * 0.58)),
+            "max_hp": max(95, round(s_hp * 0.58)),
+            "atk": max(10, round(s_atk * 0.52)),
+            "defense": max(2, round(s_def * 0.65)),
+            "crit": 0.08,
+            "dodge": 0.06,
+            "aggro_weight": 0.75,
+            "trait_id": "bog_hex",
+            "trait_name": "Bog Hex & Mire Mend",
+            "vfx": "enemy_hex",
+            "shield": 0,
+        },
+    ]
+
+    # Temporarily activate Round-1 Ready Skills + Awakened Lead Hero for the showcase replay, then restore cleanly
+    prev_tonics = list(state.continent.active_tonics)
+    prev_awakened = list(state.citadel.awakened_skills)
+    lead_cid = state.citadel.active_party[0] if state.citadel.active_party else "vanguard"
+    try:
+        if "sparkpowder_flask" not in state.continent.active_tonics:
+            state.continent.active_tonics.append("sparkpowder_flask")
+        if lead_cid not in state.citadel.awakened_skills:
+            state.citadel.awakened_skills.append(lead_cid)
+        seed = 9001 + state.total_turns_resolved * 23
+        replay = run_auto_battle(
+            state=state,
+            enemy_name="Mire-Crown Hydra & Coven",
+            is_boss=True,
+            biome_id="gilded_marsh",
+            enemy_hp=showcase_enemies[0]["hp"],
+            enemy_atk=showcase_enemies[0]["atk"],
+            enemy_def=showcase_enemies[0]["defense"],
+            ledger=TurnLedger(cards_reviewed=60),
+            seed=seed,
+            enemies_spec=showcase_enemies,
+            encounter_label="Ultimates & Debuffs Showcase",
+        )
+    finally:
+        state.continent.active_tonics = prev_tonics
+        state.citadel.awakened_skills = prev_awakened
+
+    replay["victory"] = True
+    state.continent.hero_hp.update(replay["final_hero_hp"])
+    sync_hero_hp_map(state)
+    state.active_node_offer = {
+        "node_id": region.current_node_id,
+        "kind": "skirmish",
+        "title": "[Sandbox] Ultimates & Debuffs Showcase",
+        "subtitle": "Press SPACE to pause and hover any Hero, Enemy, or Status Icon Badge!",
+        "battle_replay": replay,
+        "battle_watched": False,
+        "spoils_choices": [
+            {
+                "spoils_id": "war_chest",
+                "rarity": "fixed",
+                "label": "War Chest",
+                "stat_tags": ["+64 Gold", "+42 Salvage"],
+                "description": "Claim captured coin and frontier salvage.",
+                "reward": {"gold": 64, "salvage": 42},
+                "heal_pct": 0,
+                "is_rich_haul": True,
+                "variance_pct": 8,
+            },
+            {
+                "spoils_id": "field_bandage",
+                "rarity": "fixed",
+                "label": "Field Bandage & Trophies",
+                "stat_tags": ["+15% Squad HP", "+34 Grit"],
+                "description": "Tend every Hero's wounds and claim extra Grit.",
+                "reward": {"grit": 34},
+                "heal_pct": 15,
+                "is_rich_haul": False,
+                "variance_pct": 0,
+            },
+        ],
+        "draft_relics": [],
+        "bonus_tonic_id": None,
+        "bonus_tonic_claimed": False,
+        "base_loot": {"gold": 58, "grit": 34, "salvage": 28},
+        "base_loot_rich_haul": False,
+        "base_loot_variance_pct": 0,
+        "skip_salvage_bonus": 35,
+    }
+    return "Launched Ultimates & Debuffs Showcase Battle! Press SPACE anytime to pause & hover badges."

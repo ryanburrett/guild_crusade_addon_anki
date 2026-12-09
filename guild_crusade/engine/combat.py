@@ -119,13 +119,23 @@ class HeroCombatant:
             "role": self.role,
             "hp": self.hp,
             "max_hp": self.max_hp,
+            "atk": self.atk,
+            "defense": self.defense,
+            "crit": round(self.crit, 3),
+            "dodge": round(self.dodge, 3),
             "shield": self.shield,
             "alive": self.alive,
             "has_weapon": self.has_weapon,
             "awakened": self.awakened,
+            "skill_name": self.skill_name,
+            "cooldown_left": self.cooldown_left,
+            "skill_cooldown": self.skill_cooldown,
             "taunting": self.taunt_rounds > 0,
+            "taunt_rounds": self.taunt_rounds,
             "venom": self.venom_on_self,
+            "venom_dmg": self.venom_on_self * 5,
             "hexed": self.anti_heal_rounds > 0,
+            "hex_rounds": self.anti_heal_rounds,
         }
 
 
@@ -176,14 +186,22 @@ class EnemyCombatant:
             "portrait_key": self.portrait_key,
             "hp": self.hp,
             "max_hp": self.max_hp,
+            "atk": self.atk,
             "shield": self.shield,
             "defense": self.defense,
+            "crit": round(self.crit, 3),
+            "dodge": round(self.dodge, 3),
             "alive": self.alive,
             "marked": self.marked_rounds > 0,
+            "marked_rounds": self.marked_rounds,
             "venom": self.venom_stacks,
+            "venom_dmg": self.venom_stacks * 6,
             "stunned": self.stunned_rounds > 0,
+            "stunned_rounds": self.stunned_rounds,
             "guarding": self.taunt_rounds > 0,
+            "guard_rounds": self.taunt_rounds,
             "weakened": self.weakened_rounds > 0,
+            "weakened_rounds": self.weakened_rounds,
             "enraged": self.enraged_twin,
             "trait_name": self.trait_name,
         }
@@ -628,6 +646,9 @@ def run_auto_battle(
         vfx: str = "melee_slash",
         targets: Optional[list[str]] = None,
         target_popups: Optional[dict[str, str]] = None,
+        skill_name: str = "",
+        is_awakened: bool = False,
+        skill_tier: str = "",
     ) -> None:
         cur_heroes = [h.to_snapshot() for h in heroes]
         cur_enemies = [e.to_snapshot() for e in enemies]
@@ -647,6 +668,9 @@ def run_auto_battle(
                 "color": color,
                 "is_crit": is_crit,
                 "vfx": vfx,
+                "skill_name": skill_name,
+                "is_awakened": is_awakened,
+                "skill_tier": skill_tier,
                 "pre_heroes": prev_state["heroes"],
                 "pre_enemies": prev_state["enemies"],
                 "pre_enemy": prev_state["enemies"][0],
@@ -875,6 +899,7 @@ def run_auto_battle(
                     "heal", hero.class_id, most_hurt.class_id, total_healed, msg,
                     f"HEAL +{base_heal}", "#6BBF7A",
                     is_crit=is_crit, vfx="heal_beam", targets=t_ids, target_popups=t_pops,
+                    skill_name=hero.skill_name, is_awakened=True, skill_tier="awakened",
                 )
             else:
                 hex_mult = 0.80 if most_hurt.anti_heal_rounds > 0 else 1.0
@@ -892,6 +917,7 @@ def run_auto_battle(
                     f"+{actual} HP", "#6BBF7A",
                     is_crit=is_crit, vfx="heal_beam",
                     targets=[most_hurt.class_id], target_popups={most_hurt.class_id: f"+{actual} HP"},
+                    skill_name=hero.skill_name, is_awakened=False, skill_tier="hero",
                 )
 
             # Radiant Smite rider: Sentinel's beacon sears the primary foe on heal turns so Healer comps keep pace!
@@ -944,6 +970,8 @@ def run_auto_battle(
                 "skill", hero.class_id, primary.enemy_id, dmg, msg,
                 f"KO! -{dmg}" if killed else f"-{dmg} / +{sh} SHD", "#56D4E0",
                 is_crit=is_crit, vfx="shield_slam",
+                skill_name=hero.skill_name, is_awakened=hero.awakened,
+                skill_tier="awakened" if hero.awakened else "hero",
             )
             maybe_briar_thorns(hero, [primary])
             award_on_kill_shield(hero, kills_now)
@@ -976,6 +1004,8 @@ def run_auto_battle(
                 f"{hero.name} fires {hero.skill_name} across {foe_note} ({total_dmg} total; {primary.name} Marked)!",
                 t_pops[primary.enemy_id], "#F6C85F",
                 is_crit=is_crit, vfx="arrow_volley", targets=t_ids, target_popups=t_pops,
+                skill_name=hero.skill_name, is_awakened=hero.awakened,
+                skill_tier="awakened" if hero.awakened else "hero",
             )
             maybe_briar_thorns(hero, chosen)
             award_on_kill_shield(hero, kills_now)
@@ -1013,6 +1043,8 @@ def run_auto_battle(
                 f"{hero.name} unleashes {hero.skill_name} on {foe_note}! {total_dmg} dmg & -{shred} Armor!",
                 t_pops[primary.enemy_id], "#56D4E0",
                 is_crit=is_crit, vfx="arcane_shatter", targets=t_ids, target_popups=t_pops,
+                skill_name=hero.skill_name, is_awakened=hero.awakened,
+                skill_tier="awakened" if hero.awakened else "hero",
             )
             maybe_briar_thorns(hero, chosen)
             award_on_kill_shield(hero, kills_now)
@@ -1052,6 +1084,8 @@ def run_auto_battle(
                 f"{hero.name} hurls {hero.skill_name} splashing {foe_note}! {total_dmg} dmg & +{stacks} Venom!",
                 t_pops[primary.enemy_id], "#C084FC",
                 is_crit=is_crit, vfx="venom_flask", targets=t_ids, target_popups=t_pops,
+                skill_name=hero.skill_name, is_awakened=hero.awakened,
+                skill_tier="awakened" if hero.awakened else "hero",
             )
             maybe_briar_thorns(hero, chosen)
             award_on_kill_shield(hero, kills_now)
@@ -1074,6 +1108,8 @@ def run_auto_battle(
                 f"{hero.name} bends time on {primary.name} with {hero.skill_name}! -{dmg} & Haste!",
                 f"KO! -{dmg}" if killed else f"HASTE! -{dmg}", "#56D4E0",
                 is_crit=is_crit, vfx="time_warp",
+                skill_name=hero.skill_name, is_awakened=hero.awakened,
+                skill_tier="awakened" if hero.awakened else "hero",
             )
             maybe_briar_thorns(hero, [primary])
             award_on_kill_shield(hero, kills_now)
@@ -1124,6 +1160,8 @@ def run_auto_battle(
                 f"{hero.name} smashes {foe_note} with {hero.skill_name}! {total_dmg} total{extra}",
                 t_pops[primary.enemy_id], "#FF8A4C",
                 is_crit=is_crit, vfx="molten_smash", targets=t_ids, target_popups=t_pops,
+                skill_name=hero.skill_name, is_awakened=hero.awakened,
+                skill_tier="awakened" if hero.awakened else "hero",
             )
             maybe_briar_thorns(hero, chosen)
             award_on_kill_shield(hero, kills_now)
@@ -1156,6 +1194,8 @@ def run_auto_battle(
                 f"{hero.name} calls {hero.skill_name} on {primary.name}! -{dmg} True Damage{' [KO!]' if killed else ''}!",
                 f"KO! -{dmg}" if killed else f"STARFALL -{dmg}", "#C084FC",
                 is_crit=is_crit, vfx="starfall",
+                skill_name=hero.skill_name, is_awakened=hero.awakened,
+                skill_tier="awakened" if hero.awakened else "hero",
             )
             maybe_briar_thorns(hero, [primary])
             award_on_kill_shield(hero, kills_now)
@@ -1351,6 +1391,7 @@ def run_auto_battle(
                                 f"{enemy.name}'s Scorching Cleave sears ALL {len(alive_h)} heroes ({tot} total)!",
                                 f"CLEAVE -{tot}", "#FF8A4C", is_crit=True, vfx="boss_cleave",
                                 targets=t_ids, target_popups=t_pops,
+                                skill_name="Scorching Cleave", skill_tier="boss",
                             )
                             maybe_phoenix_save(alive_h)
                         else:
@@ -1360,6 +1401,7 @@ def run_auto_battle(
                                 "boss_trait", enemy.enemy_id, sole.class_id, d,
                                 f"{enemy.name} focuses Cinder Execution on lone {sole.name} for {d}!",
                                 f"EXECUTE -{d}", "#FF8A4C", is_crit=True, vfx="boss_cleave",
+                                skill_name="Cinder Execution", skill_tier="boss",
                             )
                             maybe_phoenix_save([sole])
                             maybe_party_thorns(enemy, sole)
@@ -1383,6 +1425,7 @@ def run_auto_battle(
                                 f"{enemy.name}'s Glacial Ward chills ALL heroes ({tot} total) & gains +{sh} Frost Shield!",
                                 f"CHILL -{tot}", "#7EC8E3", is_crit=False, vfx="boss_chill",
                                 targets=t_ids, target_popups=t_pops,
+                                skill_name="Glacial Ward", skill_tier="boss",
                             )
                             maybe_phoenix_save(alive_h)
                         else:
@@ -1392,6 +1435,7 @@ def run_auto_battle(
                                 "boss_trait", enemy.enemy_id, sole.class_id, d,
                                 f"{enemy.name} impales lone {sole.name} with Permafrost Lance for {d} (+{sh} Shield)!",
                                 f"LANCE -{d}", "#7EC8E3", is_crit=True, vfx="boss_chill",
+                                skill_name="Permafrost Lance", skill_tier="boss",
                             )
                             maybe_phoenix_save([sole])
                             maybe_party_thorns(enemy, sole)
@@ -1407,6 +1451,7 @@ def run_auto_battle(
                                 "boss_trait", enemy.enemy_id, enemy.enemy_id, sh,
                                 f"{enemy.name}'s armor shattered — fortifies with Molten Carapace (+{sh} Shield)!",
                                 f"+{sh} SHIELD", "#94A3B8", vfx="boss_shield",
+                                skill_name="Molten Carapace", skill_tier="boss",
                             )
                             enemy.cooldown_left = enemy.skill_cooldown
                             continue
@@ -1419,6 +1464,7 @@ def run_auto_battle(
                                 "boss_trait", enemy.enemy_id, target.class_id, d,
                                 f"{enemy.name} pierces armored {target.name} with Eclipse Nova for {d}!",
                                 f"NOVA -{d}", "#B07CE8", is_crit=True, vfx="boss_nova",
+                                skill_name="Eclipse Nova", skill_tier="boss",
                             )
                             maybe_phoenix_save([target])
                             maybe_party_thorns(enemy, target)
@@ -1433,6 +1479,7 @@ def run_auto_battle(
                                 "boss_trait", enemy.enemy_id, enemy.enemy_id, regen,
                                 f"Briarheart Regeneration mends wounded {enemy.name} for +{regen} HP!",
                                 f"+{regen} HP", "#6BBF7A", vfx="boss_siphon",
+                                skill_name="Briarheart Regen", skill_tier="boss",
                             )
                             enemy.cooldown_left = enemy.skill_cooldown
                             # Still performs normal strike after regenerating!
@@ -1459,6 +1506,7 @@ def run_auto_battle(
                                 "enemy_skill", enemy.enemy_id, enemy.enemy_id, sh,
                                 f"{enemy.name} intercepts to Guard {reason} {protected.name} (+{sh} Shield)!",
                                 f"+{sh} GUARD", "#94A3B8", vfx="boss_shield",
+                                skill_name="Shield Guard", skill_tier="enemy",
                             )
                             continue
                     else:
@@ -1472,6 +1520,7 @@ def run_auto_battle(
                                 "enemy_skill", enemy.enemy_id, target.class_id, d,
                                 f"Last-standing {enemy.name} slams {target.name} with Crushing Blow for {d}{ko_tag}!",
                                 f"CRUSH -{d}", "#FF8A4C", is_crit=True, vfx="enemy_strike",
+                                skill_name="Crushing Blow", skill_tier="enemy",
                             )
                             maybe_phoenix_save([target])
                             maybe_party_thorns(enemy, target)
@@ -1494,6 +1543,7 @@ def run_auto_battle(
                             "enemy_skill", enemy.enemy_id, ally_e.enemy_id, actual_e,
                             f"{enemy.name} chants Emergency Mire Mend on {ally_e.name} (+{actual_e} HP)!",
                             f"+{actual_e} HP", "#6BBF7A", vfx="enemy_hex",
+                            skill_name="Mire Mend", skill_tier="enemy",
                         )
                         continue
                     # Priority 2: Mire Cleanse (Counter Alchemist heavy Venom >= 3 stacks!)
@@ -1511,6 +1561,7 @@ def run_auto_battle(
                             "enemy_skill", enemy.enemy_id, ally_p.enemy_id, purged,
                             f"{enemy.name} casts Mire Cleanse on {ally_p.name} (-{purged} Venom, +{actual_c} HP)!",
                             f"CLEANSE -{purged}V", "#56D4E0", vfx="enemy_cleanse",
+                            skill_name="Mire Cleanse", skill_tier="enemy",
                         )
                         continue
                     # Priority 3: Bog Hex (Anti-Heal -20% + Venom + Pierce vs Sentinel or Shielded Tank)
@@ -1527,6 +1578,7 @@ def run_auto_battle(
                             "enemy_skill", enemy.enemy_id, target.class_id, d,
                             f"{enemy.name} curses {target.name} with Bog Hex for {d}{debuff_tag}{ko_tag}!",
                             f"HEX -{d}", "#C084FC", vfx="enemy_hex",
+                            skill_name="Bog Hex", skill_tier="enemy",
                         )
                         maybe_phoenix_save([target])
                         continue
