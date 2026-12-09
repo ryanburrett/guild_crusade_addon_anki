@@ -1427,6 +1427,88 @@ class TestWorldAndPersistence(unittest.TestCase):
         self.assertIn("ASCENSION COST", camp_src)
         self.assertIn("_set_exchange_source", methods)
 
+    def test_chronicle_details_migration_and_two_level_collapse_structure(self) -> None:
+        import ast
+        import sqlite3
+
+        # 1. Verify seamless migration of a legacy turn_history table lacking details_json
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "legacy_chronicle.sqlite3"
+            conn = sqlite3.connect(str(db_path))
+            conn.executescript(
+                """
+                CREATE TABLE turn_history (
+                    turn_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    resolved_ts REAL NOT NULL,
+                    continent_num INTEGER NOT NULL,
+                    region_name TEXT NOT NULL,
+                    node_kind TEXT NOT NULL,
+                    node_title TEXT NOT NULL,
+                    summary TEXT NOT NULL
+                );
+                INSERT INTO turn_history (resolved_ts, continent_num, region_name, node_kind, node_title, summary)
+                VALUES (1700000000.0, 1, 'Ashen Steppe', 'outpost', 'Frontier Outpost', 'Departed Outpost.');
+                """
+            )
+            conn.commit()
+            conn.close()
+
+            store = CrusadeStorage(db_path)
+            try:
+                store.append_turn_history(
+                    2,
+                    "Obsidian Spire",
+                    "boss_victory",
+                    "Region Boss — Ash Warden",
+                    "Defeated Ash Warden!",
+                    now_ts=1700003600.0,
+                    details={
+                        "enemy_name": "Ash Warden",
+                        "rounds": 6,
+                        "rich_loot_pct": 9,
+                        "squad_hp": [{"name": "Vanguard", "hp": 84, "max_hp": 110}],
+                    },
+                )
+                rows = store.list_turn_history(limit=500)
+                self.assertEqual(len(rows), 2)
+                # Newest row has parsed details dict
+                self.assertEqual(rows[0]["continent_num"], 2)
+                self.assertEqual(rows[0]["details"]["enemy_name"], "Ash Warden")
+                self.assertEqual(rows[0]["details"]["rounds"], 6)
+                self.assertEqual(rows[0]["details"]["rich_loot_pct"], 9)
+                # Legacy row gracefully has empty dict
+                self.assertEqual(rows[1]["continent_num"], 1)
+                self.assertEqual(rows[1]["details"], {})
+            finally:
+                store.close()
+
+        # 2. Static AST checks on campfire_dialog.py Chronicle two-level collapse & inline drawers
+        camp_path = Path(__file__).resolve().parents[1] / "guild_crusade" / "ui" / "campfire_dialog.py"
+        camp_src = camp_path.read_text(encoding="utf-8")
+        camp_tree = ast.parse(camp_src, filename=str(camp_path))
+        top_funcs = {n.name: n for n in camp_tree.body if isinstance(n, ast.FunctionDef)}
+        self.assertIn("_format_ts_verbose", top_funcs)
+        self.assertIn("_build_chronicle_event_details", top_funcs)
+        self.assertIn("_has_chronicle_details", top_funcs)
+
+        camp_cls = next(n for n in camp_tree.body if isinstance(n, ast.ClassDef) and n.name == "CampfireDialog")
+        methods = {n.name: n for n in camp_cls.body if isinstance(n, ast.FunctionDef)}
+        for expected_method in (
+            "_refresh_chronicle_preserve_scroll",
+            "_toggle_chron_continent",
+            "_toggle_chron_region",
+            "_toggle_chron_turn",
+            "_toggle_chron_comet",
+            "_set_all_chron_collapsed",
+            "_populate_chronicle_detail_drawer",
+        ):
+            self.assertIn(expected_method, methods)
+
+        on_act_src = ast.get_source_segment(camp_src, methods["_on_node_action"]) or ""
+        self.assertIn("prev_continent_number", on_act_src)
+        self.assertIn("visit_log", on_act_src)
+        self.assertIn("details=log_details", on_act_src)
+
 
 if __name__ == "__main__":
     unittest.main()

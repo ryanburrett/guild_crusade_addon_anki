@@ -338,6 +338,241 @@ def _format_ts(ts: float) -> str:
         return "—"
 
 
+def _format_ts_verbose(ts: float) -> str:
+    if ts <= 0:
+        return "—"
+    try:
+        return datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
+    except Exception:
+        return "—"
+
+
+def _build_chronicle_event_details(
+    offer: dict[str, Any],
+    action_id: str,
+    msg: str,
+    state: CampaignState,
+) -> tuple[str, dict[str, Any]]:
+    """Build (display_summary, structured_details) for Chronicle turn_history persistence."""
+    ev_kind = str(offer.get("kind", ""))
+    details: dict[str, Any] = {}
+    summary = str(msg or "").strip()
+
+    if ev_kind in ("skirmish", "boss_victory"):
+        replay = offer.get("battle_replay") if isinstance(offer.get("battle_replay"), dict) else {}
+        if replay:
+            details["enemy_name"] = str(replay.get("enemy_name", ""))
+            details["rounds"] = int(replay.get("rounds", 0))
+            details["is_boss"] = bool(replay.get("is_boss", ev_kind == "boss_victory"))
+            if replay.get("combat_summary"):
+                details["combat_summary"] = str(replay["combat_summary"])
+            final_hp = replay.get("final_hero_hp") if isinstance(replay.get("final_hero_hp"), dict) else {}
+            squad: list[dict[str, Any]] = []
+            for h in replay.get("initial_heroes") or []:
+                if isinstance(h, dict):
+                    cid = str(h.get("class_id", ""))
+                    squad.append(
+                        {
+                            "name": str(h.get("name", cid.title())),
+                            "hp": int(final_hp.get(cid, h.get("hp", 0))),
+                            "max_hp": int(h.get("max_hp", 0)),
+                        }
+                    )
+            if squad:
+                details["squad_hp"] = squad
+            tonics = [str(t.get("name", "")) for t in (replay.get("active_tonics_info") or []) if isinstance(t, dict) and t.get("name")]
+            if tonics:
+                details["tonics_used"] = tonics
+            blessings = [str(b.get("name", "")) for b in (replay.get("active_blessings_info") or []) if isinstance(b, dict) and b.get("name")]
+            if blessings:
+                details["blessings_active"] = blessings
+        if offer.get("subtitle"):
+            details["loot_note"] = str(offer["subtitle"])
+        if offer.get("base_loot_rich_haul"):
+            details["rich_loot_pct"] = int(offer.get("base_loot_variance_pct", 0) or 0)
+        bt_id = str(offer.get("bonus_tonic_id", "") or "")
+        if bt_id and offer.get("bonus_tonic_claimed") and bt_id in WAR_TONICS:
+            details["bonus_tonic"] = WAR_TONICS[bt_id].name
+        heirloom = offer.get("heirloom_found")
+        if isinstance(heirloom, dict) and heirloom.get("title"):
+            details["heirloom"] = str(heirloom["title"])
+        # Capture chosen spoil/relic label
+        if action_id.startswith("draft_relic:"):
+            parts = action_id.split(":")
+            rid = parts[1] if len(parts) > 1 else ""
+            if rid in RELICS:
+                details["choice_label"] = f"Relic: {RELICS[rid].name} ({RELICS[rid].rarity.title()})"
+        elif action_id.startswith("spoil:"):
+            sid = action_id.split(":", 1)[1]
+            for sp in offer.get("spoils_choices") or []:
+                if isinstance(sp, dict) and str(sp.get("spoil_id", "")) == sid:
+                    details["choice_label"] = str(sp.get("label", sid))
+                    if sp.get("rich_haul"):
+                        details["spoil_rich_pct"] = int(sp.get("variance_pct", 0) or 0)
+                    break
+
+    elif ev_kind == "region_defeat":
+        replay = offer.get("battle_replay") if isinstance(offer.get("battle_replay"), dict) else {}
+        if replay:
+            details["enemy_name"] = str(replay.get("enemy_name", ""))
+            details["rounds"] = int(replay.get("rounds", 0))
+            if replay.get("combat_summary"):
+                details["combat_summary"] = str(replay["combat_summary"])
+        details["region_number"] = int(offer.get("region_number", 1) or 1)
+        details["lessons_insight"] = int(offer.get("lessons_insight", 0) or 0)
+        details["lessons_salvage"] = int(offer.get("lessons_salvage", 0) or 0)
+        kept = [
+            {"name": RELICS[r].name, "rarity": RELICS[r].rarity}
+            for r in (offer.get("kept_relics") or [])
+            if str(r) in RELICS
+        ]
+        lost = [
+            {"name": RELICS[r].name, "rarity": RELICS[r].rarity}
+            for r in (offer.get("dismantled_relics") or [])
+            if str(r) in RELICS
+        ]
+        if kept:
+            details["kept_relics"] = kept
+        if lost:
+            details["dismantled_relics"] = lost
+        details["cleared_tonics"] = [str(x) for x in (offer.get("cleared_tonics") or []) if x]
+        details["cleared_blessings"] = [str(x) for x in (offer.get("cleared_blessings") or []) if x]
+        details["kept_temp_polish"] = int(offer.get("kept_temp_polish", 0) or 0)
+        details["kept_banishes"] = int(offer.get("kept_banishes", 0) or 0)
+
+    elif ev_kind == "shrine":
+        base_act = action_id.split(":", 1)[0]
+        chosen = None
+        for ch in offer.get("choices") or []:
+            if isinstance(ch, dict) and str(ch.get("choice_id", "")) == base_act:
+                chosen = ch
+                break
+        if chosen is not None:
+            details["choice_label"] = str(chosen.get("label", ""))
+            if chosen.get("rarity") and str(chosen.get("rarity")) != "fixed":
+                details["rarity"] = str(chosen["rarity"])
+            if chosen.get("rich_haul"):
+                details["rich_haul_pct"] = int(chosen.get("variance_pct", 0) or 0)
+            rew = {k: int(round(float(v))) for k, v in (chosen.get("reward") or {}).items() if float(v or 0) > 0}
+            if rew:
+                details["reward"] = rew
+            if int(chosen.get("cost_gold", 0) or 0) > 0:
+                details["cost_gold"] = int(chosen["cost_gold"])
+            if int(chosen.get("heal_pct", 0) or 0) > 0:
+                details["heal_pct"] = int(chosen["heal_pct"])
+            tags = [str(t) for t in (chosen.get("stat_tags") or []) if t]
+            if tags:
+                details["tags"] = tags
+        if offer.get("subtitle"):
+            details["prompt"] = str(offer["subtitle"])
+
+    elif ev_kind == "convoy":
+        base_act = action_id.split(":", 1)[0]
+        chosen = None
+        for cr in offer.get("crates") or []:
+            if isinstance(cr, dict) and str(cr.get("crate_id", "")) == base_act:
+                chosen = cr
+                break
+        if chosen is not None:
+            details["choice_label"] = str(chosen.get("label", ""))
+            if chosen.get("rarity") and str(chosen.get("rarity")) != "fixed":
+                details["rarity"] = str(chosen["rarity"])
+            if chosen.get("rich_haul"):
+                details["rich_haul_pct"] = int(chosen.get("variance_pct", 0) or 0)
+            if chosen.get("is_contraband"):
+                details["is_contraband"] = True
+            rew = {k: int(round(float(v))) for k, v in (chosen.get("reward") or {}).items() if float(v or 0) > 0}
+            if rew:
+                details["reward"] = rew
+            if int(chosen.get("heal_pct", 0) or 0) > 0:
+                details["heal_pct"] = int(chosen["heal_pct"])
+            tags = [str(t) for t in (chosen.get("stat_tags") or []) if t]
+            if tags:
+                details["tags"] = tags
+
+    elif ev_kind in ("relic_crate", "relic_swap"):
+        src = str(offer.get("source_title", "") or "")
+        if src:
+            details["source_title"] = src
+        rid = str(offer.get("winner_relic_id") or offer.get("incoming_relic_id") or "")
+        if rid in RELICS:
+            details["relic_name"] = RELICS[rid].name
+            details["relic_rarity"] = RELICS[rid].rarity
+        wh = offer.get("winner_heirloom")
+        if isinstance(wh, dict) and wh.get("title"):
+            details["heirloom"] = str(wh["title"])
+        if action_id.startswith("replace:"):
+            old_id = action_id.split(":", 1)[1]
+            if old_id in RELICS:
+                details["replaced_relic"] = RELICS[old_id].name
+        elif action_id == "dismantle_incoming":
+            details["outcome"] = "Dismantled into Insight & Salvage"
+
+    elif ev_kind == "outpost":
+        visit_log = [str(x) for x in (offer.get("visit_log") or []) if str(x).strip()]
+        purchases = int(offer.get("purchases_used", 0) or 0)
+        rested = bool(offer.get("rested", False))
+        rerolls = int(offer.get("reroll_count", 0) or 0)
+        if visit_log or purchases > 0 or rested or rerolls > 0:
+            parts: list[str] = []
+            if purchases > 0:
+                parts.append(f"{purchases} purchase" + ("s" if purchases != 1 else ""))
+            if rested:
+                parts.append("Rested")
+            if rerolls > 0:
+                parts.append(f"{rerolls} reroll" + ("s" if rerolls != 1 else ""))
+            summary = f"Outpost Visit ({', '.join(parts)})" if parts else "Outpost Visit"
+            details["visit_log"] = visit_log
+            details["purchases_used"] = purchases
+            details["rested"] = rested
+            details["reroll_count"] = rerolls
+
+    elif ev_kind == "continent_complete":
+        details["prev_continent_name"] = str(offer.get("prev_continent_name", ""))
+        details["monument_name"] = str(offer.get("monument_name", ""))
+        details["monument_passive"] = str(offer.get("monument_passive", ""))
+        details["boss_name"] = str(offer.get("boss_name", ""))
+        bloot = offer.get("boss_loot")
+        if isinstance(bloot, dict):
+            details["boss_loot"] = {k: int(round(float(v))) for k, v in bloot.items() if float(v or 0) > 0}
+        details["cards_reviewed"] = int(offer.get("cards_reviewed", 0) or 0)
+        details["overdue_cleared"] = int(offer.get("overdue_cleared", 0) or 0)
+        details["turns_taken"] = int(offer.get("turns_taken", 0) or 0)
+        details["resets_in_continent"] = int(offer.get("resets_in_continent", 0) or 0)
+        if offer.get("next_continent_name"):
+            details["next_continent_name"] = str(offer["next_continent_name"])
+        if offer.get("eval_note"):
+            details["eval_note"] = str(offer["eval_note"])
+        carried = str(offer.get("wheel_result_relic_id") or "")
+        if not carried and state.continent and state.continent.expedition_relics:
+            carried = str(state.continent.expedition_relics[0])
+        if carried in RELICS:
+            details["carried_relic"] = f"{RELICS[carried].name} ({RELICS[carried].rarity.title()})"
+        if offer.get("base_loot_rich_haul"):
+            details["rich_loot_pct"] = int(offer.get("base_loot_variance_pct", 0) or 0)
+
+    return summary, details
+
+
+def _has_chronicle_details(entry: dict[str, Any]) -> bool:
+    """Return True when a turn_history row has meaningful verbose info worth expanding."""
+    det = entry.get("details")
+    if isinstance(det, dict) and len(det) > 0:
+        return True
+    summary = str(entry.get("summary", "") or "").strip()
+    node_title = str(entry.get("node_title", "") or "").strip()
+    kind = str(entry.get("node_kind", "") or "").strip()
+    # Skip pointless drawers on bare legacy "Departed Outpost." rows
+    if kind == "outpost" and summary.lower() in ("departed outpost.", "departed outpost"):
+        return False
+    # Show drawer for legacy rows if they have a distinct node title or long multi-clause summary
+    if node_title and node_title.lower() not in summary.lower():
+        return True
+    if len(summary) > 95:
+        return True
+    return False
+
+
 def _make_pill(text: str, color_hex: str, bg_hex: str = "#141821") -> QLabel:
     lbl = QLabel(text)
     lbl.setStyleSheet(
@@ -3255,6 +3490,13 @@ class CampfireDialog(QDialog):
         self._selected_forge_relic_id: str = next(iter(RELICS.keys()))
         self._selected_wonder_id: str = GREAT_WONDERS[0].wonder_id
 
+        # Chronicle two-level collapse (Continent -> Region) & inline accordion expansion state
+        self._chron_init_done: bool = False
+        self._chron_collapsed_continents: set[int] = set()
+        self._chron_collapsed_regions: set[tuple[int, str]] = set()
+        self._chron_expanded_turns: set[int] = set()
+        self._chron_expanded_comets: set[int] = set()
+
         self._build_ui()
         self.refresh_all()
 
@@ -3545,14 +3787,14 @@ class CampfireDialog(QDialog):
         self._tabs.addTab(atlas_scroll, "🗺 Grand Atlas")
 
         # Tab 4: Chronicle
-        chron_scroll = QScrollArea()
-        chron_scroll.setWidgetResizable(True)
+        self._chronicle_scroll = QScrollArea()
+        self._chronicle_scroll.setWidgetResizable(True)
         chron_inner = QWidget()
         self._chronicle_layout = QVBoxLayout(chron_inner)
         self._chronicle_layout.setContentsMargins(12, 12, 12, 12)
-        self._chronicle_layout.setSpacing(10)
-        chron_scroll.setWidget(chron_inner)
-        self._tabs.addTab(chron_scroll, "📜 Chronicle (≤1%)")
+        self._chronicle_layout.setSpacing(6)
+        self._chronicle_scroll.setWidget(chron_inner)
+        self._tabs.addTab(self._chronicle_scroll, "📜 Chronicle (≤1%)")
 
         # Tab 5: Isolated Debug Sandbox (ONLY when debug_mode is ON)
         if self._is_sandbox:
@@ -3658,14 +3900,26 @@ class CampfireDialog(QDialog):
         self._status_lbl.setText("⚡ Finish your choice on the right panel first to unlock the next map step →")
 
     def _on_node_action(self, action_id: str, goto_citadel: bool = False) -> None:
-        cont_num = self._state.continent.number if self._state.continent else 1
-        region_name = self._state.continent.region.name if self._state.continent else ""
-        offer_kind = str((self._state.active_node_offer or {}).get("kind", ""))
-        offer_title = str((self._state.active_node_offer or {}).get("title", ""))
+        pre_offer = dict(self._state.active_node_offer) if isinstance(self._state.active_node_offer, dict) else {}
+        offer_kind = str(pre_offer.get("kind", ""))
+        offer_title = str(pre_offer.get("title", ""))
+        if offer_kind == "continent_complete":
+            cont_num = int(pre_offer.get("prev_continent_number", 1) or 1)
+            region_name = str(pre_offer.get("prev_continent_name", "") or "Region 5 — Apex Boss")
+        else:
+            cont_num = self._state.continent.number if self._state.continent else 1
+            region_name = self._state.continent.region.name if self._state.continent else ""
 
         ok, msg = resolve_node_choice(self._state, action_id, self._config, self._calibration)
         new_offer = self._state.active_node_offer
         new_kind = str(new_offer.get("kind", "")) if isinstance(new_offer, dict) else ""
+
+        # Record intermediate Outpost actions (purchases, rest, reroll) so departing logs a rich visit summary
+        if ok and offer_kind == "outpost" and isinstance(new_offer, dict) and new_kind == "outpost":
+            if action_id != "leave" and msg:
+                vlog = new_offer.setdefault("visit_log", [])
+                if isinstance(vlog, list):
+                    vlog.append(str(msg))
 
         # Keep Shrine / Convoy stage open underneath the Relic Crate Spin (and Swap) modal, then close everything once claimed!
         if ok and offer_kind in ("shrine", "convoy") and new_kind in ("relic_crate", "relic_swap"):
@@ -3684,7 +3938,17 @@ class CampfireDialog(QDialog):
             self._battle_revealed_id = None
             self._force_rewatch_token = None
             if offer_kind:
-                self._storage.append_turn_history(cont_num, region_name, offer_kind, offer_title, msg)
+                log_summary, log_details = _build_chronicle_event_details(
+                    pre_offer, action_id, msg, self._state
+                )
+                self._storage.append_turn_history(
+                    cont_num,
+                    region_name,
+                    offer_kind,
+                    offer_title,
+                    log_summary,
+                    details=log_details,
+                )
         self._persist_and_refresh(msg)
         if goto_citadel:
             self._tabs.setCurrentIndex(1)
@@ -8938,6 +9202,314 @@ class CampfireDialog(QDialog):
 
     # --- Tab 4: Chronicle ---
 
+    def _refresh_chronicle_preserve_scroll(self) -> None:
+        vbar = self._chronicle_scroll.verticalScrollBar()
+        saved_pos = vbar.value() if vbar is not None else 0
+        self._render_chronicle_tab()
+        QTimer.singleShot(
+            0,
+            lambda pos=saved_pos: self._chronicle_scroll.verticalScrollBar().setValue(pos),
+        )
+
+    def _toggle_chron_continent(self, continent_num: int) -> None:
+        if continent_num in self._chron_collapsed_continents:
+            self._chron_collapsed_continents.remove(continent_num)
+        else:
+            self._chron_collapsed_continents.add(continent_num)
+        self._refresh_chronicle_preserve_scroll()
+
+    def _toggle_chron_region(self, continent_num: int, region_label: str) -> None:
+        key = (continent_num, region_label)
+        if key in self._chron_collapsed_regions:
+            self._chron_collapsed_regions.remove(key)
+        else:
+            self._chron_collapsed_regions.add(key)
+        self._refresh_chronicle_preserve_scroll()
+
+    def _toggle_chron_turn(self, turn_id: int) -> None:
+        if turn_id in self._chron_expanded_turns:
+            self._chron_expanded_turns.remove(turn_id)
+        else:
+            self._chron_expanded_turns.add(turn_id)
+        self._refresh_chronicle_preserve_scroll()
+
+    def _toggle_chron_comet(self, card_id: int) -> None:
+        if card_id in self._chron_expanded_comets:
+            self._chron_expanded_comets.remove(card_id)
+        else:
+            self._chron_expanded_comets.add(card_id)
+        self._refresh_chronicle_preserve_scroll()
+
+    def _set_all_chron_collapsed(self, collapsed: bool, all_continents: list[int]) -> None:
+        self._chron_init_done = True
+        if collapsed:
+            self._chron_collapsed_continents = set(all_continents)
+            self._chron_expanded_turns.clear()
+        else:
+            self._chron_collapsed_continents.clear()
+            self._chron_collapsed_regions.clear()
+        self._refresh_chronicle_preserve_scroll()
+
+    def _populate_chronicle_detail_drawer(self, parent_layout: QVBoxLayout, h: dict[str, Any]) -> None:
+        """Render structured verbose event info inside an expanded Chronicle event card."""
+        det = h.get("details") if isinstance(h.get("details"), dict) else {}
+        ev_kind = str(h.get("node_kind", "") or "")
+        node_title = str(h.get("node_title", "") or "").strip()
+        region_name = str(h.get("region_name", "") or "").strip()
+        summary = str(h.get("summary", "") or "").strip()
+
+        drawer = QFrame()
+        drawer.setStyleSheet(
+            "QFrame { background-color: #101622; border: 1px solid #26324A; border-radius: 6px; }"
+        )
+        dl = QVBoxLayout(drawer)
+        dl.setContentsMargins(10, 8, 10, 8)
+        dl.setSpacing(6)
+
+        kind_labels = {
+            "skirmish": "Skirmish Battle",
+            "boss_victory": "Region Boss Victory",
+            "continent_complete": "Continent Reclaimed",
+            "shrine": "Ancient Shrine",
+            "convoy": "Supply Convoy",
+            "outpost": "Frontier Outpost",
+            "region_defeat": "Expedition Repelled",
+            "relic_crate": "Sealed Relic Crate",
+            "relic_swap": "Relic Pack Swap",
+        }
+
+        # Top metadata chip strip
+        meta = QHBoxLayout()
+        meta.setSpacing(5)
+        meta.addWidget(_make_stat_chip(kind_labels.get(ev_kind, ev_kind.replace("_", " ").title() or "Event"), "brass"))
+        if node_title:
+            meta.addWidget(_make_stat_chip(node_title, "neutral"))
+        if region_name:
+            meta.addWidget(_make_stat_chip(region_name, "neutral"))
+        rich_pct = int(det.get("rich_loot_pct") or det.get("rich_haul_pct") or det.get("spoil_rich_pct") or 0)
+        if rich_pct > 0:
+            meta.addWidget(_make_stat_chip(f"✦ Rich Haul +{rich_pct}%", "brass"))
+        meta.addStretch(1)
+        ts_full = QLabel(_format_ts_verbose(float(h.get("resolved_ts", 0.0) or 0.0)))
+        ts_full.setStyleSheet("color: #7C8CA6; font-size: 9.5px; font-weight: 600; border: none; background: transparent;")
+        meta.addWidget(ts_full)
+        dl.addLayout(meta)
+
+        def _add_note(text: str, color: str = "#CBD5E1", bold: bool = False) -> None:
+            lbl = QLabel(text)
+            lbl.setWordWrap(True)
+            lbl.setStyleSheet(
+                f"color: {color}; font-size: 10.5px; font-weight: {'700' if bold else '500'}; "
+                "border: none; background: transparent;"
+            )
+            dl.addWidget(lbl)
+
+        def _add_resource_row(label_prefix: str, res_dict: dict[str, Any]) -> None:
+            parts: list[str] = []
+            for rk, rv in res_dict.items():
+                amt = int(round(float(rv or 0)))
+                if amt <= 0:
+                    continue
+                ic, rnm, rcol = _RESOURCE_UI_META.get(rk, ("•", rk.title(), "#CBD5E1"))
+                parts.append(f"<span style='color:{rcol};font-weight:800;'>{ic} +{amt:,} {rnm}</span>")
+            if parts:
+                rlbl = QLabel(
+                    f"<span style='color:#94A3B8;font-weight:700;'>{label_prefix}:</span>  "
+                    + "   ".join(parts)
+                )
+                rlbl.setTextFormat(Qt.TextFormat.RichText)
+                rlbl.setWordWrap(True)
+                rlbl.setStyleSheet("font-size: 10.5px; border: none; background: transparent;")
+                dl.addWidget(rlbl)
+
+        if not det:
+            # Legacy entry without details_json
+            _add_note(summary, color="#E2E8F0")
+            parent_layout.addWidget(drawer)
+            return
+
+        if ev_kind in ("skirmish", "boss_victory"):
+            enemy = str(det.get("enemy_name", "") or "")
+            rounds = int(det.get("rounds", 0) or 0)
+            if enemy or rounds > 0:
+                bline = f"Opponent: {enemy or 'Unknown Foe'}" + (f"  •  {rounds} Rounds" if rounds > 0 else "")
+                _add_note(bline, color="#E7C87B", bold=True)
+            if det.get("combat_summary"):
+                _add_note(str(det["combat_summary"]), color="#94A3B8")
+            squad_hp = det.get("squad_hp")
+            if isinstance(squad_hp, list) and squad_hp:
+                srow = QHBoxLayout()
+                srow.setSpacing(5)
+                slbl = QLabel("Squad HP:")
+                slbl.setStyleSheet("color: #94A3B8; font-size: 10px; font-weight: 700; border: none; background: transparent;")
+                srow.addWidget(slbl)
+                for hinfo in squad_hp:
+                    if isinstance(hinfo, dict):
+                        hp_cur = int(hinfo.get("hp", 0))
+                        hp_max = max(1, int(hinfo.get("max_hp", 1)))
+                        accent = "danger" if hp_cur <= 0 else ("emerald" if hp_cur * 2 >= hp_max else "brass")
+                        srow.addWidget(_make_stat_chip(f"{hinfo.get('name', 'Hero')} {hp_cur}/{hp_max}", accent))
+                srow.addStretch(1)
+                dl.addLayout(srow)
+            tonics = det.get("tonics_used") or []
+            blessings = det.get("blessings_active") or []
+            if tonics or blessings:
+                erow = QHBoxLayout()
+                erow.setSpacing(5)
+                for tn in tonics:
+                    erow.addWidget(_make_stat_chip(f"🧪 {tn}", "brass"))
+                for bn in blessings:
+                    erow.addWidget(_make_stat_chip(f"✦ {bn}", "neutral"))
+                erow.addStretch(1)
+                dl.addLayout(erow)
+            if det.get("loot_note"):
+                _add_note(str(det["loot_note"]), color="#CBD5E1")
+            if det.get("choice_label"):
+                _add_note(f"Claimed: {det['choice_label']}", color="#A7F3D0", bold=True)
+            if det.get("bonus_tonic"):
+                _add_note(f"Bonus Battle Tonic: 🧪 {det['bonus_tonic']}", color="#E7C87B", bold=True)
+            if det.get("heirloom"):
+                _add_note(f"🔥 Ultra-Mythic Discovery: {det['heirloom']}", color="#FF8A4C", bold=True)
+
+        elif ev_kind == "region_defeat":
+            enemy = str(det.get("enemy_name", "") or "")
+            rounds = int(det.get("rounds", 0) or 0)
+            if enemy:
+                _add_note(f"Slain by {enemy}" + (f" in {rounds} Rounds" if rounds > 0 else ""), color="#FCA5A5", bold=True)
+            if det.get("combat_summary"):
+                _add_note(str(det["combat_summary"]), color="#94A3B8")
+            lessons = {}
+            if int(det.get("lessons_insight", 0) or 0) > 0:
+                lessons["insight"] = int(det["lessons_insight"])
+            if int(det.get("lessons_salvage", 0) or 0) > 0:
+                lessons["salvage"] = int(det["lessons_salvage"])
+            if lessons:
+                _add_resource_row("Lessons & Dismantle Payout", lessons)
+            kept = det.get("kept_relics") or []
+            if kept:
+                krow = QHBoxLayout()
+                krow.setSpacing(5)
+                kl = QLabel("Kept Relics:")
+                kl.setStyleSheet("color: #6BBF7A; font-size: 10px; font-weight: 700; border: none; background: transparent;")
+                krow.addWidget(kl)
+                for kr in kept:
+                    if isinstance(kr, dict):
+                        rcol = RARITY_COLORS.get(str(kr.get("rarity", "common")), "#CBD5E1")
+                        krow.addWidget(_make_pill(str(kr.get("name", "")), rcol))
+                krow.addStretch(1)
+                dl.addLayout(krow)
+            lost = det.get("dismantled_relics") or []
+            if lost:
+                lrow = QHBoxLayout()
+                lrow.setSpacing(5)
+                ll = QLabel("Shattered:")
+                ll.setStyleSheet("color: #E06C75; font-size: 10px; font-weight: 700; border: none; background: transparent;")
+                lrow.addWidget(ll)
+                for lr in lost:
+                    if isinstance(lr, dict):
+                        lrow.addWidget(_make_stat_chip(str(lr.get("name", "")), "danger"))
+                lrow.addStretch(1)
+                dl.addLayout(lrow)
+            c_tonics = det.get("cleared_tonics") or []
+            c_bless = det.get("cleared_blessings") or []
+            if c_tonics or c_bless:
+                _add_note(
+                    "Cleared on Reset: "
+                    + ", ".join([*(f"🧪 {t}" for t in c_tonics), *(f"✦ {b}" for b in c_bless)]),
+                    color="#94A3B8",
+                )
+
+        elif ev_kind in ("shrine", "convoy"):
+            if det.get("prompt"):
+                _add_note(str(det["prompt"]), color="#94A3B8")
+            if det.get("choice_label"):
+                crow = QHBoxLayout()
+                crow.setSpacing(6)
+                cl = QLabel(f"Selected: {det['choice_label']}")
+                cl.setStyleSheet("color: #F8FAFC; font-size: 11px; font-weight: 800; border: none; background: transparent;")
+                crow.addWidget(cl)
+                rar = str(det.get("rarity", "") or "")
+                if rar and rar in RARITY_COLORS:
+                    crow.addWidget(_make_pill(rar.replace("_", " ").title(), RARITY_COLORS[rar]))
+                if det.get("is_contraband"):
+                    crow.addWidget(_make_stat_chip("Contraband Crate", "brass"))
+                crow.addStretch(1)
+                dl.addLayout(crow)
+            if isinstance(det.get("reward"), dict) and det["reward"]:
+                _add_resource_row("Resources Gained", det["reward"])
+            extras: list[str] = []
+            if int(det.get("heal_pct", 0) or 0) > 0:
+                extras.append(f"+{int(det['heal_pct'])}% Squad HP")
+            if int(det.get("cost_gold", 0) or 0) > 0:
+                extras.append(f"Cost: -{int(det['cost_gold']):,} Gold")
+            if extras:
+                _add_note("  •  ".join(extras), color="#CBD5E1")
+            tags = det.get("tags") or []
+            if tags:
+                trow = QHBoxLayout()
+                trow.setSpacing(5)
+                for tg in tags[:5]:
+                    trow.addWidget(_make_stat_chip(str(tg), "neutral"))
+                trow.addStretch(1)
+                dl.addLayout(trow)
+
+        elif ev_kind in ("relic_crate", "relic_swap"):
+            if det.get("source_title"):
+                _add_note(f"Source: {det['source_title']}", color="#94A3B8")
+            if det.get("relic_name"):
+                rrow = QHBoxLayout()
+                rrow.setSpacing(6)
+                rcol = RARITY_COLORS.get(str(det.get("relic_rarity", "common")), "#CBD5E1")
+                rrow.addWidget(_make_pill(str(det["relic_name"]), rcol))
+                if det.get("replaced_relic"):
+                    rrow.addWidget(_make_stat_chip(f"Replaced {det['replaced_relic']}", "neutral"))
+                elif det.get("outcome"):
+                    rrow.addWidget(_make_stat_chip(str(det["outcome"]), "brass"))
+                rrow.addStretch(1)
+                dl.addLayout(rrow)
+            if det.get("heirloom"):
+                _add_note(f"🔥 Ultra-Mythic Heirloom: {det['heirloom']}", color="#FF8A4C", bold=True)
+
+        elif ev_kind == "outpost":
+            vlog = det.get("visit_log") or []
+            if vlog:
+                for entry_txt in vlog:
+                    _add_note(f"• {entry_txt}", color="#CBD5E1")
+            else:
+                _add_note(summary, color="#CBD5E1")
+
+        elif ev_kind == "continent_complete":
+            if det.get("monument_name"):
+                _add_note(
+                    f"★ Monument Erected: {det['monument_name']}"
+                    + (f" — {det['monument_passive']}" if det.get("monument_passive") else ""),
+                    color="#E7C87B",
+                    bold=True,
+                )
+            if det.get("boss_name"):
+                _add_note(f"Apex Boss Slain: {det['boss_name']}", color="#CBD5E1")
+            if isinstance(det.get("boss_loot"), dict) and det["boss_loot"]:
+                _add_resource_row("Apex Boss Spoils", det["boss_loot"])
+            if det.get("carried_relic"):
+                _add_note(f"Carried Relic: {det['carried_relic']}", color="#A7F3D0", bold=True)
+            stat_row = QHBoxLayout()
+            stat_row.setSpacing(5)
+            stat_row.addWidget(_make_stat_chip(f"{int(det.get('cards_reviewed', 0)):,} Cards", "neutral"))
+            stat_row.addWidget(_make_stat_chip(f"{int(det.get('turns_taken', 0))} Turns", "neutral"))
+            if int(det.get("overdue_cleared", 0)) > 0:
+                stat_row.addWidget(_make_stat_chip(f"{int(det['overdue_cleared'])} Overdue", "brass"))
+            resets = int(det.get("resets_in_continent", 0))
+            stat_row.addWidget(_make_stat_chip(f"{resets} Defeats", "emerald" if resets == 0 else "danger"))
+            stat_row.addStretch(1)
+            dl.addLayout(stat_row)
+            if det.get("eval_note"):
+                _add_note(str(det["eval_note"]), color="#94A3B8")
+
+        else:
+            _add_note(summary, color="#E2E8F0")
+
+        parent_layout.addWidget(drawer)
+
     def _render_chronicle_tab(self) -> None:
         _clear_layout(self._chronicle_layout)
         st = self._state
@@ -8953,6 +9525,11 @@ class CampfireDialog(QDialog):
         top.addWidget(backup_btn)
         self._chronicle_layout.addLayout(top)
 
+        archetype_labels = {
+            "dread_nemesis": "Dread Nemesis",
+            "timeworn_titan": "Timeworn Titan",
+            "ancient_relic": "Ancient Relic",
+        }
         entries = self._storage.list_chronicle_entries(limit=80)
         if not entries:
             empty = QLabel("No Comet Encounters logged yet. Only the rarest ≤1% of reviews trigger a painted crest.")
@@ -8961,12 +9538,20 @@ class CampfireDialog(QDialog):
             self._chronicle_layout.addWidget(empty)
         else:
             for e in entries:
-                card = QFrame()
-                card.setProperty("class", "gameCard")
-                el = QHBoxLayout(card)
-                el.setContentsMargins(10, 7, 10, 7)
+                cid_num = int(e["card_id"])
+                is_exp = cid_num in self._chron_expanded_comets
+                accent = {"dread_nemesis": "#E06C75", "timeworn_titan": "#D4A853", "ancient_relic": "#F6C85F"}.get(
+                    e["archetype"], "#CBD5E1"
+                )
+                card = _ClickableCard(lambda k=cid_num: self._toggle_chron_comet(k))
+                card.setProperty("class", "gameCardSelected" if is_exp else "gameCard")
+                card.setToolTip("Click to toggle full Comet encounter record.")
+                outer = QVBoxLayout(card)
+                outer.setContentsMargins(10, 7, 10, 7)
+                outer.setSpacing(6)
+
+                el = QHBoxLayout()
                 el.setSpacing(10)
-                accent = {"dread_nemesis": "#E06C75", "timeworn_titan": "#D4A853", "ancient_relic": "#F6C85F"}.get(e["archetype"], "#CBD5E1")
                 crest = QLabel()
                 crest.setStyleSheet("border: none; background: transparent;")
                 crest.setPixmap(load_pixmap("emblems", f"comet_{e['archetype']}", 40, 40, border_radius=7, border_hex=accent))
@@ -8986,11 +9571,81 @@ class CampfireDialog(QDialog):
                 crow.addStretch(1)
                 ec.addLayout(crow)
                 el.addLayout(ec, 1)
+
+                chev = QLabel("▾" if is_exp else "▸")
+                chev.setStyleSheet(
+                    f"color: {'#E7C87B' if is_exp else '#64748B'}; font-size: 12px; font-weight: 800; "
+                    "border: none; background: transparent;"
+                )
+                el.addWidget(chev)
+                outer.addLayout(el)
+
+                if is_exp:
+                    cdrawer = QFrame()
+                    cdrawer.setStyleSheet(
+                        "QFrame { background-color: #101622; border: 1px solid #26324A; border-radius: 6px; }"
+                    )
+                    cdl = QVBoxLayout(cdrawer)
+                    cdl.setContentsMargins(10, 7, 10, 7)
+                    cdl.setSpacing(5)
+                    r1 = QHBoxLayout()
+                    r1.setSpacing(5)
+                    r1.addWidget(_make_stat_chip(archetype_labels.get(str(e["archetype"]), str(e["archetype"]).title()), "brass"))
+                    if e.get("last_rating"):
+                        r1.addWidget(_make_stat_chip(f"Last Rating: {str(e['last_rating']).title()}", "neutral"))
+                    r1.addWidget(_make_stat_chip(f"Card #{cid_num}", "neutral"))
+                    r1.addStretch(1)
+                    cdl.addLayout(r1)
+                    meta_lbl = QLabel(
+                        f"First Sighted: {_format_ts_verbose(float(e.get('first_seen_ts', 0.0) or 0.0))}   •   "
+                        f"Last Sighted: {_format_ts_verbose(float(e.get('last_seen_ts', 0.0) or 0.0))}   •   "
+                        f"Peak Difficulty: {float(e.get('peak_difficulty', 0.0)):.2f}"
+                    )
+                    meta_lbl.setWordWrap(True)
+                    meta_lbl.setStyleSheet("color: #94A3B8; font-size: 10.5px; border: none; background: transparent;")
+                    cdl.addWidget(meta_lbl)
+                    outer.addWidget(cdrawer)
+
                 self._chronicle_layout.addWidget(card)
 
-        hist_hdr = QLabel("RECENT EXPEDITION TIMELINE")
+        # --- Two-Level Expedition Chronicle (Continent -> Region -> Expandable Events) ---
+        history = self._storage.list_turn_history(limit=500)
+
+        # Group newest-first by Continent, then by Region preserving reverse-chronological order
+        continent_order: list[int] = []
+        continent_map: dict[int, list[dict[str, Any]]] = {}
+        for h in history:
+            c_num = int(h.get("continent_num", 1) or 1)
+            if c_num not in continent_map:
+                continent_order.append(c_num)
+                continent_map[c_num] = []
+            continent_map[c_num].append(h)
+
+        # Default collapse state on first open: keep latest Continent expanded, collapse older Continents
+        if not self._chron_init_done and continent_order:
+            self._chron_collapsed_continents = set(continent_order[1:])
+            self._chron_init_done = True
+
+        hist_top = QHBoxLayout()
+        hist_top.setSpacing(6)
+        hist_hdr = QLabel(
+            f"EXPEDITION CHRONICLE  ({len(history)} Events"
+            + (f"  •  {len(continent_order)} Continent" + ("s" if len(continent_order) != 1 else "") if continent_order else "")
+            + ")"
+        )
         hist_hdr.setStyleSheet("font-size: 11.5px; font-weight: 800; color: #E7C87B; letter-spacing: 0.7px; margin-top: 6px;")
-        self._chronicle_layout.addWidget(hist_hdr)
+        hist_top.addWidget(hist_hdr, 1)
+
+        if continent_order:
+            exp_all_btn = QPushButton("Expand All")
+            exp_all_btn.setFixedHeight(24)
+            exp_all_btn.clicked.connect(lambda _c=False, cs=list(continent_order): self._set_all_chron_collapsed(False, cs))
+            col_all_btn = QPushButton("Collapse All")
+            col_all_btn.setFixedHeight(24)
+            col_all_btn.clicked.connect(lambda _c=False, cs=list(continent_order): self._set_all_chron_collapsed(True, cs))
+            hist_top.addWidget(exp_all_btn)
+            hist_top.addWidget(col_all_btn)
+        self._chronicle_layout.addLayout(hist_top)
 
         kind_emblems = {
             "skirmish": "node_skirmish",
@@ -9000,35 +9655,187 @@ class CampfireDialog(QDialog):
             "convoy": "node_convoy",
             "outpost": "node_outpost",
             "region_defeat": "defeat_banner",
+            "relic_crate": "node_shrine",
+            "relic_swap": "node_shrine",
         }
-        history = self._storage.list_turn_history(limit=25)
+
         if not history:
             no_h = QLabel("No expedition turns recorded yet.")
             no_h.setStyleSheet("color: #64748B; font-size: 11px;")
             self._chronicle_layout.addWidget(no_h)
         else:
-            for h in history:
-                row_f = QFrame()
-                row_f.setStyleSheet(
-                    "QFrame { background-color: #161D2B; border: 1px solid #283349; border-radius: 7px; }"
+            for c_num in continent_order:
+                c_rows = continent_map[c_num]
+                c_collapsed = c_num in self._chron_collapsed_continents
+
+                # Group regions within this Continent
+                region_order: list[str] = []
+                region_map: dict[str, list[dict[str, Any]]] = {}
+                for row in c_rows:
+                    r_lbl = str(row.get("region_name", "") or "").strip() or "Expedition Route"
+                    if r_lbl not in region_map:
+                        region_order.append(r_lbl)
+                        region_map[r_lbl] = []
+                    region_map[r_lbl].append(row)
+
+                boss_cnt = sum(1 for r in c_rows if str(r.get("node_kind", "")) == "boss_victory")
+                def_cnt = sum(1 for r in c_rows if str(r.get("node_kind", "")) == "region_defeat")
+                reclaimed = any(str(r.get("node_kind", "")) == "continent_complete" for r in c_rows)
+                newest_ts = float(c_rows[0].get("resolved_ts", 0.0) or 0.0)
+                oldest_ts = float(c_rows[-1].get("resolved_ts", 0.0) or 0.0)
+                d_start, d_end = _format_ts(oldest_ts), _format_ts(newest_ts)
+                date_span = d_end if d_start == d_end else f"{d_start} → {d_end}"
+
+                # Level 1: Collapsible Continent Header
+                cont_hdr = _ClickableCard(lambda cn=c_num: self._toggle_chron_continent(cn))
+                if c_collapsed:
+                    cont_hdr.setStyleSheet(
+                        "QFrame { background-color: #161D2B; border: 1px solid #2C3952; border-radius: 8px; }"
+                    )
+                else:
+                    cont_hdr.setStyleSheet(
+                        "QFrame { background-color: #1C2332; border: 1.2px solid #8A6D35; border-radius: 8px; }"
+                    )
+                cont_hdr.setToolTip("Click to collapse or expand this Continent's events.")
+                chl = QHBoxLayout(cont_hdr)
+                chl.setContentsMargins(11, 7, 11, 7)
+                chl.setSpacing(8)
+
+                c_chev = QLabel("▸" if c_collapsed else "▾")
+                c_chev.setStyleSheet("color: #E7C87B; font-size: 13px; font-weight: 800; border: none; background: transparent;")
+                chl.addWidget(c_chev)
+
+                c_title = QLabel(f"Continent {c_num}")
+                c_title.setStyleSheet(
+                    f"color: {'#E7C87B' if not c_collapsed else '#F8FAFC'}; font-size: 12.5px; font-weight: 800; "
+                    "border: none; background: transparent;"
                 )
-                rl = QHBoxLayout(row_f)
-                rl.setContentsMargins(9, 5, 10, 5)
-                rl.setSpacing(8)
-                emb_key = kind_emblems.get(str(h.get("node_kind", "")), "node_start")
-                eic = QLabel()
-                eic.setStyleSheet("border: none; background: transparent;")
-                eic.setPixmap(load_pixmap("emblems", emb_key, 22, 22, border_radius=5))
-                rl.addWidget(eic)
-                rl.addWidget(_make_stat_chip(f"C{h['continent_num']}", "brass"))
-                sum_lbl = QLabel(str(h.get("summary", "")))
-                sum_lbl.setWordWrap(True)
-                sum_lbl.setStyleSheet("color: #E2E8F0; font-size: 11px; font-weight: 600; border: none; background: transparent;")
-                rl.addWidget(sum_lbl, 1)
-                ts_lbl = QLabel(_format_ts(h["resolved_ts"]))
-                ts_lbl.setStyleSheet("color: #64748B; font-size: 9.5px; font-weight: 600; border: none; background: transparent;")
-                rl.addWidget(ts_lbl)
-                self._chronicle_layout.addWidget(row_f)
+                chl.addWidget(c_title)
+                chl.addWidget(_make_stat_chip(f"{len(c_rows)} Events", "neutral"))
+                chl.addWidget(
+                    _make_stat_chip(f"{len(region_order)} Region" + ("s" if len(region_order) != 1 else ""), "neutral")
+                )
+                if reclaimed:
+                    chl.addWidget(_make_stat_chip("★ Reclaimed", "emerald"))
+                if boss_cnt > 0:
+                    chl.addWidget(_make_stat_chip(f"{boss_cnt} Boss" + ("es" if boss_cnt != 1 else ""), "brass"))
+                if def_cnt > 0:
+                    chl.addWidget(_make_stat_chip(f"{def_cnt} Defeat" + ("s" if def_cnt != 1 else ""), "danger"))
+                chl.addStretch(1)
+
+                c_date = QLabel(date_span)
+                c_date.setStyleSheet("color: #7C8CA6; font-size: 9.5px; font-weight: 600; border: none; background: transparent;")
+                chl.addWidget(c_date)
+                self._chronicle_layout.addWidget(cont_hdr)
+
+                if c_collapsed:
+                    continue
+
+                # Level 2: Collapsible Region Sub-Groups inside this Continent
+                for r_lbl in region_order:
+                    r_rows = region_map[r_lbl]
+                    r_collapsed = (c_num, r_lbl) in self._chron_collapsed_regions
+                    r_boss = sum(1 for r in r_rows if str(r.get("node_kind", "")) == "boss_victory")
+                    r_def = sum(1 for r in r_rows if str(r.get("node_kind", "")) == "region_defeat")
+
+                    reg_wrap = QHBoxLayout()
+                    reg_wrap.setContentsMargins(14, 0, 0, 0)
+                    reg_wrap.setSpacing(0)
+
+                    reg_hdr = _ClickableCard(lambda cn=c_num, rl=r_lbl: self._toggle_chron_region(cn, rl))
+                    reg_hdr.setStyleSheet(
+                        "QFrame { background-color: #131A27; border: 1px solid #26334B; border-radius: 6px; }"
+                    )
+                    reg_hdr.setToolTip("Click to collapse or expand this Region's events.")
+                    rhl = QHBoxLayout(reg_hdr)
+                    rhl.setContentsMargins(9, 5, 10, 5)
+                    rhl.setSpacing(7)
+
+                    r_chev = QLabel("▸" if r_collapsed else "▾")
+                    r_chev.setStyleSheet("color: #94A3B8; font-size: 11px; font-weight: 800; border: none; background: transparent;")
+                    rhl.addWidget(r_chev)
+
+                    r_name_lbl = QLabel(r_lbl)
+                    r_name_lbl.setStyleSheet("color: #CBD5E1; font-size: 11.5px; font-weight: 800; border: none; background: transparent;")
+                    rhl.addWidget(r_name_lbl)
+                    rhl.addWidget(_make_stat_chip(f"{len(r_rows)}", "neutral"))
+                    if r_boss > 0:
+                        rhl.addWidget(_make_stat_chip("Boss Cleared", "brass"))
+                    if r_def > 0:
+                        rhl.addWidget(_make_stat_chip(f"{r_def} Defeat" + ("s" if r_def != 1 else ""), "danger"))
+                    rhl.addStretch(1)
+
+                    r_ts = QLabel(_format_ts(float(r_rows[0].get("resolved_ts", 0.0) or 0.0)))
+                    r_ts.setStyleSheet("color: #64748B; font-size: 9.5px; font-weight: 600; border: none; background: transparent;")
+                    rhl.addWidget(r_ts)
+
+                    reg_wrap.addWidget(reg_hdr, 1)
+                    self._chronicle_layout.addLayout(reg_wrap)
+
+                    if r_collapsed:
+                        continue
+
+                    # Event Rows inside this Region (left-click to open inline detail drawer if appropriate)
+                    for h in r_rows:
+                        tid = int(h.get("turn_id", 0) or 0)
+                        can_expand = _has_chronicle_details(h)
+                        is_open = can_expand and (tid in self._chron_expanded_turns)
+
+                        ev_wrap = QHBoxLayout()
+                        ev_wrap.setContentsMargins(28, 0, 0, 0)
+                        ev_wrap.setSpacing(0)
+
+                        if can_expand:
+                            row_f: QFrame = _ClickableCard(lambda t_id=tid: self._toggle_chron_turn(t_id))
+                            row_f.setToolTip("Click to toggle full event details.")
+                        else:
+                            row_f = QFrame()
+
+                        if is_open:
+                            row_f.setStyleSheet(
+                                "QFrame { background-color: #1A2130; border: 1.2px solid #8A6D35; border-radius: 7px; }"
+                            )
+                        else:
+                            row_f.setStyleSheet(
+                                "QFrame { background-color: #161D2B; border: 1px solid #283349; border-radius: 7px; }"
+                            )
+
+                        outer_rl = QVBoxLayout(row_f)
+                        outer_rl.setContentsMargins(9, 5, 10, 5)
+                        outer_rl.setSpacing(6)
+
+                        rl = QHBoxLayout()
+                        rl.setSpacing(8)
+                        emb_key = kind_emblems.get(str(h.get("node_kind", "")), "node_start")
+                        eic = QLabel()
+                        eic.setStyleSheet("border: none; background: transparent;")
+                        eic.setPixmap(load_pixmap("emblems", emb_key, 22, 22, border_radius=5))
+                        rl.addWidget(eic)
+
+                        sum_lbl = QLabel(str(h.get("summary", "")))
+                        sum_lbl.setWordWrap(True)
+                        sum_lbl.setStyleSheet("color: #E2E8F0; font-size: 11px; font-weight: 600; border: none; background: transparent;")
+                        rl.addWidget(sum_lbl, 1)
+
+                        ts_lbl = QLabel(_format_ts(float(h.get("resolved_ts", 0.0) or 0.0)))
+                        ts_lbl.setStyleSheet("color: #64748B; font-size: 9.5px; font-weight: 600; border: none; background: transparent;")
+                        rl.addWidget(ts_lbl)
+
+                        if can_expand:
+                            ev_chev = QLabel("▾" if is_open else "▸")
+                            ev_chev.setStyleSheet(
+                                f"color: {'#E7C87B' if is_open else '#7C8CA6'}; font-size: 11px; font-weight: 800; "
+                                "border: none; background: transparent;"
+                            )
+                            rl.addWidget(ev_chev)
+
+                        outer_rl.addLayout(rl)
+
+                        if is_open:
+                            self._populate_chronicle_detail_drawer(outer_rl, h)
+
+                        ev_wrap.addWidget(row_f, 1)
+                        self._chronicle_layout.addLayout(ev_wrap)
 
         self._chronicle_layout.addStretch(1)
 

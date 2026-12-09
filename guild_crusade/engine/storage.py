@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS turn_history (
     region_name TEXT NOT NULL,
     node_kind TEXT NOT NULL,
     node_title TEXT NOT NULL,
-    summary TEXT NOT NULL
+    summary TEXT NOT NULL,
+    details_json TEXT NOT NULL DEFAULT ''
 );
 """
 
@@ -56,6 +57,14 @@ class CrusadeStorage:
         self._conn.execute("PRAGMA journal_mode=WAL;")
         self._conn.execute("PRAGMA synchronous=NORMAL;")
         self._conn.executescript(SCHEMA_SQL)
+        cols = {
+            str(r["name"])
+            for r in self._conn.execute("PRAGMA table_info(turn_history)").fetchall()
+        }
+        if "details_json" not in cols:
+            self._conn.execute(
+                "ALTER TABLE turn_history ADD COLUMN details_json TEXT NOT NULL DEFAULT ''"
+            )
         self._conn.commit()
 
     @property
@@ -185,15 +194,24 @@ class CrusadeStorage:
         node_title: str,
         summary: str,
         now_ts: Optional[float] = None,
+        details: Optional[dict[str, Any]] = None,
     ) -> None:
         ts = now_ts if now_ts is not None else time.time()
+        details_payload = ""
+        if isinstance(details, dict) and details:
+            try:
+                details_payload = json.dumps(details, separators=(",", ":"))
+            except Exception:
+                details_payload = ""
         with self._conn:
             self._conn.execute(
                 """
-                INSERT INTO turn_history (resolved_ts, continent_num, region_name, node_kind, node_title, summary)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO turn_history (
+                    resolved_ts, continent_num, region_name, node_kind, node_title, summary, details_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (ts, continent_num, region_name, node_kind, node_title, summary),
+                (ts, continent_num, region_name, node_kind, node_title, summary, details_payload),
             )
 
     def list_turn_history(self, limit: int = 40) -> list[dict[str, Any]]:
@@ -205,7 +223,21 @@ class CrusadeStorage:
             """,
             (max(1, int(limit)),),
         ).fetchall()
-        return [dict(r) for r in rows]
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            item = dict(r)
+            raw_det = item.get("details_json") or ""
+            parsed: dict[str, Any] = {}
+            if isinstance(raw_det, str) and raw_det.strip():
+                try:
+                    loaded = json.loads(raw_det)
+                    if isinstance(loaded, dict):
+                        parsed = loaded
+                except Exception:
+                    parsed = {}
+            item["details"] = parsed
+            out.append(item)
+        return out
 
     def export_backup_json(self, output_path: Path) -> Path:
         state = self.load_state()
