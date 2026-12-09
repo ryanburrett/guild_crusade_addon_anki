@@ -695,8 +695,11 @@ class _BattleStageCanvas(QWidget):
         if enemy.get("stunned"):
             sr = int(enemy.get("stunned_rounds", 1) or 1)
             bullets.append(("💫 Stunned:", f"Skips next combat turn ({sr}r left)"))
-        desc = str(enemy.get("trait_name", "") or (adef.kit_desc if adef is not None else ""))
-        sub = "REGION BOSS" if enemy.get("is_boss") else f"{(adef.name if adef else arch_id.title())} • {str(enemy.get('row', 'front')).title()} Row"
+        if enemy.get("is_boss"):
+            desc = str(enemy.get("trait_name", "") or (adef.kit_desc if adef is not None else ""))
+        else:
+            desc = str((adef.kit_desc if adef is not None else "") or enemy.get("trait_name", ""))
+        sub = "REGION BOSS" if enemy.get("is_boss") else f"{(adef.label if adef else arch_id.replace('_', ' ').title())} • {str(enemy.get('row', 'front')).title()} Row"
         return build_rich_tooltip_html(
             str(enemy.get("name", "Enemy")),
             subtitle=sub,

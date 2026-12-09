@@ -1765,6 +1765,18 @@ class TestWorldAndPersistence(unittest.TestCase):
         self.assertIn("self._skill_callouts", arena_src)
         self.assertIn("Weakened", arena_src)
 
+        # Verify all adef.<attr> and cdef.<attr> references match actual dataclass fields
+        import dataclasses
+        from guild_crusade.engine.content import EnemyArchetypeDef, GuildClassDef
+        valid_adef_fields = {f.name for f in dataclasses.fields(EnemyArchetypeDef)}
+        valid_cdef_fields = {f.name for f in dataclasses.fields(GuildClassDef)}
+        for node in ast.walk(arena_tree):
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                if node.value.id == "adef":
+                    self.assertIn(node.attr, valid_adef_fields, f"Invalid EnemyArchetypeDef attribute: adef.{node.attr}")
+                elif node.value.id == "cdef":
+                    self.assertIn(node.attr, valid_cdef_fields, f"Invalid GuildClassDef attribute: cdef.{node.attr}")
+
         map_src = (ui_dir / "map_canvas.py").read_text(encoding="utf-8")
         self.assertIn("variable rewards", map_src)
 
