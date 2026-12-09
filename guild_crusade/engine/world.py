@@ -391,6 +391,9 @@ def generate_region_map(
         "swarm": (5, "Swarm"),
         "duo": (2, "Elite Duo"),
     }
+    shrine_bag: list[Any] = list(SHRINE_EVENTS)
+    rng.shuffle(shrine_bag)
+    shrine_idx = 0
 
     for col in range(1, REGION_COLUMNS - 1):
         for row in range(REGION_ROWS):
@@ -406,11 +409,21 @@ def generate_region_map(
 
             enc_style = ""
             enemy_cnt = 0
+            shrine_eid = ""
             title = rng.choice(NODE_TITLES[kind])
             if kind == "skirmish":
                 enc_style = "pack" if col == 1 else rng.choice(skirmish_styles)
                 enemy_cnt, style_lbl = style_meta[enc_style]
                 title = f"{title} — {style_lbl} ({enemy_cnt} Foes)"
+            elif kind == "shrine":
+                if shrine_idx >= len(shrine_bag):
+                    shrine_bag = list(SHRINE_EVENTS)
+                    rng.shuffle(shrine_bag)
+                    shrine_idx = 0
+                sev = shrine_bag[shrine_idx]
+                shrine_idx += 1
+                shrine_eid = sev.event_id
+                title = sev.title
 
             nodes[nid] = MapNode(
                 node_id=nid,
@@ -422,6 +435,7 @@ def generate_region_map(
                 cleared=False,
                 encounter_style=enc_style,
                 enemy_count=enemy_cnt,
+                shrine_event_id=shrine_eid,
             )
 
     # Rotate Boss encounter formats across the Continent so Solo, Boss + Escorts & Twin Bosses all shine!
@@ -1720,6 +1734,7 @@ def _build_shrine_offer(
     ledger_dict: Optional[dict[str, Any]] = None,
     include_heirloom: bool = True,
     title_prefix: str = "",
+    shrine_event_id: str = "",
 ) -> dict[str, Any]:
     """Generate a 2-slot Ancient Shrine offer using the unified 60/25/10/4.95/0.05 rarity table.
 
@@ -1730,7 +1745,9 @@ def _build_shrine_offer(
     """
     assert state.continent is not None
     rng = random.Random(rng_seed)
-    event = rng.choice(SHRINE_EVENTS)
+    event = next((ev for ev in SHRINE_EVENTS if ev.event_id == shrine_event_id), None)
+    if event is None:
+        event = rng.choice(SHRINE_EVENTS)
     heirloom = roll_ultra_rare_heirloom(state, "shrine", rng_seed) if include_heirloom else None
     affinities = set(SHRINE_THEMATIC_AFFINITIES.get(event.event_id, ()))
 
@@ -2296,6 +2313,7 @@ def enter_map_node(
             rng_seed=rng_seed,
             ledger_dict=ledger.to_dict(),
             include_heirloom=True,
+            shrine_event_id=node.shrine_event_id,
         )
         return True, f"Discovered {state.active_node_offer['title']}."
 

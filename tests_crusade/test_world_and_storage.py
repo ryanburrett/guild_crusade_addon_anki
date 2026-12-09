@@ -1628,6 +1628,77 @@ class TestWorldAndPersistence(unittest.TestCase):
         self.assertIn("SQUAD VITALITY", rew_src)
         self.assertIn("Heal restores +", rew_src)
 
+    def test_tabletop_map_shrine_preassignment_assets_and_tilt_shift_architecture(self) -> None:
+        import ast
+        from guild_crusade.engine.content import SHRINE_EVENTS
+        from guild_crusade.engine.models import MapNode
+        from guild_crusade.engine.world import enter_map_node, generate_region_map
+
+        valid_shrine_ids = {ev.event_id for ev in SHRINE_EVENTS}
+
+        # 1. Every Shrine node generated on a RegionMap has a valid pre-assigned shrine_event_id & persists
+        reg = generate_region_map(continent_number=1, region_index=0, seed=4242)
+        shrine_nodes = [n for n in reg.nodes.values() if n.kind == "shrine"]
+        self.assertGreaterEqual(len(shrine_nodes), 1)
+        for sn in shrine_nodes:
+            self.assertIn(sn.shrine_event_id, valid_shrine_ids)
+            rt = MapNode.from_dict(sn.to_dict())
+            self.assertEqual(rt.shrine_event_id, sn.shrine_event_id)
+
+        # 2. Landing on a pre-assigned Shrine node opens THAT exact Shrine archetype
+        cfg = AddonConfig()
+        state = CampaignState(banked_turns=5)
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+        first_shrine = next(n for n in state.continent.region.nodes.values() if n.kind == "shrine" and n.col == 1)
+        expected_eid = first_shrine.shrine_event_id
+        self.assertIn(expected_eid, valid_shrine_ids)
+        ok, _ = enter_map_node(state, first_shrine.node_id, cfg)
+        self.assertTrue(ok)
+        assert state.active_node_offer is not None
+        self.assertEqual(state.active_node_offer.get("kind"), "shrine")
+        self.assertEqual(state.active_node_offer.get("event_id"), expected_eid)
+
+        # 3. All 9 dedicated painted tabletop node icons exist in assets/emblems/
+        emblems_dir = Path(__file__).resolve().parents[1] / "guild_crusade" / "assets" / "emblems"
+        for fname in (
+            "skirmish_pack.jpg",
+            "skirmish_swarm.jpg",
+            "skirmish_duo.jpg",
+            "shrine_sunken_archive.jpg",
+            "shrine_wandering_smith.jpg",
+            "shrine_obsidian_obelisk.jpg",
+            "shrine_merchant_caravan.jpg",
+            "shrine_watchtower_cache.jpg",
+            "shrine_echoing_vault.jpg",
+        ):
+            self.assertTrue((emblems_dir / fname).is_file(), f"Missing tabletop map icon: {fname}")
+
+        # 4. Pure-QPainter tilt-shift, winding trails, 3-Hero miniature & march animation checks
+        ui_dir = Path(__file__).resolve().parents[1] / "guild_crusade" / "ui"
+        map_src = (ui_dir / "map_canvas.py").read_text(encoding="utf-8")
+        map_tree = ast.parse(map_src, filename=str(ui_dir / "map_canvas.py"))
+        self.assertNotIn("QGraphicsBlurEffect", map_src)
+        self.assertNotIn("QGraphicsOpacityEffect", map_src)
+        map_cls = next(n for n in map_tree.body if isinstance(n, ast.ClassDef) and n.name == "RegionMapCanvas")
+        map_methods = {n.name for n in map_cls.body if isinstance(n, ast.FunctionDef)}
+        for expected in (
+            "set_viewport_window",
+            "stop_animations",
+            "_build_winding_trail",
+            "_draw_tilt_shift_dof_overlay",
+            "_draw_party_miniature",
+            "_start_march_to",
+            "_finish_march_now",
+        ):
+            self.assertIn(expected, map_methods)
+
+        camp_src = (ui_dir / "campfire_dialog.py").read_text(encoding="utf-8")
+        self.assertIn("on_camera_follow=self._on_map_camera_follow", camp_src)
+        self.assertIn("self._sync_map_viewport_window", camp_src)
+        self.assertIn("party_ids=list(st.citadel.active_party[:3])", camp_src)
+        self.assertIn("self._map_canvas.stop_animations()", camp_src)
+
 
 if __name__ == "__main__":
     unittest.main()

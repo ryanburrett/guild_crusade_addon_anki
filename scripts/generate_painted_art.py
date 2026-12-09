@@ -602,6 +602,49 @@ JOBS: list[tuple[str, str, str, list[tuple[str, float, float, float, float, int,
             ("districts/arcane_exchange.jpg", 0.015, 0.015, 0.465, 0.465, 192, 192),
         ],
     ),
+    (
+        "map_nodes_1",
+        "1:1",
+        STYLE_ICON
+        + "\nGenerate 4 distinct dark painted fantasy tabletop map node emblems in a 2x2 grid (bold readable silhouettes, NO text, NO numbers, NO letters):\n"
+        "- Top-Left (Skirmish Pack — crimson-ember lighting): Three crossed jagged iron raider blades and a tattered crimson war-pennant jutting from a dark crag.\n"
+        "- Top-Right (Skirmish Swarm — wild orange-crimson glow): Dense bristling cluster of five jagged dark spears, wolf-pack silhouettes and swarming ember eyes in smoky mist.\n"
+        "- Bottom-Left (Skirmish Elite Duo — gilded crimson-gold lighting): Twin massive ornate gilded-iron horned war-helms and crossed twin heavy battleaxes glowing with molten gold.\n"
+        "- Bottom-Right (Shrine Sunken Archive — luminous aqua-teal glow): Flooded ancient marble lectern rising from dark water with glowing cyan parchment scrolls and a brass astrolabe.",
+        [
+            ("emblems/skirmish_pack.jpg", 0.055, 0.020, 0.380, 0.380, 192, 192),
+            ("emblems/skirmish_swarm.jpg", 0.555, 0.020, 0.380, 0.380, 192, 192),
+            ("emblems/skirmish_duo.jpg", 0.065, 0.515, 0.360, 0.360, 192, 192),
+            ("emblems/shrine_sunken_archive.jpg", 0.565, 0.515, 0.360, 0.360, 192, 192),
+        ],
+    ),
+    (
+        "map_nodes_2",
+        "1:1",
+        STYLE_ICON
+        + "\nGenerate 4 distinct dark painted fantasy tabletop Shrine map node emblems in a 2x2 grid (bold readable silhouettes, NO text, NO numbers, NO letters):\n"
+        "- Top-Left (Wandering Siege-Smith — warm orange hearth & emerald ember glow): Glowing medieval frontier iron anvil, master smithing hammer, and warm healing hearth brazier.\n"
+        "- Top-Right (Obsidian Obelisk — royal purple & crimson arcane glow): Towering carved black obsidian monolith cracked with luminous violet and blood-crimson runes.\n"
+        "- Bottom-Left (Stranded Relic Caravan — warm antique gold lantern glow): Ornate gilded relic chest and glowing brass lantern beside a broken carved wooden caravan wheel.\n"
+        "- Bottom-Right (Forgotten Watchtower — amber beacon fire & slate stone): Ancient stone frontier watchtower crowned with a roaring golden signal beacon flame against night clouds.",
+        [
+            ("emblems/shrine_wandering_smith.jpg", 0.055, 0.030, 0.385, 0.385, 192, 192),
+            ("emblems/shrine_obsidian_obelisk.jpg", 0.555, 0.025, 0.385, 0.385, 192, 192),
+            ("emblems/shrine_merchant_caravan.jpg", 0.055, 0.525, 0.385, 0.385, 192, 192),
+            ("emblems/shrine_watchtower_cache.jpg", 0.555, 0.515, 0.385, 0.385, 192, 192),
+        ],
+    ),
+    (
+        "map_node_echoing_vault",
+        "1:1",
+        "Dark Painted Fantasy Atlas RPG illustration inspired by Darkest Dungeon, Slay the Spire, and The Banner Saga. "
+        "Hand-painted digital oil and gouache with bold dark ink contours, dramatic chiaroscuro lighting, warm amber lantern-gold highlights (#F6C85F), deep obsidian-slate background (#141821). "
+        "CRITICAL RULE: Generate ONE single centered artwork filling the entire square canvas — NO grid, NO split panels, NO text, NO captions, NO letters, NO borders.\n"
+        "Subject (The Echoing Vault Shrine): Twin ancient carved stone pedestals inside a vaulted dark chamber — one holding a luminous golden amber elixir chalice glowing with healing light, the other holding a blackened iron siege war-standard.",
+        [
+            ("emblems/shrine_echoing_vault.jpg", 0.02, 0.02, 0.96, 0.96, 192, 192),
+        ],
+    ),
 ]
 
 

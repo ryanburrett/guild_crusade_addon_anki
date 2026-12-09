@@ -3784,8 +3784,11 @@ class CampfireDialog(QDialog):
             self._map_scroll,
             on_node_clicked=self._on_map_node_clicked,
             on_blocked_click=self._on_map_blocked_click,
+            on_camera_follow=self._on_map_camera_follow,
         )
         self._map_scroll.setWidget(self._map_canvas)
+        if self._map_scroll.verticalScrollBar() is not None:
+            self._map_scroll.verticalScrollBar().valueChanged.connect(self._sync_map_viewport_window)
         mf_lay.addWidget(self._map_scroll, 1)
 
         # Compact Always-Visible Active Tonics, Region Blessings & Wheel Banishes Bar beneath Map
@@ -4367,6 +4370,26 @@ class CampfireDialog(QDialog):
     def _open_quick_guide(self) -> None:
         QuickGuideDialog(self).exec()
 
+    def _sync_map_viewport_window(self, *_args: Any) -> None:
+        bar = self._map_scroll.verticalScrollBar()
+        vp = self._map_scroll.viewport()
+        if bar is None or vp is None:
+            return
+        self._map_canvas.set_viewport_window(bar.value(), max(200, vp.height()))
+
+    def _on_map_camera_follow(self, focus_y: int) -> None:
+        bar = self._map_scroll.verticalScrollBar()
+        vp = self._map_scroll.viewport()
+        if bar is None or vp is None:
+            return
+        vp_h = max(200, vp.height())
+        target = max(0, min(bar.maximum(), int(focus_y) - vp_h // 2))
+        cur = bar.value()
+        # Smooth camera interpolation toward the marching 3-Hero miniature
+        step = int(round(cur + (target - cur) * 0.22))
+        bar.setValue(step)
+        self._map_canvas.set_viewport_window(bar.value(), vp_h)
+
     def _scroll_map_to_party(self) -> None:
         bar = self._map_scroll.verticalScrollBar()
         if bar is None:
@@ -4375,6 +4398,7 @@ class CampfireDialog(QDialog):
         vp_h = max(200, self._map_scroll.viewport().height())
         target = max(0, min(bar.maximum(), focus_y - vp_h // 2))
         bar.setValue(target)
+        self._sync_map_viewport_window()
 
     # --- Rendering ---
 
@@ -4433,6 +4457,7 @@ class CampfireDialog(QDialog):
                 cont.number,
                 can_spend_turn=(st.banked_turns > 0 and not has_pending),
                 has_pending_choice=has_pending,
+                party_ids=list(st.citadel.active_party[:3]),
             )
             QTimer.singleShot(0, self._scroll_map_to_party)
 
@@ -8031,6 +8056,7 @@ class CampfireDialog(QDialog):
         super().keyPressEvent(event)
 
     def closeEvent(self, event: Any) -> None:
+        self._map_canvas.stop_animations()
         self._decision_spotlight.overlay.stop()
         if self._ceremony_spotlight is not None:
             self._ceremony_spotlight.overlay.stop()

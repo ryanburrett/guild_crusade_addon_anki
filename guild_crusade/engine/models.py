@@ -395,6 +395,7 @@ class MapNode:
     boss_attack: int = 0
     encounter_style: str = ""  # "pack" | "swarm" | "duo" for skirmishes
     enemy_count: int = 0
+    shrine_event_id: str = ""  # Pre-assigned SHRINE_EVENTS event_id for shrine nodes
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -410,6 +411,7 @@ class MapNode:
             "boss_attack": self.boss_attack,
             "encounter_style": self.encounter_style,
             "enemy_count": self.enemy_count,
+            "shrine_event_id": self.shrine_event_id,
         }
 
     @classmethod
@@ -427,6 +429,7 @@ class MapNode:
             boss_attack=int(data.get("boss_attack", 0)),
             encounter_style=str(data.get("encounter_style", "")),
             enemy_count=int(data.get("enemy_count", 0)),
+            shrine_event_id=str(data.get("shrine_event_id", "")),
         )
 
 
