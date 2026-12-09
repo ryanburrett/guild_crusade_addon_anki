@@ -347,47 +347,91 @@ def _format_ts_verbose(ts: float) -> str:
         return "—"
 
 
+def _extract_battle_scorecard(replay: dict[str, Any]) -> dict[str, Any]:
+    """Extract a high-signal per-hero combat scorecard from a battle_replay payload."""
+    if not isinstance(replay, dict) or not replay:
+        return {}
+    init_heroes = [h for h in (replay.get("initial_heroes") or []) if isinstance(h, dict)]
+    init_enemies = [e for e in (replay.get("initial_enemies") or []) if isinstance(e, dict)]
+    final_hp_map = replay.get("final_hero_hp") if isinstance(replay.get("final_hero_hp"), dict) else {}
+    events = [ev for ev in (replay.get("events") or []) if isinstance(ev, dict)]
+
+    hero_ids = {str(h.get("class_id", "")) for h in init_heroes}
+    hero_stats: dict[str, dict[str, Any]] = {}
+    for h in init_heroes:
+        cid = str(h.get("class_id", ""))
+        start_hp = int(h.get("hp", 0) or 0)
+        end_hp = int(final_hp_map.get(cid, start_hp) or 0)
+        hero_stats[cid] = {
+            "name": str(h.get("name", cid.title())),
+            "start_hp": start_hp,
+            "end_hp": end_hp,
+            "max_hp": int(h.get("max_hp", max(1, start_hp)) or 1),
+            "damage": 0,
+            "crits": 0,
+            "skills": 0,
+            "healing": 0,
+        }
+
+    total_dmg_dealt = 0
+    total_dmg_taken = 0
+    for ev in events:
+        ek = str(ev.get("kind", "") or "")
+        actor = str(ev.get("actor", "") or "")
+        target = str(ev.get("target", "") or "")
+        val = int(round(float(ev.get("value", 0) or 0)))
+        if actor in hero_stats:
+            if ek in ("attack", "skill") and val > 0 and target not in hero_ids:
+                hero_stats[actor]["damage"] += val
+                total_dmg_dealt += val
+            if ek == "skill":
+                hero_stats[actor]["skills"] += 1
+            if ev.get("is_crit") and val > 0:
+                hero_stats[actor]["crits"] += 1
+            if ek == "heal" and val > 0:
+                hero_stats[actor]["healing"] += val
+        elif ek in ("enemy_attack", "enemy_skill", "attack", "skill") and val > 0 and (target in hero_ids or actor not in hero_ids):
+            total_dmg_taken += val
+
+    enemy_total_hp = sum(int(e.get("max_hp", e.get("hp", 0)) or 0) for e in init_enemies)
+    tonics = [str(t.get("name", "")) for t in (replay.get("active_tonics_info") or []) if isinstance(t, dict) and t.get("name")]
+    blessings = [str(b.get("name", "")) for b in (replay.get("active_blessings_info") or []) if isinstance(b, dict) and b.get("name")]
+    relic_cnt = len(replay.get("equipped_relics_info") or [])
+
+    return {
+        "enemy_name": str(replay.get("enemy_name", "") or ""),
+        "enemy_count": len(init_enemies),
+        "enemy_total_hp": enemy_total_hp,
+        "enemy_hp_remaining": int(replay.get("enemy_hp_remaining", 0) or 0),
+        "rounds": int(replay.get("rounds", 0) or 0),
+        "is_boss": bool(replay.get("is_boss", False)),
+        "victory": bool(replay.get("victory", False)),
+        "trait_name": str(replay.get("trait_name", "") or ""),
+        "heroes": list(hero_stats.values()),
+        "total_damage_dealt": total_dmg_dealt,
+        "total_damage_taken": total_dmg_taken,
+        "tonics_used": tonics,
+        "blessings_active": blessings,
+        "relic_count": relic_cnt,
+    }
+
+
 def _build_chronicle_event_details(
     offer: dict[str, Any],
     action_id: str,
     msg: str,
     state: CampaignState,
 ) -> tuple[str, dict[str, Any]]:
-    """Build (display_summary, structured_details) for Chronicle turn_history persistence."""
+    """Build (display_summary, structured_details) with high-signal, non-redundant Chronicle context."""
     ev_kind = str(offer.get("kind", ""))
     details: dict[str, Any] = {}
     summary = str(msg or "").strip()
 
     if ev_kind in ("skirmish", "boss_victory"):
         replay = offer.get("battle_replay") if isinstance(offer.get("battle_replay"), dict) else {}
-        if replay:
-            details["enemy_name"] = str(replay.get("enemy_name", ""))
-            details["rounds"] = int(replay.get("rounds", 0))
-            details["is_boss"] = bool(replay.get("is_boss", ev_kind == "boss_victory"))
-            if replay.get("combat_summary"):
-                details["combat_summary"] = str(replay["combat_summary"])
-            final_hp = replay.get("final_hero_hp") if isinstance(replay.get("final_hero_hp"), dict) else {}
-            squad: list[dict[str, Any]] = []
-            for h in replay.get("initial_heroes") or []:
-                if isinstance(h, dict):
-                    cid = str(h.get("class_id", ""))
-                    squad.append(
-                        {
-                            "name": str(h.get("name", cid.title())),
-                            "hp": int(final_hp.get(cid, h.get("hp", 0))),
-                            "max_hp": int(h.get("max_hp", 0)),
-                        }
-                    )
-            if squad:
-                details["squad_hp"] = squad
-            tonics = [str(t.get("name", "")) for t in (replay.get("active_tonics_info") or []) if isinstance(t, dict) and t.get("name")]
-            if tonics:
-                details["tonics_used"] = tonics
-            blessings = [str(b.get("name", "")) for b in (replay.get("active_blessings_info") or []) if isinstance(b, dict) and b.get("name")]
-            if blessings:
-                details["blessings_active"] = blessings
-        if offer.get("subtitle"):
-            details["loot_note"] = str(offer["subtitle"])
+        sc = _extract_battle_scorecard(replay)
+        if sc:
+            details["scorecard"] = sc
         if offer.get("base_loot_rich_haul"):
             details["rich_loot_pct"] = int(offer.get("base_loot_variance_pct", 0) or 0)
         bt_id = str(offer.get("bonus_tonic_id", "") or "")
@@ -396,7 +440,6 @@ def _build_chronicle_event_details(
         heirloom = offer.get("heirloom_found")
         if isinstance(heirloom, dict) and heirloom.get("title"):
             details["heirloom"] = str(heirloom["title"])
-        # Capture chosen spoil/relic label
         if action_id.startswith("draft_relic:"):
             parts = action_id.split(":")
             rid = parts[1] if len(parts) > 1 else ""
@@ -413,12 +456,9 @@ def _build_chronicle_event_details(
 
     elif ev_kind == "region_defeat":
         replay = offer.get("battle_replay") if isinstance(offer.get("battle_replay"), dict) else {}
-        if replay:
-            details["enemy_name"] = str(replay.get("enemy_name", ""))
-            details["rounds"] = int(replay.get("rounds", 0))
-            if replay.get("combat_summary"):
-                details["combat_summary"] = str(replay["combat_summary"])
-        details["region_number"] = int(offer.get("region_number", 1) or 1)
+        sc = _extract_battle_scorecard(replay)
+        if sc:
+            details["scorecard"] = sc
         details["lessons_insight"] = int(offer.get("lessons_insight", 0) or 0)
         details["lessons_salvage"] = int(offer.get("lessons_salvage", 0) or 0)
         kept = [
@@ -435,62 +475,58 @@ def _build_chronicle_event_details(
             details["kept_relics"] = kept
         if lost:
             details["dismantled_relics"] = lost
-        details["cleared_tonics"] = [str(x) for x in (offer.get("cleared_tonics") or []) if x]
-        details["cleared_blessings"] = [str(x) for x in (offer.get("cleared_blessings") or []) if x]
-        details["kept_temp_polish"] = int(offer.get("kept_temp_polish", 0) or 0)
-        details["kept_banishes"] = int(offer.get("kept_banishes", 0) or 0)
+        c_tonics = [str(x) for x in (offer.get("cleared_tonics") or []) if x]
+        c_bless = [str(x) for x in (offer.get("cleared_blessings") or []) if x]
+        if c_tonics:
+            details["cleared_tonics"] = c_tonics
+        if c_bless:
+            details["cleared_blessings"] = c_bless
+        if int(offer.get("kept_temp_polish", 0) or 0) > 0:
+            details["kept_temp_polish"] = int(offer["kept_temp_polish"])
+        if int(offer.get("kept_banishes", 0) or 0) > 0:
+            details["kept_banishes"] = int(offer["kept_banishes"])
 
-    elif ev_kind == "shrine":
+    elif ev_kind in ("shrine", "convoy"):
         base_act = action_id.split(":", 1)[0]
-        chosen = None
-        for ch in offer.get("choices") or []:
-            if isinstance(ch, dict) and str(ch.get("choice_id", "")) == base_act:
-                chosen = ch
-                break
+        raw_opts = offer.get("choices") if ev_kind == "shrine" else offer.get("crates")
+        id_key = "choice_id" if ev_kind == "shrine" else "crate_id"
+        chosen: Optional[dict[str, Any]] = None
+        passed_up: list[dict[str, Any]] = []
+        for item in raw_opts or []:
+            if not isinstance(item, dict):
+                continue
+            item_id = str(item.get(id_key, ""))
+            entry_info = {
+                "label": str(item.get("label", "")),
+                "rarity": str(item.get("rarity", "") or ""),
+                "tags": [str(t) for t in (item.get("stat_tags") or []) if t][:4],
+                "rich_haul_pct": int(item.get("variance_pct", 0) or 0) if item.get("rich_haul") else 0,
+                "is_contraband": bool(item.get("is_contraband", False)),
+            }
+            if item_id == base_act and chosen is None:
+                chosen = dict(entry_info)
+                rew = {k: int(round(float(v))) for k, v in (item.get("reward") or {}).items() if float(v or 0) > 0}
+                if rew:
+                    chosen["reward"] = rew
+                if int(item.get("cost_gold", 0) or 0) > 0:
+                    chosen["cost_gold"] = int(item["cost_gold"])
+                if int(item.get("heal_pct", 0) or 0) > 0:
+                    chosen["heal_pct"] = int(item["heal_pct"])
+            else:
+                passed_up.append(entry_info)
         if chosen is not None:
-            details["choice_label"] = str(chosen.get("label", ""))
-            if chosen.get("rarity") and str(chosen.get("rarity")) != "fixed":
-                details["rarity"] = str(chosen["rarity"])
-            if chosen.get("rich_haul"):
-                details["rich_haul_pct"] = int(chosen.get("variance_pct", 0) or 0)
-            rew = {k: int(round(float(v))) for k, v in (chosen.get("reward") or {}).items() if float(v or 0) > 0}
-            if rew:
-                details["reward"] = rew
-            if int(chosen.get("cost_gold", 0) or 0) > 0:
-                details["cost_gold"] = int(chosen["cost_gold"])
-            if int(chosen.get("heal_pct", 0) or 0) > 0:
-                details["heal_pct"] = int(chosen["heal_pct"])
-            tags = [str(t) for t in (chosen.get("stat_tags") or []) if t]
-            if tags:
-                details["tags"] = tags
-        if offer.get("subtitle"):
-            details["prompt"] = str(offer["subtitle"])
-
-    elif ev_kind == "convoy":
-        base_act = action_id.split(":", 1)[0]
-        chosen = None
-        for cr in offer.get("crates") or []:
-            if isinstance(cr, dict) and str(cr.get("crate_id", "")) == base_act:
-                chosen = cr
-                break
-        if chosen is not None:
-            details["choice_label"] = str(chosen.get("label", ""))
-            if chosen.get("rarity") and str(chosen.get("rarity")) != "fixed":
-                details["rarity"] = str(chosen["rarity"])
-            if chosen.get("rich_haul"):
-                details["rich_haul_pct"] = int(chosen.get("variance_pct", 0) or 0)
-            if chosen.get("is_contraband"):
-                details["is_contraband"] = True
-            rew = {k: int(round(float(v))) for k, v in (chosen.get("reward") or {}).items() if float(v or 0) > 0}
-            if rew:
-                details["reward"] = rew
-            if int(chosen.get("heal_pct", 0) or 0) > 0:
-                details["heal_pct"] = int(chosen["heal_pct"])
-            tags = [str(t) for t in (chosen.get("stat_tags") or []) if t]
-            if tags:
-                details["tags"] = tags
+            details["chosen"] = chosen
+            if chosen.get("rich_haul_pct", 0) > 0:
+                details["rich_haul_pct"] = int(chosen["rich_haul_pct"])
+        if passed_up:
+            details["passed_up"] = passed_up
 
     elif ev_kind in ("relic_crate", "relic_swap"):
+        origin = offer.get("origin_context") if isinstance(offer.get("origin_context"), dict) else {}
+        if origin:
+            details["origin_title"] = str(origin.get("origin_title", "") or "")
+            if origin.get("passed_up"):
+                details["passed_up"] = origin["passed_up"]
         src = str(offer.get("source_title", "") or "")
         if src:
             details["source_title"] = src
@@ -498,6 +534,7 @@ def _build_chronicle_event_details(
         if rid in RELICS:
             details["relic_name"] = RELICS[rid].name
             details["relic_rarity"] = RELICS[rid].rarity
+            details["relic_desc"] = RELICS[rid].description
         wh = offer.get("winner_heirloom")
         if isinstance(wh, dict) and wh.get("title"):
             details["heirloom"] = str(wh["title"])
@@ -509,11 +546,12 @@ def _build_chronicle_event_details(
             details["outcome"] = "Dismantled into Insight & Salvage"
 
     elif ev_kind == "outpost":
-        visit_log = [str(x) for x in (offer.get("visit_log") or []) if str(x).strip()]
+        visit_items = [x for x in (offer.get("visit_items") or []) if isinstance(x, dict)]
         purchases = int(offer.get("purchases_used", 0) or 0)
         rested = bool(offer.get("rested", False))
         rerolls = int(offer.get("reroll_count", 0) or 0)
-        if visit_log or purchases > 0 or rested or rerolls > 0:
+        if visit_items:
+            total_gold = sum(int(x.get("cost_gold", 0) or 0) for x in visit_items)
             parts: list[str] = []
             if purchases > 0:
                 parts.append(f"{purchases} purchase" + ("s" if purchases != 1 else ""))
@@ -521,17 +559,20 @@ def _build_chronicle_event_details(
                 parts.append("Rested")
             if rerolls > 0:
                 parts.append(f"{rerolls} reroll" + ("s" if rerolls != 1 else ""))
-            summary = f"Outpost Visit ({', '.join(parts)})" if parts else "Outpost Visit"
-            details["visit_log"] = visit_log
-            details["purchases_used"] = purchases
-            details["rested"] = rested
-            details["reroll_count"] = rerolls
+            gold_sfx = f" • -{total_gold:,} Gold" if total_gold > 0 else ""
+            summary = f"Outpost Visit ({', '.join(parts)}{gold_sfx})" if parts else "Outpost Visit"
+            details["visit_items"] = visit_items
+            details["total_gold_spent"] = total_gold
 
     elif ev_kind == "continent_complete":
         details["prev_continent_name"] = str(offer.get("prev_continent_name", ""))
         details["monument_name"] = str(offer.get("monument_name", ""))
         details["monument_passive"] = str(offer.get("monument_passive", ""))
         details["boss_name"] = str(offer.get("boss_name", ""))
+        replay = offer.get("battle_replay") if isinstance(offer.get("battle_replay"), dict) else {}
+        sc = _extract_battle_scorecard(replay)
+        if sc:
+            details["scorecard"] = sc
         bloot = offer.get("boss_loot")
         if isinstance(bloot, dict):
             details["boss_loot"] = {k: int(round(float(v))) for k, v in bloot.items() if float(v or 0) > 0}
@@ -539,6 +580,8 @@ def _build_chronicle_event_details(
         details["overdue_cleared"] = int(offer.get("overdue_cleared", 0) or 0)
         details["turns_taken"] = int(offer.get("turns_taken", 0) or 0)
         details["resets_in_continent"] = int(offer.get("resets_in_continent", 0) or 0)
+        if offer.get("prev_scale") is not None and offer.get("next_scale") is not None:
+            details["scale_change"] = f"{offer['prev_scale']}× → {offer['next_scale']}×"
         if offer.get("next_continent_name"):
             details["next_continent_name"] = str(offer["next_continent_name"])
         if offer.get("eval_note"):
@@ -555,22 +598,30 @@ def _build_chronicle_event_details(
 
 
 def _has_chronicle_details(entry: dict[str, Any]) -> bool:
-    """Return True when a turn_history row has meaningful verbose info worth expanding."""
+    """Only return True when a turn_history row has genuine structured extra context worth expanding."""
     det = entry.get("details")
-    if isinstance(det, dict) and len(det) > 0:
-        return True
-    summary = str(entry.get("summary", "") or "").strip()
-    node_title = str(entry.get("node_title", "") or "").strip()
-    kind = str(entry.get("node_kind", "") or "").strip()
-    # Skip pointless drawers on bare legacy "Departed Outpost." rows
-    if kind == "outpost" and summary.lower() in ("departed outpost.", "departed outpost"):
+    if not isinstance(det, dict) or not det:
         return False
-    # Show drawer for legacy rows if they have a distinct node title or long multi-clause summary
-    if node_title and node_title.lower() not in summary.lower():
-        return True
-    if len(summary) > 95:
-        return True
-    return False
+    return any(
+        bool(det.get(k))
+        for k in (
+            "scorecard",
+            "chosen",
+            "passed_up",
+            "visit_items",
+            "kept_relics",
+            "dismantled_relics",
+            "cleared_tonics",
+            "cleared_blessings",
+            "monument_name",
+            "relic_name",
+            "heirloom",
+            "choice_label",
+            "bonus_tonic",
+            "lessons_insight",
+            "lessons_salvage",
+        )
+    )
 
 
 def _make_pill(text: str, color_hex: str, bg_hex: str = "#141821") -> QLabel:
@@ -3910,19 +3961,63 @@ class CampfireDialog(QDialog):
             cont_num = self._state.continent.number if self._state.continent else 1
             region_name = self._state.continent.region.name if self._state.continent else ""
 
+        # Record structured Outpost receipt entries (item bought, rest, reroll) before leaving
+        pre_free_rerolls = int(self._state.free_shop_rerolls)
+        pre_items = list(pre_offer.get("items") or []) if offer_kind == "outpost" else []
         ok, msg = resolve_node_choice(self._state, action_id, self._config, self._calibration)
         new_offer = self._state.active_node_offer
         new_kind = str(new_offer.get("kind", "")) if isinstance(new_offer, dict) else ""
 
-        # Record intermediate Outpost actions (purchases, rest, reroll) so departing logs a rich visit summary
         if ok and offer_kind == "outpost" and isinstance(new_offer, dict) and new_kind == "outpost":
-            if action_id != "leave" and msg:
-                vlog = new_offer.setdefault("visit_log", [])
-                if isinstance(vlog, list):
-                    vlog.append(str(msg))
+            vitems = new_offer.setdefault("visit_items", [])
+            if isinstance(vitems, list):
+                if action_id.startswith("buy_slot:"):
+                    parts = action_id.split(":")
+                    try:
+                        sidx = int(parts[1])
+                    except Exception:
+                        sidx = -1
+                    bought_item = pre_items[sidx] if 0 <= sidx < len(pre_items) and isinstance(pre_items[sidx], dict) else {}
+                    vitems.append(
+                        {
+                            "type": str(bought_item.get("slot_type", "item")),
+                            "label": str(bought_item.get("name") or msg),
+                            "rarity": str(bought_item.get("rarity", "") or ""),
+                            "cost_gold": int(bought_item.get("price_gold", 0) or 0),
+                            "detail": str(msg),
+                        }
+                    )
+                elif action_id == "rest":
+                    vitems.append(
+                        {
+                            "type": "rest",
+                            "label": f"Campfire Rest (+{int(pre_offer.get('rest_heal_pct', 38))}% Squad HP)",
+                            "rarity": "",
+                            "cost_gold": int(pre_offer.get("rest_cost", 35) or 0),
+                            "detail": str(msg),
+                        }
+                    )
+                elif action_id == "reroll":
+                    used_free = pre_free_rerolls > int(self._state.free_shop_rerolls)
+                    vitems.append(
+                        {
+                            "type": "reroll",
+                            "label": "Rerolled Shop" + (" (Free)" if used_free else ""),
+                            "rarity": "",
+                            "cost_gold": 0 if used_free else int(pre_offer.get("reroll_cost", 25) or 0),
+                            "detail": str(msg),
+                        }
+                    )
 
-        # Keep Shrine / Convoy stage open underneath the Relic Crate Spin (and Swap) modal, then close everything once claimed!
+        # Keep Shrine / Convoy stage open underneath the Relic Crate Spin (and Swap) modal, preserving Shrine/Convoy context!
         if ok and offer_kind in ("shrine", "convoy") and new_kind in ("relic_crate", "relic_swap"):
+            if isinstance(new_offer, dict):
+                _, origin_det = _build_chronicle_event_details(pre_offer, action_id, msg, self._state)
+                new_offer["origin_context"] = {
+                    "origin_kind": offer_kind,
+                    "origin_title": offer_title,
+                    "passed_up": origin_det.get("passed_up", []),
+                }
             self._status_message = msg
             self._storage.save_state(self._state)
             self._on_state_changed()
@@ -9251,11 +9346,12 @@ class CampfireDialog(QDialog):
         self._refresh_chronicle_preserve_scroll()
 
     def _populate_chronicle_detail_drawer(self, parent_layout: QVBoxLayout, h: dict[str, Any]) -> None:
-        """Render structured verbose event info inside an expanded Chronicle event card."""
+        """Render high-signal, non-redundant verbose info inside an expanded Chronicle event card."""
         det = h.get("details") if isinstance(h.get("details"), dict) else {}
+        if not det:
+            return
         ev_kind = str(h.get("node_kind", "") or "")
         node_title = str(h.get("node_title", "") or "").strip()
-        region_name = str(h.get("region_name", "") or "").strip()
         summary = str(h.get("summary", "") or "").strip()
 
         drawer = QFrame()
@@ -9266,26 +9362,13 @@ class CampfireDialog(QDialog):
         dl.setContentsMargins(10, 8, 10, 8)
         dl.setSpacing(6)
 
-        kind_labels = {
-            "skirmish": "Skirmish Battle",
-            "boss_victory": "Region Boss Victory",
-            "continent_complete": "Continent Reclaimed",
-            "shrine": "Ancient Shrine",
-            "convoy": "Supply Convoy",
-            "outpost": "Frontier Outpost",
-            "region_defeat": "Expedition Repelled",
-            "relic_crate": "Sealed Relic Crate",
-            "relic_swap": "Relic Pack Swap",
-        }
-
-        # Top metadata chip strip
+        # Compact header strip: only non-redundant context + exact timestamp
         meta = QHBoxLayout()
         meta.setSpacing(5)
-        meta.addWidget(_make_stat_chip(kind_labels.get(ev_kind, ev_kind.replace("_", " ").title() or "Event"), "brass"))
-        if node_title:
-            meta.addWidget(_make_stat_chip(node_title, "neutral"))
-        if region_name:
-            meta.addWidget(_make_stat_chip(region_name, "neutral"))
+        origin_title = str(det.get("origin_title", "") or "").strip()
+        header_title = origin_title or node_title
+        if header_title and header_title.lower() not in summary.lower():
+            meta.addWidget(_make_stat_chip(header_title, "neutral"))
         rich_pct = int(det.get("rich_loot_pct") or det.get("rich_haul_pct") or det.get("spoil_rich_pct") or 0)
         if rich_pct > 0:
             meta.addWidget(_make_stat_chip(f"✦ Rich Haul +{rich_pct}%", "brass"))
@@ -9322,37 +9405,76 @@ class CampfireDialog(QDialog):
                 rlbl.setStyleSheet("font-size: 10.5px; border: none; background: transparent;")
                 dl.addWidget(rlbl)
 
-        if not det:
-            # Legacy entry without details_json
-            _add_note(summary, color="#E2E8F0")
-            parent_layout.addWidget(drawer)
-            return
+        def _add_scorecard(sc: dict[str, Any], defeated: bool = False) -> None:
+            if not isinstance(sc, dict) or not sc:
+                return
+            enemy = str(sc.get("enemy_name", "") or "Enemy")
+            e_hp = int(sc.get("enemy_total_hp", 0) or 0)
+            e_rem = int(sc.get("enemy_hp_remaining", 0) or 0)
+            rounds = int(sc.get("rounds", 0) or 0)
+            dmg_out = int(sc.get("total_damage_dealt", 0) or 0)
+            dmg_in = int(sc.get("total_damage_taken", 0) or 0)
 
-        if ev_kind in ("skirmish", "boss_victory"):
-            enemy = str(det.get("enemy_name", "") or "")
-            rounds = int(det.get("rounds", 0) or 0)
-            if enemy or rounds > 0:
-                bline = f"Opponent: {enemy or 'Unknown Foe'}" + (f"  •  {rounds} Rounds" if rounds > 0 else "")
-                _add_note(bline, color="#E7C87B", bold=True)
-            if det.get("combat_summary"):
-                _add_note(str(det["combat_summary"]), color="#94A3B8")
-            squad_hp = det.get("squad_hp")
-            if isinstance(squad_hp, list) and squad_hp:
-                srow = QHBoxLayout()
-                srow.setSpacing(5)
-                slbl = QLabel("Squad HP:")
-                slbl.setStyleSheet("color: #94A3B8; font-size: 10px; font-weight: 700; border: none; background: transparent;")
-                srow.addWidget(slbl)
-                for hinfo in squad_hp:
-                    if isinstance(hinfo, dict):
-                        hp_cur = int(hinfo.get("hp", 0))
-                        hp_max = max(1, int(hinfo.get("max_hp", 1)))
-                        accent = "danger" if hp_cur <= 0 else ("emerald" if hp_cur * 2 >= hp_max else "brass")
-                        srow.addWidget(_make_stat_chip(f"{hinfo.get('name', 'Hero')} {hp_cur}/{hp_max}", accent))
-                srow.addStretch(1)
-                dl.addLayout(srow)
-            tonics = det.get("tonics_used") or []
-            blessings = det.get("blessings_active") or []
+            hp_tag = f" ({e_hp:,} HP)" if e_hp > 0 else ""
+            top_parts = [f"{'☠' if defeated else '⚔'} {enemy}{hp_tag}"]
+            if rounds > 0:
+                top_parts.append(f"{rounds} Round" + ("s" if rounds != 1 else ""))
+            if dmg_out > 0 or dmg_in > 0:
+                top_parts.append(f"Dealt {dmg_out:,} / Taken {dmg_in:,}")
+            if defeated and e_rem > 0:
+                top_parts.append(f"Survived with {e_rem:,} HP")
+            _add_note("  •  ".join(top_parts), color="#FCA5A5" if defeated else "#E7C87B", bold=True)
+
+            heroes = [x for x in (sc.get("heroes") or []) if isinstance(x, dict)]
+            if heroes:
+                tbl = QFrame()
+                tbl.setStyleSheet(
+                    "QFrame { background-color: #141C2B; border: 1px solid #243149; border-radius: 6px; }"
+                )
+                gl = QGridLayout(tbl)
+                gl.setContentsMargins(8, 6, 8, 6)
+                gl.setHorizontalSpacing(10)
+                gl.setVerticalSpacing(3)
+                for col_i, col_title in enumerate(("Hero", "Damage", "Highlights", "HP")):
+                    hl = QLabel(col_title)
+                    hl.setStyleSheet("color: #7C8CA6; font-size: 9.5px; font-weight: 800; border: none; background: transparent;")
+                    gl.addWidget(hl, 0, col_i)
+                for r_i, hr in enumerate(heroes, start=1):
+                    nm = QLabel(str(hr.get("name", "Hero")))
+                    nm.setStyleSheet("color: #F8FAFC; font-size: 10.5px; font-weight: 700; border: none; background: transparent;")
+                    gl.addWidget(nm, r_i, 0)
+
+                    dmg_l = QLabel(f"{int(hr.get('damage', 0)):,}")
+                    dmg_l.setStyleSheet("color: #E7C87B; font-size: 10.5px; font-weight: 800; border: none; background: transparent;")
+                    gl.addWidget(dmg_l, r_i, 1)
+
+                    bits: list[str] = []
+                    cr = int(hr.get("crits", 0) or 0)
+                    sk = int(hr.get("skills", 0) or 0)
+                    hl_v = int(hr.get("healing", 0) or 0)
+                    if cr > 0:
+                        bits.append(f"{cr} crit" + ("s" if cr != 1 else ""))
+                    if sk > 0:
+                        bits.append(f"{sk} skill" + ("s" if sk != 1 else ""))
+                    if hl_v > 0:
+                        bits.append(f"+{hl_v:,} heal")
+                    hi_l = QLabel(" · ".join(bits) if bits else "—")
+                    hi_l.setStyleSheet("color: #94A3B8; font-size: 10px; font-weight: 600; border: none; background: transparent;")
+                    gl.addWidget(hi_l, r_i, 2)
+
+                    s_hp = int(hr.get("start_hp", 0) or 0)
+                    e_hp_h = int(hr.get("end_hp", 0) or 0)
+                    m_hp = max(1, int(hr.get("max_hp", 1) or 1))
+                    hp_col = "#E06C75" if e_hp_h <= 0 else ("#6BBF7A" if e_hp_h * 2 >= m_hp else "#E7C87B")
+                    delta = e_hp_h - s_hp
+                    delta_str = f" ({delta:+d})" if delta != 0 else ""
+                    hp_l = QLabel(f"{e_hp_h}/{m_hp}{delta_str}")
+                    hp_l.setStyleSheet(f"color: {hp_col}; font-size: 10.5px; font-weight: 700; border: none; background: transparent;")
+                    gl.addWidget(hp_l, r_i, 3)
+                dl.addWidget(tbl)
+
+            tonics = sc.get("tonics_used") or []
+            blessings = sc.get("blessings_active") or []
             if tonics or blessings:
                 erow = QHBoxLayout()
                 erow.setSpacing(5)
@@ -9362,22 +9484,43 @@ class CampfireDialog(QDialog):
                     erow.addWidget(_make_stat_chip(f"✦ {bn}", "neutral"))
                 erow.addStretch(1)
                 dl.addLayout(erow)
-            if det.get("loot_note"):
-                _add_note(str(det["loot_note"]), color="#CBD5E1")
+
+        def _add_passed_up(passed: list[Any]) -> None:
+            valid = [p for p in passed if isinstance(p, dict) and p.get("label")]
+            if not valid:
+                return
+            pbox = QFrame()
+            pbox.setStyleSheet(
+                "QFrame { background-color: #141A26; border: 1px solid #242F44; border-radius: 6px; }"
+            )
+            pl = QVBoxLayout(pbox)
+            pl.setContentsMargins(8, 6, 8, 6)
+            pl.setSpacing(3)
+            ph = QLabel("PASSED UP:")
+            ph.setStyleSheet("color: #7C8CA6; font-size: 9px; font-weight: 800; letter-spacing: 0.6px; border: none; background: transparent;")
+            pl.addWidget(ph)
+            for opt in valid:
+                rar = str(opt.get("rarity", "") or "")
+                rar_pfx = f"[{rar.replace('_', ' ').title()}] " if rar and rar != "fixed" else ""
+                tags_sfx = f"  —  {' · '.join(opt.get('tags') or [])}" if opt.get("tags") else ""
+                rh_sfx = f"  (✦ Rich +{int(opt['rich_haul_pct'])}%)" if int(opt.get("rich_haul_pct", 0) or 0) > 0 else ""
+                ol = QLabel(f"• {rar_pfx}{opt['label']}{tags_sfx}{rh_sfx}")
+                ol.setWordWrap(True)
+                ol.setStyleSheet("color: #94A3B8; font-size: 10px; font-weight: 600; border: none; background: transparent;")
+                pl.addWidget(ol)
+            dl.addWidget(pbox)
+
+        if ev_kind in ("skirmish", "boss_victory"):
+            _add_scorecard(det.get("scorecard") or {}, defeated=False)
             if det.get("choice_label"):
-                _add_note(f"Claimed: {det['choice_label']}", color="#A7F3D0", bold=True)
+                _add_note(f"Claimed Reward: {det['choice_label']}", color="#A7F3D0", bold=True)
             if det.get("bonus_tonic"):
                 _add_note(f"Bonus Battle Tonic: 🧪 {det['bonus_tonic']}", color="#E7C87B", bold=True)
             if det.get("heirloom"):
                 _add_note(f"🔥 Ultra-Mythic Discovery: {det['heirloom']}", color="#FF8A4C", bold=True)
 
         elif ev_kind == "region_defeat":
-            enemy = str(det.get("enemy_name", "") or "")
-            rounds = int(det.get("rounds", 0) or 0)
-            if enemy:
-                _add_note(f"Slain by {enemy}" + (f" in {rounds} Rounds" if rounds > 0 else ""), color="#FCA5A5", bold=True)
-            if det.get("combat_summary"):
-                _add_note(str(det["combat_summary"]), color="#94A3B8")
+            _add_scorecard(det.get("scorecard") or {}, defeated=True)
             lessons = {}
             if int(det.get("lessons_insight", 0) or 0) > 0:
                 lessons["insight"] = int(det["lessons_insight"])
@@ -9389,7 +9532,7 @@ class CampfireDialog(QDialog):
             if kept:
                 krow = QHBoxLayout()
                 krow.setSpacing(5)
-                kl = QLabel("Kept Relics:")
+                kl = QLabel("Kept:")
                 kl.setStyleSheet("color: #6BBF7A; font-size: 10px; font-weight: 700; border: none; background: transparent;")
                 krow.addWidget(kl)
                 for kr in kept:
@@ -9420,42 +9563,32 @@ class CampfireDialog(QDialog):
                 )
 
         elif ev_kind in ("shrine", "convoy"):
-            if det.get("prompt"):
-                _add_note(str(det["prompt"]), color="#94A3B8")
-            if det.get("choice_label"):
+            chosen = det.get("chosen") if isinstance(det.get("chosen"), dict) else {}
+            if chosen:
                 crow = QHBoxLayout()
                 crow.setSpacing(6)
-                cl = QLabel(f"Selected: {det['choice_label']}")
+                cl = QLabel(f"Chose: {chosen.get('label', '')}")
                 cl.setStyleSheet("color: #F8FAFC; font-size: 11px; font-weight: 800; border: none; background: transparent;")
                 crow.addWidget(cl)
-                rar = str(det.get("rarity", "") or "")
+                rar = str(chosen.get("rarity", "") or "")
                 if rar and rar in RARITY_COLORS:
                     crow.addWidget(_make_pill(rar.replace("_", " ").title(), RARITY_COLORS[rar]))
-                if det.get("is_contraband"):
+                if chosen.get("is_contraband"):
                     crow.addWidget(_make_stat_chip("Contraband Crate", "brass"))
                 crow.addStretch(1)
                 dl.addLayout(crow)
-            if isinstance(det.get("reward"), dict) and det["reward"]:
-                _add_resource_row("Resources Gained", det["reward"])
-            extras: list[str] = []
-            if int(det.get("heal_pct", 0) or 0) > 0:
-                extras.append(f"+{int(det['heal_pct'])}% Squad HP")
-            if int(det.get("cost_gold", 0) or 0) > 0:
-                extras.append(f"Cost: -{int(det['cost_gold']):,} Gold")
-            if extras:
-                _add_note("  •  ".join(extras), color="#CBD5E1")
-            tags = det.get("tags") or []
-            if tags:
-                trow = QHBoxLayout()
-                trow.setSpacing(5)
-                for tg in tags[:5]:
-                    trow.addWidget(_make_stat_chip(str(tg), "neutral"))
-                trow.addStretch(1)
-                dl.addLayout(trow)
+                if isinstance(chosen.get("reward"), dict) and chosen["reward"]:
+                    _add_resource_row("Gained", chosen["reward"])
+                extras: list[str] = []
+                if int(chosen.get("heal_pct", 0) or 0) > 0:
+                    extras.append(f"+{int(chosen['heal_pct'])}% Squad HP")
+                if int(chosen.get("cost_gold", 0) or 0) > 0:
+                    extras.append(f"Cost: -{int(chosen['cost_gold']):,} Gold")
+                if extras:
+                    _add_note("  •  ".join(extras), color="#CBD5E1")
+            _add_passed_up(det.get("passed_up") or [])
 
         elif ev_kind in ("relic_crate", "relic_swap"):
-            if det.get("source_title"):
-                _add_note(f"Source: {det['source_title']}", color="#94A3B8")
             if det.get("relic_name"):
                 rrow = QHBoxLayout()
                 rrow.setSpacing(6)
@@ -9467,16 +9600,45 @@ class CampfireDialog(QDialog):
                     rrow.addWidget(_make_stat_chip(str(det["outcome"]), "brass"))
                 rrow.addStretch(1)
                 dl.addLayout(rrow)
+            if det.get("relic_desc"):
+                _add_note(str(det["relic_desc"]), color="#94A3B8")
             if det.get("heirloom"):
                 _add_note(f"🔥 Ultra-Mythic Heirloom: {det['heirloom']}", color="#FF8A4C", bold=True)
+            _add_passed_up(det.get("passed_up") or [])
 
         elif ev_kind == "outpost":
-            vlog = det.get("visit_log") or []
-            if vlog:
-                for entry_txt in vlog:
-                    _add_note(f"• {entry_txt}", color="#CBD5E1")
-            else:
-                _add_note(summary, color="#CBD5E1")
+            vitems = [x for x in (det.get("visit_items") or []) if isinstance(x, dict)]
+            if vitems:
+                rbox = QFrame()
+                rbox.setStyleSheet(
+                    "QFrame { background-color: #141C2B; border: 1px solid #243149; border-radius: 6px; }"
+                )
+                rl = QVBoxLayout(rbox)
+                rl.setContentsMargins(8, 6, 8, 6)
+                rl.setSpacing(4)
+                for vi in vitems:
+                    irow = QHBoxLayout()
+                    irow.setSpacing(6)
+                    ilbl = QLabel(f"• {vi.get('label', 'Item')}")
+                    ilbl.setStyleSheet("color: #E2E8F0; font-size: 10.5px; font-weight: 700; border: none; background: transparent;")
+                    irow.addWidget(ilbl)
+                    rar = str(vi.get("rarity", "") or "")
+                    if rar and rar in RARITY_COLORS:
+                        irow.addWidget(_make_pill(rar.replace("_", " ").title(), RARITY_COLORS[rar]))
+                    irow.addStretch(1)
+                    cg = int(vi.get("cost_gold", 0) or 0)
+                    cost_txt = f"-{cg:,} Gold" if cg > 0 else "Free"
+                    clbl = QLabel(cost_txt)
+                    clbl.setStyleSheet(
+                        f"color: {'#F6C85F' if cg > 0 else '#6BBF7A'}; font-size: 10px; font-weight: 800; "
+                        "border: none; background: transparent;"
+                    )
+                    irow.addWidget(clbl)
+                    rl.addLayout(irow)
+                dl.addWidget(rbox)
+                total_g = int(det.get("total_gold_spent", 0) or 0)
+                if total_g > 0:
+                    _add_note(f"Total Outpost Spend: -{total_g:,} Gold", color="#F6C85F", bold=True)
 
         elif ev_kind == "continent_complete":
             if det.get("monument_name"):
@@ -9486,8 +9648,7 @@ class CampfireDialog(QDialog):
                     color="#E7C87B",
                     bold=True,
                 )
-            if det.get("boss_name"):
-                _add_note(f"Apex Boss Slain: {det['boss_name']}", color="#CBD5E1")
+            _add_scorecard(det.get("scorecard") or {}, defeated=False)
             if isinstance(det.get("boss_loot"), dict) and det["boss_loot"]:
                 _add_resource_row("Apex Boss Spoils", det["boss_loot"])
             if det.get("carried_relic"):
@@ -9500,13 +9661,12 @@ class CampfireDialog(QDialog):
                 stat_row.addWidget(_make_stat_chip(f"{int(det['overdue_cleared'])} Overdue", "brass"))
             resets = int(det.get("resets_in_continent", 0))
             stat_row.addWidget(_make_stat_chip(f"{resets} Defeats", "emerald" if resets == 0 else "danger"))
+            if det.get("scale_change"):
+                stat_row.addWidget(_make_stat_chip(f"Scale {det['scale_change']}", "neutral"))
             stat_row.addStretch(1)
             dl.addLayout(stat_row)
             if det.get("eval_note"):
                 _add_note(str(det["eval_note"]), color="#94A3B8")
-
-        else:
-            _add_note(summary, color="#E2E8F0")
 
         parent_layout.addWidget(drawer)
 
@@ -10035,4 +10195,9 @@ class CampfireDialog(QDialog):
         if self._on_debug_reset_sandbox is not None:
             self._state = self._on_debug_reset_sandbox()
             self._battle_revealed_id = None
-            self._persist_and_refresh("[Sandbox] Reset isolated sandbox database cleanly.")
+            self._chron_init_done = False
+            self._chron_collapsed_continents.clear()
+            self._chron_collapsed_regions.clear()
+            self._chron_expanded_turns.clear()
+            self._chron_expanded_comets.clear()
+            self._persist_and_refresh("[Sandbox] Reset isolated sandbox database & Chronicle cleanly.")

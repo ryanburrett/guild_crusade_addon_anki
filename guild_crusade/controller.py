@@ -259,6 +259,7 @@ class GuildCrusadeController:
         fresh.citadel.guild_name = "Sandbox Vanguard"
         self._state = fresh
         if self._storage is not None:
+            self._storage.clear_campaign_history()
             self._storage.save_state(self._state)
         return self._state
 
@@ -373,6 +374,8 @@ class GuildCrusadeController:
                     reset_progress=reset_progress,
                 )
                 self._calibration = personalized_cal
+                if reset_progress:
+                    self._storage.clear_campaign_history()
                 self._storage.save_state(self._state)
                 if mw is not None and getattr(mw, "state", "") == "review":
                     self._refresh_hud(pulse_amber=False)

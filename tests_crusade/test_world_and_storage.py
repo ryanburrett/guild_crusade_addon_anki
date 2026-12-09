@@ -1507,8 +1507,88 @@ class TestWorldAndPersistence(unittest.TestCase):
 
         on_act_src = ast.get_source_segment(camp_src, methods["_on_node_action"]) or ""
         self.assertIn("prev_continent_number", on_act_src)
-        self.assertIn("visit_log", on_act_src)
+        self.assertIn("visit_items", on_act_src)
+        self.assertIn("origin_context", on_act_src)
         self.assertIn("details=log_details", on_act_src)
+        self.assertIn("_extract_battle_scorecard", top_funcs)
+
+    def test_campaign_and_sandbox_reset_clears_all_stale_state_and_chronicle(self) -> None:
+        from guild_crusade.engine.models import CometEncounter, DeckProfile, FlowState, PreAnswerSnapshot
+        from guild_crusade.engine.world import initialize_campaign_from_wizard
+
+        cfg = AddonConfig()
+        state = CampaignState()
+        ensure_campaign_initialized(state, cfg)
+        # Dirty every state counter & progression field
+        state.flow = FlowState(value=88.5)
+        state.total_cards_reviewed = 4200
+        state.total_overdue_cleared = 310
+        state.total_turns_resolved = 95
+        state.total_bosses_slain = 12
+        state.total_region_resets = 4
+        state.cards_since_last_comet = 3
+        state.total_comets_triggered = 19
+        state.free_shop_rerolls = 4
+        state.citadel.eternal_spire_tier = 2
+        state.citadel.unlocked_weapons = ["vanguard"]
+        state.citadel.awakened_skills = ["archivist"]
+
+        initialize_campaign_from_wizard(
+            state=state,
+            guild_name="Fresh Guild",
+            starter_party=["vanguard", "archivist", "cartographer"],
+            deck_profile=DeckProfile(),
+            config=cfg,
+            reset_progress=True,
+        )
+        self.assertEqual(state.flow.value, 0.0)
+        self.assertEqual(state.total_cards_reviewed, 0)
+        self.assertEqual(state.total_overdue_cleared, 0)
+        self.assertEqual(state.total_turns_resolved, 0)
+        self.assertEqual(state.total_bosses_slain, 0)
+        self.assertEqual(state.total_region_resets, 0)
+        self.assertEqual(state.total_comets_triggered, 0)
+        self.assertEqual(state.cards_since_last_comet, 999)
+        self.assertEqual(state.free_shop_rerolls, 0)
+        self.assertEqual(state.citadel.eternal_spire_tier, 0)
+        self.assertEqual(state.citadel.unlocked_weapons, [])
+        self.assertEqual(state.citadel.awakened_skills, [])
+
+        # Storage clear_campaign_history wipes both turn_history and comet_chronicle atomically
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "reset_check.sqlite3"
+            store = CrusadeStorage(db_path)
+            try:
+                store.save_state(state)
+                store.append_turn_history(1, "Ashen Steppe", "skirmish", "Raider", "Victory!", details={"scorecard": {"rounds": 4}})
+                store.record_comet_encounter(
+                    CometEncounter(
+                        archetype="dread_nemesis",
+                        card_id=12345,
+                        title="Test Nemesis",
+                        subtitle="Sub",
+                        encounter_count=1,
+                        days_since_last=10,
+                        bonus_salvage=12.0,
+                        bonus_insight=15.0,
+                        accent_hex="#E06C75",
+                    ),
+                    PreAnswerSnapshot(card_id=12345, deck_name="Deck A"),
+                    rating="again",
+                    now_ts=1700000000.0,
+                )
+                self.assertEqual(len(store.list_turn_history(limit=None)), 1)
+                self.assertEqual(len(store.list_chronicle_entries(limit=None)), 1)
+
+                store.clear_campaign_history()
+                self.assertEqual(store.list_turn_history(limit=None), [])
+                self.assertEqual(store.list_chronicle_entries(limit=None), [])
+            finally:
+                store.close()
+
+        # Verify controller calls clear_campaign_history in both reset paths
+        ctrl_src = (Path(__file__).resolve().parents[1] / "guild_crusade" / "controller.py").read_text(encoding="utf-8")
+        self.assertGreaterEqual(ctrl_src.count("clear_campaign_history()"), 2)
 
 
 if __name__ == "__main__":

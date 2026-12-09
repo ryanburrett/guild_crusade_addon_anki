@@ -255,6 +255,12 @@ class CrusadeStorage:
             out.append(item)
         return out
 
+    def clear_campaign_history(self) -> None:
+        """Delete all turn_history and comet_chronicle rows for a clean campaign/sandbox reset."""
+        with self._conn:
+            self._conn.execute("DELETE FROM turn_history")
+            self._conn.execute("DELETE FROM comet_chronicle")
+
     def export_backup_json(self, output_path: Path) -> Path:
         state = self.load_state()
         payload = {

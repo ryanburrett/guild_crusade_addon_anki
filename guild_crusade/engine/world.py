@@ -59,6 +59,7 @@ from .models import (
     ContinentMonument,
     ContinentState,
     DeckProfile,
+    FlowState,
     LegacyStats,
     MapNode,
     PreAnswerSnapshot,
@@ -603,17 +604,25 @@ def initialize_campaign_from_wizard(
 
     if reset_progress:
         state.resources = ResourceBundle()
+        state.flow = FlowState()
         state.banked_turns = 0
         state.cards_toward_next_turn = 0
         state.pending_ledgers = []
         state.active_ledger = TurnLedger()
         state.active_node_offer = None
         state.monuments = []
+        state.total_cards_reviewed = 0
+        state.total_overdue_cleared = 0
         state.total_turns_resolved = 0
         state.total_bosses_slain = 0
         state.total_region_resets = 0
+        state.cards_since_last_comet = 999
+        state.total_comets_triggered = 0
+        state.free_shop_rerolls = 0
         state.combat_records = default_combat_records()
         state.citadel.legacy_imported = False
+        state.citadel.legacy_reviews = 0
+        state.citadel.legacy_foundation_tier = 0
         state.citadel.districts = {k: 1 for k in CITADEL_DISTRICTS}
         state.citadel.wonders_progress = {}
         state.citadel.completed_wonders = []
