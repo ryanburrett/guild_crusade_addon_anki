@@ -1590,6 +1590,44 @@ class TestWorldAndPersistence(unittest.TestCase):
         ctrl_src = (Path(__file__).resolve().parents[1] / "guild_crusade" / "controller.py").read_text(encoding="utf-8")
         self.assertGreaterEqual(ctrl_src.count("clear_campaign_history()"), 2)
 
+    def test_chronicle_skirmish_defeat_polish_and_victory_squad_hp_dock(self) -> None:
+        import ast
+        from guild_crusade.engine.content import GUILD_CLASSES
+        from guild_crusade.engine.world import SKIRMISH_ENEMY_NAMES
+
+        # 1. No skirmish pack name should reuse a playable Hero class name (e.g. Vanguard / Sentinel)
+        hero_names = {c.name.lower() for c in GUILD_CLASSES.values()}
+        for biome, pack_names in SKIRMISH_ENEMY_NAMES.items():
+            for pname in pack_names:
+                words = {w.lower() for w in pname.replace("-", " ").split()}
+                overlap = words & hero_names
+                self.assertFalse(
+                    overlap,
+                    f"Skirmish pack {pname!r} in {biome} collides with hero class name(s): {overlap}",
+                )
+
+        # 2. Verify campfire_dialog.py fixes: humanized lost buffs, explicit slain text, spoils: keys, Squad Vitality Dock
+        camp_path = Path(__file__).resolve().parents[1] / "guild_crusade" / "ui" / "campfire_dialog.py"
+        camp_src = camp_path.read_text(encoding="utf-8")
+        camp_tree = ast.parse(camp_src, filename=str(camp_path))
+        top_funcs = {n.name: n for n in camp_tree.body if isinstance(n, ast.FunctionDef)}
+        self.assertIn("_humanize_tonic_name", top_funcs)
+        self.assertIn("_humanize_blessing_name", top_funcs)
+
+        det_src = ast.get_source_segment(camp_src, top_funcs["_build_chronicle_event_details"]) or ""
+        self.assertIn("You have been slain", det_src)
+        self.assertIn("returned to the Citadel", det_src)
+        self.assertIn('action_id.startswith("spoils:")', det_src)
+        self.assertIn('action_id.startswith("draft:")', det_src)
+        self.assertIn('"is_rich_haul"', det_src)
+        self.assertNotIn('int(offer.get("kept_temp_polish"', det_src)
+
+        camp_cls = next(n for n in camp_tree.body if isinstance(n, ast.ClassDef) and n.name == "CampfireDialog")
+        methods = {n.name: n for n in camp_cls.body if isinstance(n, ast.FunctionDef)}
+        rew_src = ast.get_source_segment(camp_src, methods["_build_battle_reward_overlay"]) or ""
+        self.assertIn("SQUAD VITALITY", rew_src)
+        self.assertIn("Heal restores +", rew_src)
+
 
 if __name__ == "__main__":
     unittest.main()

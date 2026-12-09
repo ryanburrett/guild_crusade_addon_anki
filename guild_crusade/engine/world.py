@@ -81,10 +81,10 @@ NODE_TITLES: dict[str, tuple[str, ...]] = {
 }
 
 SKIRMISH_ENEMY_NAMES: dict[str, tuple[str, ...]] = {
-    "ashen_steppe": ("Cinder Stalkers", "Ash-Blade Raiders", "Charred Vanguard"),
+    "ashen_steppe": ("Cinder Stalkers", "Ash-Blade Raiders", "Charred Marauders"),
     "sunken_archives": ("Tide-Drowned Cultists", "Abyssal Marauders", "Ink-Wraith Pack"),
     "ironreach_peaks": ("Frost-Iron Bandits", "Crag Reavers", "Storm-Forged Automaton"),
-    "verdant_bastion": ("Briar-Thorn Stalkers", "Canopy Ambushers", "Root-Bound Sentinel"),
+    "verdant_bastion": ("Briar-Thorn Stalkers", "Canopy Ambushers", "Root-Bound Watchers"),
     "obsidian_spire": ("Eclipse Zealots", "Basalt Sentries", "Void-Sworn Knights"),
     "amber_dunes": ("Dune-Glass Raiders", "Sunscarred Nomads", "Sand-Wraith Jackals"),
     "frostveil_tundra": ("Rime-Fang Pack", "Glacier Marauders", "Boreal Revenants"),
@@ -2281,6 +2281,7 @@ def enter_map_node(
             "draft_relics": bonus_relic_ids,
             "bonus_tonic_id": bonus_tonic_id,
             "bonus_tonic_claimed": False,
+            "base_loot": {"gold": int(gold_loot), "grit": int(grit_loot), "salvage": int(salvage_loot)},
             "base_loot_rich_haul": base_rich,
             "base_loot_variance_pct": _variance_pct(base_var),
             "skip_salvage_bonus": skip_salvage,
@@ -2419,6 +2420,12 @@ def enter_map_node(
                 "draft_relics": mythic_or_rare,
                 "bonus_tonic_id": boss_bonus_tonic_id,
                 "bonus_tonic_claimed": False,
+                "base_loot": {
+                    "gold": int(boss_reward.gold),
+                    "grit": int(boss_reward.grit),
+                    "insight": int(boss_reward.insight),
+                    "salvage": int(boss_reward.salvage),
+                },
                 "base_loot_rich_haul": boss_rich,
                 "base_loot_variance_pct": _variance_pct(boss_var),
                 "carry_relics": [],
@@ -4152,6 +4159,7 @@ def debug_preview_rich_battle_rewards(
         "draft_relics": [],
         "bonus_tonic_id": "warlords_blood_distillate",
         "bonus_tonic_claimed": False,
+        "base_loot": {"gold": 56, "grit": 31, "salvage": 26},
         "base_loot_rich_haul": True,
         "base_loot_variance_pct": 9,
         "skip_salvage_bonus": 35,

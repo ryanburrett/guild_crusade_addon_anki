@@ -347,8 +347,26 @@ def _format_ts_verbose(ts: float) -> str:
         return "—"
 
 
+def _humanize_tonic_name(raw: str) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    if s in WAR_TONICS:
+        return WAR_TONICS[s].name
+    return s.replace("_", " ").title() if "_" in s else s
+
+
+def _humanize_blessing_name(raw: str) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    if s in REGION_BLESSINGS:
+        return REGION_BLESSINGS[s].name
+    return s.replace("_", " ").title() if "_" in s else s
+
+
 def _extract_battle_scorecard(replay: dict[str, Any]) -> dict[str, Any]:
-    """Extract a high-signal per-hero combat scorecard from a battle_replay payload."""
+    """Extract an accurate per-hero combat scorecard & enemy roster from a battle_replay payload."""
     if not isinstance(replay, dict) or not replay:
         return {}
     init_heroes = [h for h in (replay.get("initial_heroes") or []) if isinstance(h, dict)]
@@ -381,25 +399,35 @@ def _extract_battle_scorecard(replay: dict[str, Any]) -> dict[str, Any]:
         target = str(ev.get("target", "") or "")
         val = int(round(float(ev.get("value", 0) or 0)))
         if actor in hero_stats:
-            if ek in ("attack", "skill") and val > 0 and target not in hero_ids:
+            if ek in ("attack", "skill", "dot", "thorns") and val > 0 and target not in hero_ids:
                 hero_stats[actor]["damage"] += val
                 total_dmg_dealt += val
             if ek == "skill":
                 hero_stats[actor]["skills"] += 1
-            if ev.get("is_crit") and val > 0:
+            if ev.get("is_crit") and val > 0 and target not in hero_ids:
                 hero_stats[actor]["crits"] += 1
             if ek == "heal" and val > 0:
                 hero_stats[actor]["healing"] += val
-        elif ek in ("enemy_attack", "enemy_skill", "attack", "skill") and val > 0 and (target in hero_ids or actor not in hero_ids):
+        elif target in hero_ids and val > 0 and ek in ("enemy_attack", "enemy_skill", "boss_trait", "thorns", "dot"):
             total_dmg_taken += val
 
     enemy_total_hp = sum(int(e.get("max_hp", e.get("hp", 0)) or 0) for e in init_enemies)
+    # Group exact enemy unit names (e.g. "2× Raider, 1× Brute") so players see exactly who they fought
+    roster_counts: dict[str, int] = {}
+    for e in init_enemies:
+        ename = str(e.get("name", "") or "").strip()
+        if ename:
+            roster_counts[ename] = roster_counts.get(ename, 0) + 1
+    enemy_roster = [f"{cnt}× {nm}" if cnt > 1 else nm for nm, cnt in roster_counts.items()]
+
     tonics = [str(t.get("name", "")) for t in (replay.get("active_tonics_info") or []) if isinstance(t, dict) and t.get("name")]
     blessings = [str(b.get("name", "")) for b in (replay.get("active_blessings_info") or []) if isinstance(b, dict) and b.get("name")]
     relic_cnt = len(replay.get("equipped_relics_info") or [])
 
     return {
         "enemy_name": str(replay.get("enemy_name", "") or ""),
+        "encounter_label": str(replay.get("encounter_label", "") or ""),
+        "enemy_roster": enemy_roster,
         "enemy_count": len(init_enemies),
         "enemy_total_hp": enemy_total_hp,
         "enemy_hp_remaining": int(replay.get("enemy_hp_remaining", 0) or 0),
@@ -432,26 +460,41 @@ def _build_chronicle_event_details(
         sc = _extract_battle_scorecard(replay)
         if sc:
             details["scorecard"] = sc
-        if offer.get("base_loot_rich_haul"):
-            details["rich_loot_pct"] = int(offer.get("base_loot_variance_pct", 0) or 0)
+            ename = sc.get("enemy_name") or str(offer.get("boss_name", "") or "")
+            if ename:
+                pfx = f"Boss Slain: {ename}" if ev_kind == "boss_victory" else f"Victory vs. {ename}"
+                if ename.lower() not in summary.lower():
+                    summary = f"{pfx} — {summary}" if summary else pfx
+        raw_base_loot = offer.get("base_loot")
+        if isinstance(raw_base_loot, dict):
+            base_loot = {k: int(round(float(v))) for k, v in raw_base_loot.items() if float(v or 0) > 0}
+            if base_loot:
+                details["base_loot"] = base_loot
+                if offer.get("base_loot_rich_haul"):
+                    details["rich_loot_pct"] = int(offer.get("base_loot_variance_pct", 0) or 0)
         bt_id = str(offer.get("bonus_tonic_id", "") or "")
         if bt_id and offer.get("bonus_tonic_claimed") and bt_id in WAR_TONICS:
             details["bonus_tonic"] = WAR_TONICS[bt_id].name
         heirloom = offer.get("heirloom_found")
         if isinstance(heirloom, dict) and heirloom.get("title"):
             details["heirloom"] = str(heirloom["title"])
-        if action_id.startswith("draft_relic:"):
+        if action_id.startswith("draft:"):
             parts = action_id.split(":")
             rid = parts[1] if len(parts) > 1 else ""
             if rid in RELICS:
                 details["choice_label"] = f"Relic: {RELICS[rid].name} ({RELICS[rid].rarity.title()})"
-        elif action_id.startswith("spoil:"):
+        elif action_id.startswith("spoils:"):
             sid = action_id.split(":", 1)[1]
             for sp in offer.get("spoils_choices") or []:
-                if isinstance(sp, dict) and str(sp.get("spoil_id", "")) == sid:
+                if isinstance(sp, dict) and str(sp.get("spoils_id", "")) == sid:
                     details["choice_label"] = str(sp.get("label", sid))
-                    if sp.get("rich_haul"):
-                        details["spoil_rich_pct"] = int(sp.get("variance_pct", 0) or 0)
+                    sp_rew = {k: int(round(float(v))) for k, v in (sp.get("reward") or {}).items() if float(v or 0) > 0}
+                    if sp_rew:
+                        details["spoil_reward"] = sp_rew
+                        if sp.get("is_rich_haul"):
+                            details["spoil_rich_pct"] = int(sp.get("variance_pct", 0) or 0)
+                    if int(sp.get("heal_pct", 0) or 0) > 0:
+                        details["spoil_heal_pct"] = int(sp["heal_pct"])
                     break
 
     elif ev_kind == "region_defeat":
@@ -459,30 +502,47 @@ def _build_chronicle_event_details(
         sc = _extract_battle_scorecard(replay)
         if sc:
             details["scorecard"] = sc
+        slayer = str((sc or {}).get("enemy_name", "") or "").strip()
+        reg_num = int(offer.get("region_number", 0) or 0)
+        if slayer:
+            summary = f"You have been slain by {slayer} and returned to the Citadel"
+        else:
+            summary = "You have been slain and returned to the Citadel"
+        if reg_num > 0:
+            details["region_number"] = reg_num
         details["lessons_insight"] = int(offer.get("lessons_insight", 0) or 0)
         details["lessons_salvage"] = int(offer.get("lessons_salvage", 0) or 0)
+        payouts = offer.get("dismantled_payouts") if isinstance(offer.get("dismantled_payouts"), dict) else {}
         kept = [
             {"name": RELICS[r].name, "rarity": RELICS[r].rarity}
             for r in (offer.get("kept_relics") or [])
             if str(r) in RELICS
         ]
-        lost = [
-            {"name": RELICS[r].name, "rarity": RELICS[r].rarity}
-            for r in (offer.get("dismantled_relics") or [])
-            if str(r) in RELICS
-        ]
+        lost = []
+        for r in offer.get("dismantled_relics") or []:
+            rs = str(r)
+            if rs in RELICS:
+                pay = payouts.get(rs)
+                item_lost: dict[str, Any] = {"name": RELICS[rs].name, "rarity": RELICS[rs].rarity}
+                if isinstance(pay, (list, tuple)) and len(pay) >= 2:
+                    item_lost["insight"] = int(pay[0])
+                    item_lost["salvage"] = int(pay[1])
+                lost.append(item_lost)
         if kept:
             details["kept_relics"] = kept
         if lost:
             details["dismantled_relics"] = lost
-        c_tonics = [str(x) for x in (offer.get("cleared_tonics") or []) if x]
-        c_bless = [str(x) for x in (offer.get("cleared_blessings") or []) if x]
+        c_tonics = [_humanize_tonic_name(str(x)) for x in (offer.get("cleared_tonics") or []) if str(x).strip()]
+        c_bless = [_humanize_blessing_name(str(x)) for x in (offer.get("cleared_blessings") or []) if str(x).strip()]
         if c_tonics:
             details["cleared_tonics"] = c_tonics
         if c_bless:
             details["cleared_blessings"] = c_bless
-        if int(offer.get("kept_temp_polish", 0) or 0) > 0:
-            details["kept_temp_polish"] = int(offer["kept_temp_polish"])
+        raw_ktp = offer.get("kept_temp_polish")
+        if isinstance(raw_ktp, dict):
+            kept_pol = {RELICS[k].name: int(v) for k, v in raw_ktp.items() if str(k) in RELICS and int(v or 0) > 0}
+            if kept_pol:
+                details["kept_temp_polish"] = kept_pol
         if int(offer.get("kept_banishes", 0) or 0) > 0:
             details["kept_banishes"] = int(offer["kept_banishes"])
 
@@ -496,22 +556,26 @@ def _build_chronicle_event_details(
             if not isinstance(item, dict):
                 continue
             item_id = str(item.get(id_key, ""))
+            rew = {k: int(round(float(v))) for k, v in (item.get("reward") or {}).items() if float(v or 0) > 0}
+            is_rich = bool(item.get("is_rich_haul", False)) and bool(rew)
             entry_info = {
                 "label": str(item.get("label", "")),
                 "rarity": str(item.get("rarity", "") or ""),
                 "tags": [str(t) for t in (item.get("stat_tags") or []) if t][:4],
-                "rich_haul_pct": int(item.get("variance_pct", 0) or 0) if item.get("rich_haul") else 0,
+                "rich_haul_pct": int(item.get("variance_pct", 0) or 0) if is_rich else 0,
                 "is_contraband": bool(item.get("is_contraband", False)),
             }
             if item_id == base_act and chosen is None:
                 chosen = dict(entry_info)
-                rew = {k: int(round(float(v))) for k, v in (item.get("reward") or {}).items() if float(v or 0) > 0}
                 if rew:
                     chosen["reward"] = rew
-                if int(item.get("cost_gold", 0) or 0) > 0:
-                    chosen["cost_gold"] = int(item["cost_gold"])
-                if int(item.get("heal_pct", 0) or 0) > 0:
-                    chosen["heal_pct"] = int(item["heal_pct"])
+                raw_cost = item.get("cost") if isinstance(item.get("cost"), dict) else {}
+                cost_clean = {k: int(round(float(v))) for k, v in raw_cost.items() if float(v or 0) > 0}
+                if cost_clean:
+                    chosen["cost"] = cost_clean
+                hp_d = int(item.get("hp_delta", item.get("heal_pct", 0)) or 0)
+                if hp_d > 0:
+                    chosen["heal_pct"] = hp_d
             else:
                 passed_up.append(entry_info)
         if chosen is not None:
@@ -5224,6 +5288,115 @@ class CampfireDialog(QDialog):
         root.addStretch(1)
         root.addLayout(wrap_row)
         root.addStretch(1)
+
+        # 3. Slick Forged-Slate Squad Vitality Dock (essential when deciding between HP Heal vs Loot Spoils!)
+        if cont is not None and st.citadel.active_party:
+            heal_spoil_pct = max(
+                (float(sp.get("heal_pct", 0) or 0) for sp in spoils if isinstance(sp, dict)),
+                default=0.0,
+            )
+            dock_wrap = QHBoxLayout()
+            dock_wrap.addStretch(1)
+
+            hp_dock = QFrame()
+            hp_dock.setStyleSheet(
+                "QFrame { background-color: rgba(14, 19, 30, 214); border: 1px solid #33425E; border-radius: 9px; }"
+            )
+            dl = QHBoxLayout(hp_dock)
+            dl.setContentsMargins(12, 6, 12, 6)
+            dl.setSpacing(10)
+
+            tot_cur = 0
+            tot_max = 0
+            est_heal = 0
+            hero_tiles: list[QFrame] = []
+
+            for cid in st.citadel.active_party[:3]:
+                if cid not in GUILD_CLASSES:
+                    continue
+                hs = compute_hero_combat_stats(st, cid)
+                mhp = max(1, int(hs["max_hp"]))
+                chp = max(0, min(mhp, int(cont.hero_hp.get(cid, mhp))))
+                tot_cur += chp
+                tot_max += mhp
+                h_gain = 0
+                if heal_spoil_pct > 0 and chp < mhp:
+                    h_gain = min(mhp - chp, max(1, round(mhp * (heal_spoil_pct / 100.0))))
+                    est_heal += h_gain
+                pct = chp / float(mhp)
+                hcol = "#6BBF7A" if pct >= 0.65 else ("#E7C87B" if pct >= 0.35 else "#E06C75")
+                bdr_c = "#2E4A3E" if pct >= 0.65 else ("#6B572D" if pct >= 0.35 else "#7C3340")
+
+                hslot = QFrame()
+                hslot.setStyleSheet(
+                    f"QFrame {{ background: #101624; border: 1px solid {bdr_c}; border-radius: 7px; }}"
+                )
+                tip_bullets = [(f"HP {chp}/{mhp}", f"({int(round(pct * 100))}%)")]
+                if h_gain > 0:
+                    tip_bullets.append((f"Field Bandage Preview", f"+{h_gain} HP → {chp + h_gain}/{mhp}"))
+                hslot.setToolTip(
+                    build_rich_tooltip_html(
+                        hs["name"],
+                        subtitle=f"Rank {hs['rank']} • {hs['role']}",
+                        bullets=tip_bullets,
+                        accent_hex=hcol,
+                    )
+                )
+                hsl = QHBoxLayout(hslot)
+                hsl.setContentsMargins(5, 3, 8, 3)
+                hsl.setSpacing(6)
+
+                hpix = QLabel()
+                hpix.setStyleSheet("border: none; background: transparent;")
+                hpix.setPixmap(load_pixmap("heroes", cid, 26, 26, border_radius=5, border_hex=hcol))
+                hsl.addWidget(hpix)
+
+                hcol_lay = QVBoxLayout()
+                hcol_lay.setSpacing(2)
+                top_hp = QHBoxLayout()
+                top_hp.setSpacing(5)
+                hnm = QLabel(hs["name"])
+                hnm.setStyleSheet("font-size: 10px; font-weight: 700; color: #E2E8F0; border: none; background: transparent;")
+                top_hp.addWidget(hnm)
+                htxt = QLabel(f"{chp}/{mhp}")
+                htxt.setStyleSheet(f"font-size: 9.5px; font-weight: 800; color: {hcol}; border: none; background: transparent;")
+                top_hp.addWidget(htxt)
+                hcol_lay.addLayout(top_hp)
+
+                hbar = QProgressBar()
+                hbar.setFixedSize(76, 5)
+                hbar.setTextVisible(False)
+                hbar.setMaximum(mhp)
+                hbar.setValue(chp)
+                hbar.setStyleSheet(
+                    "QProgressBar { background: #0B0F17; border: none; border-radius: 2px; } "
+                    f"QProgressBar::chunk {{ background: {hcol}; border-radius: 2px; }}"
+                )
+                hcol_lay.addWidget(hbar)
+                hsl.addLayout(hcol_lay)
+                hero_tiles.append(hslot)
+
+            tot_pct = int(round(100.0 * tot_cur / max(1, tot_max)))
+            pct_acc = "emerald" if tot_pct >= 65 else ("brass" if tot_pct >= 35 else "danger")
+            hp_lbl = QLabel("♥ SQUAD VITALITY")
+            hp_lbl.setStyleSheet(
+                "font-size: 10px; font-weight: 800; color: #94A3B8; letter-spacing: 0.6px; "
+                "border: none; background: transparent;"
+            )
+            dl.addWidget(hp_lbl)
+            dl.addWidget(_make_stat_chip(f"{tot_pct}%", pct_acc))
+            for tile in hero_tiles:
+                dl.addWidget(tile)
+            if heal_spoil_pct > 0:
+                if est_heal > 0:
+                    dl.addWidget(_make_stat_chip(f"Heal restores +{est_heal} HP", "emerald"))
+                else:
+                    dl.addWidget(_make_stat_chip("✓ Full HP", "emerald"))
+
+            dock_wrap.addWidget(hp_dock)
+            dock_wrap.addStretch(1)
+            root.addLayout(dock_wrap)
+
         return overlay
 
     def _render_decision_panel(self) -> None:
@@ -9362,16 +9535,15 @@ class CampfireDialog(QDialog):
         dl.setContentsMargins(10, 8, 10, 8)
         dl.setSpacing(6)
 
-        # Compact header strip: only non-redundant context + exact timestamp
+        # Compact header strip: only non-redundant context + exact timestamp (never floating Rich Haul!)
         meta = QHBoxLayout()
         meta.setSpacing(5)
         origin_title = str(det.get("origin_title", "") or "").strip()
         header_title = origin_title or node_title
         if header_title and header_title.lower() not in summary.lower():
             meta.addWidget(_make_stat_chip(header_title, "neutral"))
-        rich_pct = int(det.get("rich_loot_pct") or det.get("rich_haul_pct") or det.get("spoil_rich_pct") or 0)
-        if rich_pct > 0:
-            meta.addWidget(_make_stat_chip(f"✦ Rich Haul +{rich_pct}%", "brass"))
+        if ev_kind == "region_defeat" and int(det.get("region_number", 0) or 0) > 0:
+            meta.addWidget(_make_stat_chip(f"Region {int(det['region_number'])} Reset", "danger"))
         meta.addStretch(1)
         ts_full = QLabel(_format_ts_verbose(float(h.get("resolved_ts", 0.0) or 0.0)))
         ts_full.setStyleSheet("color: #7C8CA6; font-size: 9.5px; font-weight: 600; border: none; background: transparent;")
@@ -9387,7 +9559,12 @@ class CampfireDialog(QDialog):
             )
             dl.addWidget(lbl)
 
-        def _add_resource_row(label_prefix: str, res_dict: dict[str, Any]) -> None:
+        def _add_resource_row(
+            label_prefix: str,
+            res_dict: dict[str, Any],
+            rich_pct: int = 0,
+            rich_label: str = "Rich Haul",
+        ) -> None:
             parts: list[str] = []
             for rk, rv in res_dict.items():
                 amt = int(round(float(rv or 0)))
@@ -9396,9 +9573,15 @@ class CampfireDialog(QDialog):
                 ic, rnm, rcol = _RESOURCE_UI_META.get(rk, ("•", rk.title(), "#CBD5E1"))
                 parts.append(f"<span style='color:{rcol};font-weight:800;'>{ic} +{amt:,} {rnm}</span>")
             if parts:
+                rich_sfx = (
+                    f"   <span style='color:#E7C87B;font-weight:800;'>(✦ {rich_label} +{rich_pct}%)</span>"
+                    if rich_pct > 0
+                    else ""
+                )
                 rlbl = QLabel(
                     f"<span style='color:#94A3B8;font-weight:700;'>{label_prefix}:</span>  "
                     + "   ".join(parts)
+                    + rich_sfx
                 )
                 rlbl.setTextFormat(Qt.TextFormat.RichText)
                 rlbl.setWordWrap(True)
@@ -9409,6 +9592,7 @@ class CampfireDialog(QDialog):
             if not isinstance(sc, dict) or not sc:
                 return
             enemy = str(sc.get("enemy_name", "") or "Enemy")
+            enc_lbl = str(sc.get("encounter_label", "") or "")
             e_hp = int(sc.get("enemy_total_hp", 0) or 0)
             e_rem = int(sc.get("enemy_hp_remaining", 0) or 0)
             rounds = int(sc.get("rounds", 0) or 0)
@@ -9417,6 +9601,8 @@ class CampfireDialog(QDialog):
 
             hp_tag = f" ({e_hp:,} HP)" if e_hp > 0 else ""
             top_parts = [f"{'☠' if defeated else '⚔'} {enemy}{hp_tag}"]
+            if enc_lbl:
+                top_parts.append(enc_lbl)
             if rounds > 0:
                 top_parts.append(f"{rounds} Round" + ("s" if rounds != 1 else ""))
             if dmg_out > 0 or dmg_in > 0:
@@ -9424,6 +9610,10 @@ class CampfireDialog(QDialog):
             if defeated and e_rem > 0:
                 top_parts.append(f"Survived with {e_rem:,} HP")
             _add_note("  •  ".join(top_parts), color="#FCA5A5" if defeated else "#E7C87B", bold=True)
+
+            roster = [str(r) for r in (sc.get("enemy_roster") or []) if str(r).strip()]
+            if roster and not (len(roster) == 1 and roster[0].lower() == enemy.lower()):
+                _add_note(f"Foes: {', '.join(roster)}", color="#94A3B8")
 
             heroes = [x for x in (sc.get("heroes") or []) if isinstance(x, dict)]
             if heroes:
@@ -9512,10 +9702,27 @@ class CampfireDialog(QDialog):
 
         if ev_kind in ("skirmish", "boss_victory"):
             _add_scorecard(det.get("scorecard") or {}, defeated=False)
+            if isinstance(det.get("base_loot"), dict) and det["base_loot"]:
+                _add_resource_row(
+                    "Base Loot",
+                    det["base_loot"],
+                    rich_pct=int(det.get("rich_loot_pct", 0) or 0),
+                    rich_label="Rich Loot",
+                )
             if det.get("choice_label"):
-                _add_note(f"Claimed Reward: {det['choice_label']}", color="#A7F3D0", bold=True)
+                if isinstance(det.get("spoil_reward"), dict) and det["spoil_reward"]:
+                    _add_resource_row(
+                        f"Spoil ({det['choice_label']})",
+                        det["spoil_reward"],
+                        rich_pct=int(det.get("spoil_rich_pct", 0) or 0),
+                        rich_label="Rich Haul",
+                    )
+                    if int(det.get("spoil_heal_pct", 0) or 0) > 0:
+                        _add_note(f"Squad Healed: +{int(det['spoil_heal_pct'])}% HP", color="#6BBF7A")
+                else:
+                    _add_note(f"Claimed Reward: {det['choice_label']}", color="#A7F3D0", bold=True)
             if det.get("bonus_tonic"):
-                _add_note(f"Bonus Battle Tonic: 🧪 {det['bonus_tonic']}", color="#E7C87B", bold=True)
+                _add_note(f"Bonus Battle Tonic: 🧪 {_humanize_tonic_name(str(det['bonus_tonic']))}", color="#E7C87B", bold=True)
             if det.get("heirloom"):
                 _add_note(f"🔥 Ultra-Mythic Discovery: {det['heirloom']}", color="#FF8A4C", bold=True)
 
@@ -9532,7 +9739,7 @@ class CampfireDialog(QDialog):
             if kept:
                 krow = QHBoxLayout()
                 krow.setSpacing(5)
-                kl = QLabel("Kept:")
+                kl = QLabel("Kept Relics:")
                 kl.setStyleSheet("color: #6BBF7A; font-size: 10px; font-weight: 700; border: none; background: transparent;")
                 krow.addWidget(kl)
                 for kr in kept:
@@ -9545,22 +9752,31 @@ class CampfireDialog(QDialog):
             if lost:
                 lrow = QHBoxLayout()
                 lrow.setSpacing(5)
-                ll = QLabel("Shattered:")
+                ll = QLabel("Shattered Relics:")
                 ll.setStyleSheet("color: #E06C75; font-size: 10px; font-weight: 700; border: none; background: transparent;")
                 lrow.addWidget(ll)
                 for lr in lost:
                     if isinstance(lr, dict):
-                        lrow.addWidget(_make_stat_chip(str(lr.get("name", "")), "danger"))
+                        l_name = str(lr.get("name", ""))
+                        if int(lr.get("insight", 0) or 0) > 0 or int(lr.get("salvage", 0) or 0) > 0:
+                            l_name += f" (+{int(lr.get('insight', 0))}I / +{int(lr.get('salvage', 0))}S)"
+                        lrow.addWidget(_make_stat_chip(l_name, "danger"))
                 lrow.addStretch(1)
                 dl.addLayout(lrow)
-            c_tonics = det.get("cleared_tonics") or []
-            c_bless = det.get("cleared_blessings") or []
+            c_tonics = [_humanize_tonic_name(str(t)) for t in (det.get("cleared_tonics") or []) if str(t).strip()]
+            c_bless = [_humanize_blessing_name(str(b)) for b in (det.get("cleared_blessings") or []) if str(b).strip()]
             if c_tonics or c_bless:
-                _add_note(
-                    "Cleared on Reset: "
-                    + ", ".join([*(f"🧪 {t}" for t in c_tonics), *(f"✦ {b}" for b in c_bless)]),
-                    color="#94A3B8",
-                )
+                brow = QHBoxLayout()
+                brow.setSpacing(5)
+                bl = QLabel("Lost Buffs:")
+                bl.setStyleSheet("color: #E06C75; font-size: 10px; font-weight: 700; border: none; background: transparent;")
+                brow.addWidget(bl)
+                for tn in c_tonics:
+                    brow.addWidget(_make_stat_chip(f"🧪 {tn}", "danger"))
+                for bn in c_bless:
+                    brow.addWidget(_make_stat_chip(f"✦ {bn}", "danger"))
+                brow.addStretch(1)
+                dl.addLayout(brow)
 
         elif ev_kind in ("shrine", "convoy"):
             chosen = det.get("chosen") if isinstance(det.get("chosen"), dict) else {}
@@ -9578,11 +9794,21 @@ class CampfireDialog(QDialog):
                 crow.addStretch(1)
                 dl.addLayout(crow)
                 if isinstance(chosen.get("reward"), dict) and chosen["reward"]:
-                    _add_resource_row("Gained", chosen["reward"])
+                    _add_resource_row(
+                        "Gained",
+                        chosen["reward"],
+                        rich_pct=int(chosen.get("rich_haul_pct", 0) or 0),
+                        rich_label="Rich Haul",
+                    )
                 extras: list[str] = []
                 if int(chosen.get("heal_pct", 0) or 0) > 0:
                     extras.append(f"+{int(chosen['heal_pct'])}% Squad HP")
-                if int(chosen.get("cost_gold", 0) or 0) > 0:
+                cost_d = chosen.get("cost") if isinstance(chosen.get("cost"), dict) else {}
+                if cost_d:
+                    c_bits = [f"-{int(v):,} {k.title()}" for k, v in cost_d.items() if int(v or 0) > 0]
+                    if c_bits:
+                        extras.append("Cost: " + ", ".join(c_bits))
+                elif int(chosen.get("cost_gold", 0) or 0) > 0:
                     extras.append(f"Cost: -{int(chosen['cost_gold']):,} Gold")
                 if extras:
                     _add_note("  •  ".join(extras), color="#CBD5E1")
