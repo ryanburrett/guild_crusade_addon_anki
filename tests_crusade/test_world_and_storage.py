@@ -1469,8 +1469,9 @@ class TestWorldAndPersistence(unittest.TestCase):
                         "squad_hp": [{"name": "Vanguard", "hp": 84, "max_hp": 110}],
                     },
                 )
-                rows = store.list_turn_history(limit=500)
+                rows = store.list_turn_history(limit=None)
                 self.assertEqual(len(rows), 2)
+                self.assertEqual(len(store.list_turn_history(limit=1)), 1)
                 # Newest row has parsed details dict
                 self.assertEqual(rows[0]["continent_num"], 2)
                 self.assertEqual(rows[0]["details"]["enemy_name"], "Ash Warden")

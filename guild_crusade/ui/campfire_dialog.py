@@ -9530,7 +9530,7 @@ class CampfireDialog(QDialog):
             "timeworn_titan": "Timeworn Titan",
             "ancient_relic": "Ancient Relic",
         }
-        entries = self._storage.list_chronicle_entries(limit=80)
+        entries = self._storage.list_chronicle_entries(limit=None)
         if not entries:
             empty = QLabel("No Comet Encounters logged yet. Only the rarest ≤1% of reviews trigger a painted crest.")
             empty.setWordWrap(True)
@@ -9609,7 +9609,7 @@ class CampfireDialog(QDialog):
                 self._chronicle_layout.addWidget(card)
 
         # --- Two-Level Expedition Chronicle (Continent -> Region -> Expandable Events) ---
-        history = self._storage.list_turn_history(limit=500)
+        history = self._storage.list_turn_history(limit=None)
 
         # Group newest-first by Continent, then by Region preserving reverse-chronological order
         continent_order: list[int] = []

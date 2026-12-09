@@ -175,15 +175,23 @@ class CrusadeStorage:
                     ),
                 )
 
-    def list_chronicle_entries(self, limit: int = 120) -> list[dict[str, Any]]:
-        rows = self._conn.execute(
-            """
-            SELECT * FROM comet_chronicle
-            ORDER BY last_seen_ts DESC
-            LIMIT ?
-            """,
-            (max(1, int(limit)),),
-        ).fetchall()
+    def list_chronicle_entries(self, limit: Optional[int] = None) -> list[dict[str, Any]]:
+        if limit is None:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM comet_chronicle
+                ORDER BY last_seen_ts DESC
+                """
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM comet_chronicle
+                ORDER BY last_seen_ts DESC
+                LIMIT ?
+                """,
+                (max(1, int(limit)),),
+            ).fetchall()
         return [dict(r) for r in rows]
 
     def append_turn_history(
@@ -214,15 +222,23 @@ class CrusadeStorage:
                 (ts, continent_num, region_name, node_kind, node_title, summary, details_payload),
             )
 
-    def list_turn_history(self, limit: int = 40) -> list[dict[str, Any]]:
-        rows = self._conn.execute(
-            """
-            SELECT * FROM turn_history
-            ORDER BY turn_id DESC
-            LIMIT ?
-            """,
-            (max(1, int(limit)),),
-        ).fetchall()
+    def list_turn_history(self, limit: Optional[int] = None) -> list[dict[str, Any]]:
+        if limit is None:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM turn_history
+                ORDER BY turn_id DESC
+                """
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM turn_history
+                ORDER BY turn_id DESC
+                LIMIT ?
+                """,
+                (max(1, int(limit)),),
+            ).fetchall()
         out: list[dict[str, Any]] = []
         for r in rows:
             item = dict(r)
@@ -244,8 +260,8 @@ class CrusadeStorage:
         payload = {
             "exported_ts": time.time(),
             "campaign": state.to_dict(),
-            "chronicle": self.list_chronicle_entries(limit=5000),
-            "turn_history": self.list_turn_history(limit=500),
+            "chronicle": self.list_chronicle_entries(limit=None),
+            "turn_history": self.list_turn_history(limit=None),
         }
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
