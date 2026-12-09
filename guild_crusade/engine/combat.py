@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from .content import (
+    BIOME_ALT_BOSS_TRAITS,
+    BIOME_ENEMY_ROSTERS,
     ENEMY_ARCHETYPES,
     GUILD_CLASSES,
     REGION_BLESSINGS,
@@ -57,12 +59,18 @@ _HERO_START_COOLDOWN: dict[str, int] = {
 }
 
 _ENEMY_TURN_ORDER: dict[str, int] = {
+    "war_drummer": 8,     # Beats war-drum before allies strike!
     "brute": 10,
+    "bone_colossus": 11,
     "boss_guard": 12,
+    "sapper_breaker": 16,
     "hex_shaman": 20,
+    "blood_cultist": 22,
     "boss": 30,
     "raider": 40,
+    "cinder_acolyte": 42,
     "marksman": 45,
+    "shadow_wraith": 48,
     "stalker": 50,
 }
 
@@ -99,7 +107,10 @@ class HeroCombatant:
     shield: int = 0
     taunt_rounds: int = 0
     venom_on_self: int = 0
+    burn_stacks: int = 0
     anti_heal_rounds: int = 0
+    shattered_rounds: int = 0
+    weakened_rounds: int = 0
     cooldown_left: int = 1
     heals_cast: int = 0
     # Per-battle stats summary
@@ -134,8 +145,14 @@ class HeroCombatant:
             "taunt_rounds": self.taunt_rounds,
             "venom": self.venom_on_self,
             "venom_dmg": self.venom_on_self * 5,
+            "burn": self.burn_stacks,
+            "burn_dmg": self.burn_stacks * 6,
             "hexed": self.anti_heal_rounds > 0,
             "hex_rounds": self.anti_heal_rounds,
+            "shattered": self.shattered_rounds > 0,
+            "shattered_rounds": self.shattered_rounds,
+            "weakened": self.weakened_rounds > 0,
+            "weakened_rounds": self.weakened_rounds,
         }
 
 
@@ -165,9 +182,11 @@ class EnemyCombatant:
     venom_stacks: int = 0
     weakened_rounds: int = 0
     stunned_rounds: int = 0
+    frenzy_rounds: int = 0
     skill_cooldown: int = 2
     cooldown_left: int = 1
     enraged_twin: bool = False
+    phase2_triggered: bool = False
     boss_dmg_taken_mult: float = 1.0
 
     @property
@@ -202,6 +221,9 @@ class EnemyCombatant:
             "guard_rounds": self.taunt_rounds,
             "weakened": self.weakened_rounds > 0,
             "weakened_rounds": self.weakened_rounds,
+            "frenzied": self.frenzy_rounds > 0,
+            "frenzy_rounds": self.frenzy_rounds,
+            "phase2": self.phase2_triggered,
             "enraged": self.enraged_twin,
             "trait_name": self.trait_name,
         }
@@ -233,7 +255,8 @@ def _apply_damage_to_hero(
     pierce_ratio: float = 0.0,
     shield_mult: float = 1.0,
 ) -> int:
-    eff_def = hero.defense * max(0.0, 1.0 - pierce_ratio)
+    shatter_mult = 0.70 if hero.shattered_rounds > 0 else 1.0
+    eff_def = hero.defense * shatter_mult * max(0.0, 1.0 - pierce_ratio)
     dmg = max(3, round(raw_damage - eff_def * 0.65))
     if shield_mult > 1.0 and hero.shield > 0:
         # Shield-Sunder bonus applies strictly against Shield, never inflating overflow HP damage
@@ -385,13 +408,27 @@ def build_encounter_enemies(
         hp_scale: float,
         atk_scale: float,
         def_scale: float,
+        use_alt_trait: Optional[bool] = None,
     ) -> dict[str, Any]:
         max_hp = max(60, round(base_hp * hp_scale))
         cur_hp = max(30, round(max_hp * hp_ratio))
         atk = max(12, round(base_atk * atk_scale))
         defense = max(3, round(base_def * def_scale))
-        trait_id = biome.boss_trait_id
-        shield = round(max_hp * 0.16) if trait_id in ("glacial_ward", "molten_carapace") else 0
+        alt_info = BIOME_ALT_BOSS_TRAITS.get(biome_id)
+        pick_alt = (
+            bool(use_alt_trait)
+            if use_alt_trait is not None
+            else (alt_info is not None and rng.random() < 0.45)
+        )
+        if pick_alt and alt_info is not None:
+            trait_id, trait_name, _ = alt_info
+        else:
+            trait_id, trait_name = biome.boss_trait_id, biome.boss_trait_name
+        shield = (
+            round(max_hp * 0.16)
+            if trait_id in ("glacial_ward", "molten_carapace", "avalanche_crash", "sand_vortex")
+            else 0
+        )
         return {
             "enemy_id": eid,
             "name": title,
@@ -406,25 +443,26 @@ def build_encounter_enemies(
             "atk": atk,
             "defense": defense,
             "crit": 0.14,
-            "dodge": 0.14 if trait_id == "solar_mirage" else 0.06,
+            "dodge": 0.14 if trait_id in ("solar_mirage", "void_rift") else 0.06,
             "aggro_weight": 2.0,
             "trait_id": trait_id,
-            "trait_name": biome.boss_trait_name,
+            "trait_name": trait_name,
             "vfx": "enemy_strike",
             "shield": shield,
         }
+
+    front_pool, back_pool = BIOME_ENEMY_ROSTERS.get(
+        biome_id,
+        (("brute", "raider", "stalker"), ("marksman", "hex_shaman", "war_drummer")),
+    )
 
     # --- Boss Encounter Formats ---
     if style == "boss_solo":
         return [_make_boss_spec("e_0", base_name, 1.00, 1.00, 1.00)]
 
     if style == "boss_escorts":
-        escort_pairs = (
-            ("boss_guard", "hex_shaman"),
-            ("boss_guard", "marksman"),
-            ("brute", "hex_shaman"),
-        )
-        e1, e2 = rng.choice(escort_pairs)
+        e1 = rng.choice(("boss_guard",) + front_pool[:2])
+        e2 = rng.choice(back_pool)
         return [
             _make_boss_spec("e_0", base_name, 0.75, 0.78, 0.92),
             _make_archetype_spec("e_1", e1, 0.25, 0.40, 0.76, custom_name=f"{ENEMY_ARCHETYPES[e1].label}"),
@@ -435,41 +473,34 @@ def build_encounter_enemies(
         other_titles = [t for t in biome.boss_titles if t != base_name]
         twin_b = rng.choice(other_titles) if other_titles else f"{base_name} Echo"
         return [
-            _make_boss_spec("e_0", base_name, 0.55, 0.62, 0.86),
-            _make_boss_spec("e_1", twin_b, 0.52, 0.60, 0.84),
+            _make_boss_spec("e_0", base_name, 0.55, 0.62, 0.86, use_alt_trait=False),
+            _make_boss_spec("e_1", twin_b, 0.52, 0.60, 0.84, use_alt_trait=True),
         ]
 
-    # --- Skirmish Encounter Formats ---
+    # --- Biome-Weighted Skirmish Encounter Formats ---
     if style == "duo":
-        duo_templates = (
-            ("brute", "marksman"),
-            ("brute", "hex_shaman"),
-            ("raider", "hex_shaman"),
-            ("stalker", "brute"),
-        )
-        a1, a2 = rng.choice(duo_templates)
+        a1 = rng.choice(front_pool)
+        a2 = rng.choice(back_pool if rng.random() < 0.72 else front_pool)
         return [
             _make_archetype_spec("e_0", a1, 0.56, 0.66, 0.92, f"Elite {ENEMY_ARCHETYPES[a1].label}"),
             _make_archetype_spec("e_1", a2, 0.54, 0.66, 0.88, f"Elite {ENEMY_ARCHETYPES[a2].label}"),
         ]
 
     if style == "swarm":
-        # 5-Enemy Swarm! Exciting multi-foe formation with frontline + backline roles
-        swarm_templates = (
-            ("brute", "raider", "stalker", "marksman", "hex_shaman"),
-            ("raider", "raider", "stalker", "marksman", "marksman"),
-            ("brute", "stalker", "stalker", "hex_shaman", "marksman"),
-            ("raider", "brute", "raider", "hex_shaman", "marksman"),
-        )
-        picks = rng.choice(swarm_templates)
+        # 5-Enemy Biome-Weighted Swarm (3 frontliners + 2 backliners)
+        picks = [
+            rng.choice(front_pool),
+            rng.choice(front_pool),
+            rng.choice(front_pool),
+            rng.choice(back_pool),
+            rng.choice(back_pool),
+        ]
         counts: dict[str, int] = {}
         specs: list[dict[str, Any]] = []
         for idx, arch in enumerate(picks):
             counts[arch] = counts.get(arch, 0) + 1
             base_lbl = ENEMY_ARCHETYPES[arch].label
-            # Disambiguate duplicate roles cleanly (e.g. Raider I / Raider II)
             specs.append(_make_archetype_spec(f"e_{idx}", arch, 0.27, 0.42, 0.62, base_lbl))
-        # Append Roman numerals if an archetype appears more than once
         seen: dict[str, int] = {}
         roman = ("I", "II", "III", "IV", "V")
         for s in specs:
@@ -481,13 +512,11 @@ def build_encounter_enemies(
         return specs
 
     if style == "pack":
-        pack_templates = (
-            ("brute", "raider", "marksman"),
-            ("raider", "stalker", "hex_shaman"),
-            ("raider", "raider", "marksman"),
-            ("brute", "stalker", "hex_shaman"),
-        )
-        picks = rng.choice(pack_templates)
+        # 3-Enemy Biome-Weighted Pack (2 frontliners + 1 backliner, or 1 front + 2 back)
+        if rng.random() < 0.70:
+            picks = [rng.choice(front_pool), rng.choice(front_pool), rng.choice(back_pool)]
+        else:
+            picks = [rng.choice(front_pool), rng.choice(back_pool), rng.choice(back_pool)]
         counts = {}
         specs = []
         for idx, arch in enumerate(picks):
@@ -799,7 +828,8 @@ def run_auto_battle(
         )
         variance = rng.uniform(0.92, 1.09)
         pierce = 0.30 if (hero.class_id == "siegebreaker" and hero.has_weapon) else 0.0
-        raw = hero.atk * crit_mult * variance * enrage_mult
+        hero_weak_mult = 0.80 if hero.weakened_rounds > 0 else 1.0
+        raw = hero.atk * hero_weak_mult * crit_mult * variance * enrage_mult
         dmg, killed = _apply_damage_to_enemy(target, raw, pierce_ratio=pierce)
         hero.damage_dealt += dmg
         kills_now = 1 if killed else 0
@@ -1369,9 +1399,30 @@ def run_auto_battle(
                 )
                 continue
 
-            atk_scale = (0.65 if enemy.weakened_rounds > 0 else 1.0) * enrage_mult
+            frenzy_mult = 1.20 if enemy.frenzy_rounds > 0 else 1.0
+            atk_scale = (0.65 if enemy.weakened_rounds > 0 else 1.0) * frenzy_mult * enrage_mult
             if enemy.weakened_rounds > 0:
                 enemy.weakened_rounds -= 1
+
+            # --- Boss Phase II Shift (< 50% HP once per Boss fight!) ---
+            if (
+                enemy.is_boss
+                and not enemy.phase2_triggered
+                and not enemy.enraged_twin
+                and (enemy.hp / max(1, enemy.max_hp)) < 0.50
+            ):
+                enemy.phase2_triggered = True
+                enemy.frenzy_rounds = max(enemy.frenzy_rounds, 2)
+                p2_sh = max(12, round(enemy.max_hp * 0.08))
+                enemy.shield += p2_sh
+                enemy.cooldown_left = 0
+                atk_scale = (0.65 if enemy.weakened_rounds > 0 else 1.0) * 1.20 * enrage_mult
+                push_event(
+                    "boss_trait", enemy.enemy_id, enemy.enemy_id, p2_sh,
+                    f"♛ PHASE II! {enemy.name} unleashes {enemy.trait_name} (+20% ATK Frenzy, +{p2_sh} Shield)!",
+                    f"PHASE II! +{p2_sh} SHD", "#FF5A67", is_crit=True, vfx="boss_shield",
+                    skill_name=f"Phase II: {enemy.trait_name}", skill_tier="boss",
+                )
 
             # --- Adaptive Cooldown-Driven Boss AI ---
             if enemy.is_boss:
@@ -1483,6 +1534,155 @@ def run_auto_battle(
                             )
                             enemy.cooldown_left = enemy.skill_cooldown
                             # Still performs normal strike after regenerating!
+
+                    # --- 8 Alternate Biome Boss Kits (Phase 3) ---
+                    elif enemy.trait_id == "ash_storm":
+                        alive_h = living_heroes()
+                        t_ids, t_pops = [], {}
+                        tot = 0
+                        for h in alive_h:
+                            d = _apply_damage_to_hero(h, enemy.atk * 0.68 * atk_scale)
+                            if h.alive and not tonic_debuff_immune:
+                                h.burn_stacks = min(3, h.burn_stacks + 1)
+                            tot += d
+                            t_ids.append(h.class_id)
+                            t_pops[h.class_id] = f"BURN -{d}"
+                        push_event(
+                            "boss_trait", enemy.enemy_id, alive_h[0].class_id, tot,
+                            f"{enemy.name} engulfs the squad in Ash Storm ({tot} total, +Burn)!",
+                            f"ASH STORM -{tot}", "#FF8A4C", is_crit=True, vfx="boss_cleave",
+                            targets=t_ids, target_popups=t_pops,
+                            skill_name="Ash Storm", skill_tier="boss",
+                        )
+                        maybe_phoenix_save(alive_h)
+                        enemy.cooldown_left = enemy.skill_cooldown
+                        continue
+
+                    elif enemy.trait_id in ("crushing_tide", "seismic_slam"):
+                        alive_h = living_heroes()
+                        is_tide = enemy.trait_id == "crushing_tide"
+                        sname = "Crushing Tide" if is_tide else "Seismic Slam"
+                        s_col = "#56B6C2" if is_tide else "#E5C07B"
+                        t_ids, t_pops = [], {}
+                        tot = 0
+                        for h in alive_h:
+                            d = _apply_damage_to_hero(
+                                h,
+                                enemy.atk * (0.72 if is_tide else 0.76) * atk_scale,
+                                shield_mult=2.0 if is_tide else 1.4,
+                            )
+                            if h.alive and not tonic_debuff_immune:
+                                h.shattered_rounds = max(h.shattered_rounds, 2)
+                            tot += d
+                            t_ids.append(h.class_id)
+                            t_pops[h.class_id] = f"SHATTER -{d}"
+                        push_event(
+                            "boss_trait", enemy.enemy_id, alive_h[0].class_id, tot,
+                            f"{enemy.name} unleashes {sname} ({tot} total, Shattered Armor -30% DEF)!",
+                            f"SHATTER -{tot}", s_col, is_crit=True, vfx="boss_cleave",
+                            targets=t_ids, target_popups=t_pops,
+                            skill_name=sname, skill_tier="boss",
+                        )
+                        maybe_phoenix_save(alive_h)
+                        enemy.cooldown_left = enemy.skill_cooldown
+                        continue
+
+                    elif enemy.trait_id == "spore_bloom":
+                        alive_h = living_heroes()
+                        regen = max(10, round(enemy.max_hp * 0.06))
+                        enemy.hp = min(enemy.max_hp, enemy.hp + regen)
+                        t_ids, t_pops = [], {}
+                        tot = 0
+                        for h in alive_h:
+                            d = _apply_damage_to_hero(h, enemy.atk * 0.52 * atk_scale, pierce_ratio=0.3)
+                            if h.alive and not tonic_debuff_immune:
+                                h.venom_on_self = min(4, h.venom_on_self + 1)
+                            tot += d
+                            t_ids.append(h.class_id)
+                            t_pops[h.class_id] = f"SPORE -{d}"
+                        push_event(
+                            "boss_trait", enemy.enemy_id, alive_h[0].class_id, tot,
+                            f"{enemy.name}'s Spore Bloom poisons the squad ({tot} total) & heals +{regen} HP!",
+                            f"SPORE -{tot}", "#6BBF7A", vfx="enemy_hex",
+                            targets=t_ids, target_popups=t_pops,
+                            skill_name="Spore Bloom", skill_tier="boss",
+                        )
+                        maybe_phoenix_save(alive_h)
+                        enemy.cooldown_left = enemy.skill_cooldown
+                        continue
+
+                    elif enemy.trait_id == "void_rift":
+                        target, _ = select_hero_target("marksman")
+                        if target is not None:
+                            d = _apply_damage_to_hero(target, enemy.atk * 1.32 * atk_scale, pierce_ratio=0.55)
+                            if target.alive and not tonic_debuff_immune:
+                                target.weakened_rounds = max(target.weakened_rounds, 2)
+                            push_event(
+                                "boss_trait", enemy.enemy_id, target.class_id, d,
+                                f"{enemy.name} tears a Void Rift through {target.name} for {d} (-20% ATK)!",
+                                f"RIFT -{d}", "#B07CE8", is_crit=True, vfx="boss_nova",
+                                skill_name="Void Rift", skill_tier="boss",
+                            )
+                            maybe_phoenix_save([target])
+                            maybe_party_thorns(enemy, target)
+                            enemy.cooldown_left = enemy.skill_cooldown
+                            continue
+
+                    elif enemy.trait_id == "sand_vortex":
+                        alive_h = living_heroes()
+                        sh = max(12, round(enemy.max_hp * 0.10))
+                        enemy.shield += sh
+                        t_ids, t_pops = [], {}
+                        tot = 0
+                        for h in alive_h:
+                            d = _apply_damage_to_hero(h, enemy.atk * 0.56 * atk_scale)
+                            if h.alive and not tonic_debuff_immune:
+                                h.weakened_rounds = max(h.weakened_rounds, 2)
+                            tot += d
+                            t_ids.append(h.class_id)
+                            t_pops[h.class_id] = f"VORTEX -{d}"
+                        push_event(
+                            "boss_trait", enemy.enemy_id, alive_h[0].class_id, tot,
+                            f"{enemy.name}'s Sand Vortex scours the squad ({tot} total, -20% ATK, +{sh} Shield)!",
+                            f"VORTEX -{tot}", "#E5C07B", vfx="boss_cleave",
+                            targets=t_ids, target_popups=t_pops,
+                            skill_name="Sand Vortex", skill_tier="boss",
+                        )
+                        maybe_phoenix_save(alive_h)
+                        enemy.cooldown_left = enemy.skill_cooldown
+                        continue
+
+                    elif enemy.trait_id == "avalanche_crash":
+                        sh = max(12, round(enemy.max_hp * 0.10))
+                        enemy.shield += sh
+                        target, _ = select_hero_target("tank_buster")
+                        if target is not None:
+                            d = _apply_damage_to_hero(target, enemy.atk * 1.38 * atk_scale, pierce_ratio=0.25)
+                            if target.alive and not tonic_debuff_immune:
+                                target.shattered_rounds = max(target.shattered_rounds, 2)
+                            push_event(
+                                "boss_trait", enemy.enemy_id, target.class_id, d,
+                                f"{enemy.name}'s Avalanche Crash smashes {target.name} for {d} (Shattered DEF, +{sh} Shield)!",
+                                f"CRASH -{d}", "#7EC8E3", is_crit=True, vfx="boss_chill",
+                                skill_name="Avalanche Crash", skill_tier="boss",
+                            )
+                            maybe_phoenix_save([target])
+                            maybe_party_thorns(enemy, target)
+                            enemy.cooldown_left = enemy.skill_cooldown
+                            continue
+
+                    elif enemy.trait_id == "hydra_regrowth":
+                        regen = max(10, round(enemy.max_hp * 0.07))
+                        enemy.hp = min(enemy.max_hp, enemy.hp + regen)
+                        enemy.frenzy_rounds = max(enemy.frenzy_rounds, 2)
+                        push_event(
+                            "boss_trait", enemy.enemy_id, enemy.enemy_id, regen,
+                            f"{enemy.name} surges with Hydra Regrowth (+{regen} HP & +20% ATK Frenzy)!",
+                            f"+{regen} HP • FRENZY", "#6BBF7A", vfx="boss_siphon",
+                            skill_name="Hydra Regrowth", skill_tier="boss",
+                        )
+                        enemy.cooldown_left = enemy.skill_cooldown
+                        # Continues with empowered strike!
                 else:
                     enemy.cooldown_left -= 1
 
@@ -1585,6 +1785,134 @@ def run_auto_battle(
                 else:
                     enemy.cooldown_left -= 1
 
+            # --- Phase 3 New Enemy Archetype Tactical Brains ---
+            if not enemy.is_boss and enemy.archetype == "war_drummer":
+                if enemy.cooldown_left <= 0:
+                    allies_e = living_enemies()
+                    t_ids = [e.enemy_id for e in allies_e]
+                    t_pops = {e.enemy_id: "FRENZY!" for e in allies_e}
+                    for e in allies_e:
+                        e.frenzy_rounds = max(e.frenzy_rounds, 2)
+                    enemy.cooldown_left = enemy.skill_cooldown
+                    push_event(
+                        "enemy_skill", enemy.enemy_id, enemy.enemy_id, 20,
+                        f"{enemy.name} beats a War-Drum rallying ALL {len(allies_e)} foes (+20% ATK Frenzy)!",
+                        "WAR-BEAT!", "#FF5A67", vfx="enemy_drum",
+                        targets=t_ids, target_popups=t_pops,
+                        skill_name="War-Beat Frenzy", skill_tier="enemy",
+                    )
+                    continue
+                else:
+                    enemy.cooldown_left -= 1
+
+            if not enemy.is_boss and enemy.archetype == "bone_colossus":
+                if enemy.cooldown_left <= 0 and enemy.shield == 0:
+                    sh = max(14, round(enemy.max_hp * 0.24))
+                    enemy.shield += sh
+                    enemy.taunt_rounds = 1
+                    enemy.cooldown_left = enemy.skill_cooldown + 1
+                    push_event(
+                        "enemy_skill", enemy.enemy_id, enemy.enemy_id, sh,
+                        f"{enemy.name} fortifies with Bone Bastion (+{sh} Shield & Guard)!",
+                        f"+{sh} BASTION", "#56D4E0", vfx="boss_shield",
+                        skill_name="Bone Bastion", skill_tier="enemy",
+                    )
+                    continue
+                else:
+                    enemy.cooldown_left -= 1
+
+            if not enemy.is_boss and enemy.archetype == "cinder_acolyte":
+                if enemy.cooldown_left <= 0:
+                    alive_h = living_heroes()
+                    picks_h = alive_h[:2] if len(alive_h) >= 2 else alive_h
+                    t_ids, t_pops = [], {}
+                    tot = 0
+                    for h in picks_h:
+                        d = _apply_damage_to_hero(h, enemy.atk * 0.72 * atk_scale, pierce_ratio=0.20)
+                        if h.alive and not tonic_debuff_immune:
+                            h.burn_stacks = min(3, h.burn_stacks + 1)
+                        tot += d
+                        t_ids.append(h.class_id)
+                        t_pops[h.class_id] = f"BURN -{d}"
+                    enemy.cooldown_left = enemy.skill_cooldown
+                    push_event(
+                        "enemy_skill", enemy.enemy_id, picks_h[0].class_id, tot,
+                        f"{enemy.name} hurls Ember Volley scorching {len(picks_h)} hero(es) ({tot} total, +Burn)!",
+                        f"EMBER -{tot}", "#FF8A4C", vfx="enemy_ember",
+                        targets=t_ids, target_popups=t_pops,
+                        skill_name="Ember Volley", skill_tier="enemy",
+                    )
+                    maybe_phoenix_save(picks_h)
+                    continue
+                else:
+                    enemy.cooldown_left -= 1
+
+            if not enemy.is_boss and enemy.archetype == "sapper_breaker":
+                if enemy.cooldown_left <= 0:
+                    target, _ = select_hero_target("tank_buster")
+                    if target is not None:
+                        d = _apply_damage_to_hero(
+                            target, enemy.atk * 1.12 * atk_scale, shield_mult=2.0
+                        )
+                        if target.alive and not tonic_debuff_immune:
+                            target.shattered_rounds = max(target.shattered_rounds, 2)
+                        enemy.cooldown_left = enemy.skill_cooldown
+                        ko_tag = " [KO!]" if not target.alive else ""
+                        push_event(
+                            "enemy_skill", enemy.enemy_id, target.class_id, d,
+                            f"{enemy.name} crushes {target.name} with Shatter Slam for {d} (-30% DEF){ko_tag}!",
+                            f"SHATTER -{d}", "#E5C07B", is_crit=True, vfx="enemy_strike",
+                            skill_name="Shatter Slam", skill_tier="enemy",
+                        )
+                        maybe_phoenix_save([target])
+                        maybe_party_thorns(enemy, target)
+                        continue
+                else:
+                    enemy.cooldown_left -= 1
+
+            if not enemy.is_boss and enemy.archetype == "shadow_wraith":
+                if enemy.cooldown_left <= 0:
+                    target, _ = select_hero_target("marksman")
+                    if target is not None:
+                        d = _apply_damage_to_hero(target, enemy.atk * 0.96 * atk_scale, pierce_ratio=0.35)
+                        if target.alive and not tonic_debuff_immune:
+                            target.weakened_rounds = max(target.weakened_rounds, 2)
+                        enemy.cooldown_left = enemy.skill_cooldown
+                        ko_tag = " [KO!]" if not target.alive else ""
+                        push_event(
+                            "enemy_skill", enemy.enemy_id, target.class_id, d,
+                            f"{enemy.name}'s Veil Strike chills {target.name} for {d} (-20% ATK){ko_tag}!",
+                            f"VEIL -{d}", "#B07CE8", vfx="enemy_hex",
+                            skill_name="Veil Strike", skill_tier="enemy",
+                        )
+                        maybe_phoenix_save([target])
+                        continue
+                else:
+                    enemy.cooldown_left -= 1
+
+            if not enemy.is_boss and enemy.archetype == "blood_cultist":
+                if enemy.cooldown_left <= 0:
+                    target, _ = select_hero_target("standard")
+                    if target is not None:
+                        d = _apply_damage_to_hero(target, enemy.atk * 0.90 * atk_scale, pierce_ratio=0.25)
+                        ally_e = min(living_enemies(), key=lambda e: (e.hp / max(1, e.max_hp)))
+                        leech = max(6, round(d * 0.55))
+                        before_e = ally_e.hp
+                        ally_e.hp = min(ally_e.max_hp, ally_e.hp + leech)
+                        actual_l = ally_e.hp - before_e
+                        enemy.cooldown_left = enemy.skill_cooldown
+                        ko_tag = " [KO!]" if not target.alive else ""
+                        push_event(
+                            "enemy_skill", enemy.enemy_id, target.class_id, d,
+                            f"{enemy.name} drains {target.name} for {d} with Crimson Siphon (+{actual_l} HP → {ally_e.name}){ko_tag}!",
+                            f"SIPHON -{d}", "#E06C75", vfx="enemy_hex",
+                            skill_name="Crimson Siphon", skill_tier="enemy",
+                        )
+                        maybe_phoenix_save([target])
+                        continue
+                else:
+                    enemy.cooldown_left -= 1
+
             # --- Tactical Targeted Attack (Comp & State Aware, Always Respecting Taunt) ---
             if enemy.is_boss and enemy.trait_id == "abyssal_undertow" and (enemy.hp / max(1, enemy.max_hp)) < 0.50:
                 target_mode = "leech_prey"
@@ -1635,6 +1963,10 @@ def run_auto_battle(
                     shield_mult = 1.35
                     attack_verb = "sunders the shield of"
                     popup_prefix = "SUNDER "
+                elif enemy.archetype == "sapper_breaker" and target.shield > 0:
+                    shield_mult = 2.0
+                    attack_verb = "shatters the shield of"
+                    popup_prefix = "BREACH "
                 elif enemy.is_boss and enemy.trait_id == "solar_mirage" and target.shield == 0:
                     bonus_crit = 0.06
 
@@ -1692,13 +2024,40 @@ def run_auto_battle(
             )
             maybe_phoenix_save(hexed_heroes)
 
+        # 4b. Cinder Burn ticks on Heroes (6 Fire dmg/stack)
+        burning_heroes = [h for h in living_heroes() if h.burn_stacks > 0]
+        if burning_heroes:
+            t_ids, t_pops = [], {}
+            tot_bd = 0
+            for h in burning_heroes:
+                bd = h.burn_stacks * 6
+                _apply_damage_to_hero(h, bd, pierce_ratio=1.0)
+                tot_bd += bd
+                t_ids.append(h.class_id)
+                t_pops[h.class_id] = f"-{bd} BURN"
+            h_desc = f"{len(burning_heroes)} heroes" if len(burning_heroes) > 1 else burning_heroes[0].name
+            src_e = living_enemies()[0].enemy_id if living_enemies() else enemies[0].enemy_id
+            push_event(
+                "dot", src_e, burning_heroes[0].class_id, tot_bd,
+                f"Cinder Burn sears {h_desc} for {tot_bd} total!",
+                t_pops[burning_heroes[0].class_id], "#FF8A4C",
+                vfx="venom_tick", targets=t_ids, target_popups=t_pops,
+            )
+            maybe_phoenix_save(burning_heroes)
+
         # Decrement enemy & hero round debuffs
         for foe in enemies:
             if foe.marked_rounds > 0:
                 foe.marked_rounds -= 1
+            if foe.frenzy_rounds > 0:
+                foe.frenzy_rounds -= 1
         for h in heroes:
             if h.anti_heal_rounds > 0:
                 h.anti_heal_rounds -= 1
+            if h.shattered_rounds > 0:
+                h.shattered_rounds -= 1
+            if h.weakened_rounds > 0:
+                h.weakened_rounds -= 1
 
     victory = (not living_enemies()) and bool(living_heroes())
 

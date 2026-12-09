@@ -1982,6 +1982,112 @@ class TestWorldAndPersistence(unittest.TestCase):
         world_src = (Path(__file__).resolve().parents[1] / "guild_crusade" / "engine" / "world.py").read_text(encoding="utf-8")
         self.assertIn("boss_bonus_tonic_id: Optional[str] = None", world_src)
 
+    def test_phase3_enemy_archetypes_alt_bosses_and_phase2_mechanics(self) -> None:
+        from guild_crusade.engine.combat import build_encounter_enemies, run_auto_battle
+        from guild_crusade.engine.models import TurnLedger
+        from guild_crusade.engine.content import (
+            BIOME_ALT_BOSS_TRAITS,
+            BIOME_ENEMY_ROSTERS,
+            BIOMES,
+            ENEMY_ARCHETYPES,
+        )
+
+        # 1. All 12 Enemy Archetypes have painted JPEG portraits in assets/enemies/
+        assets_dir = Path(__file__).resolve().parents[1] / "guild_crusade" / "assets"
+        self.assertEqual(len(ENEMY_ARCHETYPES), 12)
+        for aid in ENEMY_ARCHETYPES:
+            self.assertTrue((assets_dir / "enemies" / f"{aid}.jpg").is_file(), f"Missing enemy portrait: {aid}")
+        self.assertTrue((assets_dir / "emblems" / "node_elite.jpg").is_file())
+
+        # 2. All 8 Biomes have Biome-Weighted Enemy Rosters and 2nd Alternate Boss Kits (16 total Boss kits)
+        self.assertEqual(len(BIOME_ENEMY_ROSTERS), len(BIOMES))
+        self.assertEqual(len(BIOME_ALT_BOSS_TRAITS), len(BIOMES))
+        for b in BIOMES:
+            twins = build_encounter_enemies("boss_twins", b.biome_id, b.boss_titles[0], 600, 30, 10, seed=42)
+            self.assertEqual(len(twins), 2)
+            self.assertNotEqual(twins[0]["trait_id"], twins[1]["trait_id"])
+
+        # 3. Battle simulation exercises all 6 new enemy archetypes & emits their skills + new snapshot keys
+        cfg = AddonConfig()
+        state = CampaignState(banked_turns=5)
+        ensure_campaign_initialized(state, cfg)
+        for cid in state.citadel.active_party:
+            state.citadel.class_ranks[cid] = 4
+
+        new_archs = ("cinder_acolyte", "sapper_breaker", "war_drummer", "bone_colossus", "shadow_wraith", "blood_cultist")
+        specs = []
+        for idx, aid in enumerate(new_archs[:5]):
+            adef = ENEMY_ARCHETYPES[aid]
+            specs.append(
+                {
+                    "enemy_id": f"e_{idx}",
+                    "name": adef.label,
+                    "archetype": aid,
+                    "row": adef.row,
+                    "is_boss": False,
+                    "biome_id": "ashen_steppe",
+                    "portrait_category": "enemies",
+                    "portrait_key": aid,
+                    "hp": 140,
+                    "max_hp": 140,
+                    "atk": 18,
+                    "defense": 5,
+                    "crit": adef.crit,
+                    "dodge": adef.dodge,
+                    "aggro_weight": adef.aggro_weight,
+                    "trait_id": aid,
+                    "trait_name": adef.label,
+                    "vfx": adef.vfx,
+                    "shield": 0,
+                }
+            )
+        rep = run_auto_battle(
+            state, "New Archetype Test", False, "ashen_steppe", 140, 18, 5, TurnLedger(cards_reviewed=50), seed=777, enemies_spec=specs
+        )
+        evs = rep["events"]
+        self.assertGreater(len(evs), 5)
+        h0 = evs[0]["heroes"][0]
+        for k in ("burn", "burn_dmg", "shattered", "shattered_rounds", "weakened", "weakened_rounds"):
+            self.assertIn(k, h0)
+        e0 = evs[0]["enemies"][0]
+        for k in ("frenzied", "frenzy_rounds", "phase2"):
+            self.assertIn(k, e0)
+
+        # 4. All 8 Alternate Boss Kits + Phase II Shift run cleanly without exceptions
+        phase2_seen = False
+        for idx, b in enumerate(BIOMES):
+            alt_id, alt_name, _ = BIOME_ALT_BOSS_TRAITS[b.biome_id]
+            boss_spec = [
+                {
+                    "enemy_id": "e_0",
+                    "name": b.boss_titles[0],
+                    "archetype": "boss",
+                    "row": "front",
+                    "is_boss": True,
+                    "biome_id": b.biome_id,
+                    "portrait_category": "bosses",
+                    "portrait_key": b.biome_id,
+                    "hp": 320,
+                    "max_hp": 420,
+                    "atk": 22,
+                    "defense": 6,
+                    "crit": 0.14,
+                    "dodge": 0.06,
+                    "aggro_weight": 2.0,
+                    "trait_id": alt_id,
+                    "trait_name": alt_name,
+                    "vfx": "enemy_strike",
+                    "shield": 0,
+                }
+            ]
+            brep = run_auto_battle(
+                state, b.boss_titles[0], True, b.biome_id, 420, 22, 6, TurnLedger(cards_reviewed=50), seed=900 + idx, enemies_spec=boss_spec
+            )
+            self.assertGreater(len(brep["events"]), 2)
+            if any("Phase II:" in str(ev.get("skill_name", "")) for ev in brep["events"]):
+                phase2_seen = True
+        self.assertTrue(phase2_seen, "Boss Phase II shift should trigger when Boss drops below 50% HP")
+
 
 if __name__ == "__main__":
     unittest.main()

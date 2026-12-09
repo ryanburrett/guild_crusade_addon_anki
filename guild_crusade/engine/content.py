@@ -165,6 +165,92 @@ ENEMY_ARCHETYPES: dict[str, EnemyArchetypeDef] = {
         hp_mult=1.15, atk_mult=0.92, def_mult=1.22, crit=0.10, dodge=0.05, aggro_weight=1.8,
         vfx="enemy_strike", kit_desc="Elite Boss Escort intercepting to Guard wounded/Marked Bosses.",
     ),
+    "cinder_acolyte": EnemyArchetypeDef(
+        "cinder_acolyte", "Cinder Acolyte", "back",
+        hp_mult=0.78, atk_mult=0.95, def_mult=0.68, crit=0.12, dodge=0.08, aggro_weight=0.75,
+        vfx="enemy_ember", kit_desc="Pyromancer hurling Ember Volley to splash stacking Burn (6 Fire dmg/round) across Heroes.",
+    ),
+    "sapper_breaker": EnemyArchetypeDef(
+        "sapper_breaker", "Sapper Breaker", "front",
+        hp_mult=1.12, atk_mult=0.98, def_mult=1.08, crit=0.09, dodge=0.04, aggro_weight=1.65,
+        vfx="enemy_strike", kit_desc="Siege specialist dealing 2.0× damage to Shields & inflicting Shattered Armor (-30% DEF).",
+    ),
+    "war_drummer": EnemyArchetypeDef(
+        "war_drummer", "War Drummer", "back",
+        hp_mult=0.88, atk_mult=0.80, def_mult=0.82, crit=0.07, dodge=0.06, aggro_weight=0.80,
+        vfx="enemy_drum", kit_desc="Beats a War-Drum rallying ALL allies with Frenzy (+20% ATK for 2 turns); high-priority target.",
+    ),
+    "bone_colossus": EnemyArchetypeDef(
+        "bone_colossus", "Bone Colossus", "front",
+        hp_mult=1.42, atk_mult=0.88, def_mult=1.45, crit=0.05, dodge=0.02, aggro_weight=2.2,
+        vfx="enemy_strike", kit_desc="Armored skeletal juggernaut that raises a heavy Bone Bastion Shield every 3rd turn.",
+    ),
+    "shadow_wraith": EnemyArchetypeDef(
+        "shadow_wraith", "Shadow Wraith", "back",
+        hp_mult=0.72, atk_mult=0.96, def_mult=0.60, crit=0.16, dodge=0.22, aggro_weight=0.70,
+        vfx="enemy_hex", kit_desc="Elusive phantom (22% Dodge); Veil Strike chills Heroes with Weakened (-20% ATK for 2 turns).",
+    ),
+    "blood_cultist": EnemyArchetypeDef(
+        "blood_cultist", "Blood Cultist", "back",
+        hp_mult=0.82, atk_mult=0.92, def_mult=0.72, crit=0.11, dodge=0.09, aggro_weight=0.78,
+        vfx="enemy_hex", kit_desc="Blood mage siphoning Hero Vitality to heal the most wounded enemy ally.",
+    ),
+}
+
+# Biome-weighted thematic enemy pools (frontline, backline) so every Biome feels distinct!
+BIOME_ENEMY_ROSTERS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "ashen_steppe": (("raider", "sapper_breaker", "brute"), ("cinder_acolyte", "war_drummer", "marksman")),
+    "sunken_archives": (("bone_colossus", "brute", "stalker"), ("shadow_wraith", "hex_shaman", "blood_cultist")),
+    "ironreach_peaks": (("sapper_breaker", "bone_colossus", "brute"), ("war_drummer", "marksman", "cinder_acolyte")),
+    "verdant_bastion": (("stalker", "brute", "raider"), ("hex_shaman", "marksman", "war_drummer")),
+    "obsidian_spire": (("bone_colossus", "stalker", "sapper_breaker"), ("shadow_wraith", "blood_cultist", "cinder_acolyte")),
+    "amber_dunes": (("stalker", "raider", "sapper_breaker"), ("cinder_acolyte", "marksman", "shadow_wraith")),
+    "frostveil_tundra": (("bone_colossus", "brute", "raider"), ("marksman", "war_drummer", "shadow_wraith")),
+    "gilded_marsh": (("brute", "stalker", "raider"), ("hex_shaman", "blood_cultist", "war_drummer")),
+}
+
+# Second distinct Boss trait/kit per Biome (16 unique Boss kits total!)
+BIOME_ALT_BOSS_TRAITS: dict[str, tuple[str, str, str]] = {
+    "ashen_steppe": (
+        "ash_storm",
+        "Ash Storm",
+        "Hurls a blazing ash cloud that splashes Fire damage and stacking Burn across ALL Heroes.",
+    ),
+    "sunken_archives": (
+        "crushing_tide",
+        "Crushing Tide",
+        "Unleashes a tidal surge dealing 2.0× Shield damage and Shattered Armor (-30% DEF).",
+    ),
+    "ironreach_peaks": (
+        "seismic_slam",
+        "Seismic Slam",
+        "Shatters the earth for heavy AoE impact and inflicts Shattered Armor (-30% DEF).",
+    ),
+    "verdant_bastion": (
+        "spore_bloom",
+        "Spore Bloom",
+        "Releases toxic spores inflicting Bog Venom on all Heroes while mending its own Vitality.",
+    ),
+    "obsidian_spire": (
+        "void_rift",
+        "Void Rift",
+        "Tears an armor-piercing shadow rift that Weakens (-20% ATK) afflicted Heroes.",
+    ),
+    "amber_dunes": (
+        "sand_vortex",
+        "Sand Vortex",
+        "Whips up a scouring vortex that raises a Sand Shield and Weakens (-20% ATK) the squad.",
+    ),
+    "frostveil_tundra": (
+        "avalanche_crash",
+        "Avalanche Crash",
+        "Crushes the frontline with glacial boulders, shattering armor (-30% DEF) & raising Frost Shield.",
+    ),
+    "gilded_marsh": (
+        "hydra_regrowth",
+        "Hydra Regrowth",
+        "Rallies in Frenzy (+20% ATK) and regenerates missing Vitality each cycle.",
+    ),
 }
 
 

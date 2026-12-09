@@ -722,6 +722,16 @@ class _BattleStageCanvas(QWidget):
             v = int(hero["venom"])
             vd = int(hero.get("venom_dmg", v * 5) or v * 5)
             bullets.append((f"☠ Bog Venom ×{v}:", f"Takes {vd} Poison damage at end of round"))
+        if int(hero.get("burn", 0) or 0) > 0:
+            b = int(hero["burn"])
+            bd = int(hero.get("burn_dmg", b * 6) or b * 6)
+            bullets.append((f"🔥 Cinder Burn ×{b}:", f"Takes {bd} Fire damage at end of round"))
+        if hero.get("shattered"):
+            sr = int(hero.get("shattered_rounds", 1) or 1)
+            bullets.append(("💔 Shattered Armor:", f"-30% DEF ({sr} {'turn' if sr == 1 else 'turns'} left)"))
+        if hero.get("weakened"):
+            wr = int(hero.get("weakened_rounds", 1) or 1)
+            bullets.append(("⬇ Weakened:", f"-20% Attack damage ({wr} {'turn' if wr == 1 else 'turns'} left)"))
         desc = (
             (cdef.awakened_skill_desc if hero.get("awakened") else cdef.skill_desc)
             if cdef is not None
@@ -750,6 +760,11 @@ class _BattleStageCanvas(QWidget):
             bullets.append(("Combat Stats:", f"{atk_s}DEF {int(enemy.get('defense', 0))}"))
         if enemy.get("enraged"):
             bullets.append(("🔥 Avenging Fury:", "+20% Attack after Twin Boss partner fell"))
+        if enemy.get("phase2"):
+            bullets.append(("♛ Phase II:", "Enraged Boss phase triggered below 50% HP"))
+        if enemy.get("frenzied"):
+            fr = int(enemy.get("frenzy_rounds", 1) or 1)
+            bullets.append(("⚡ Frenzied:", f"+20% Attack Power ({fr} {'turn' if fr == 1 else 'turns'} left)"))
         if enemy.get("guarding"):
             gr = int(enemy.get("guard_rounds", 1) or 1)
             bullets.append(("🛡 Guarding:", f"Intercepts Hero single-target attacks ({gr} {'turn' if gr == 1 else 'turns'} left)"))
@@ -789,7 +804,15 @@ class _BattleStageCanvas(QWidget):
         if self._anim_progress >= self._impact_t + 0.18 or not self._active_vfx:
             return
         vfx = self._active_vfx
-        if vfx in ("venom_tick", "stun", "boss_shield"):
+        if vfx in ("venom_tick", "stun", "boss_shield", "enemy_drum"):
+            if vfx == "enemy_drum":
+                u = min(1.0, self._anim_progress / max(0.05, self._impact_t))
+                rad = 22.0 + u * 54.0
+                alpha = int(215 * (1.0 - u))
+                if alpha > 5:
+                    painter.setPen(QPen(QColor(255, 90, 103, alpha), 3.6))
+                    painter.setBrush(QColor(255, 90, 103, alpha // 5))
+                    painter.drawEllipse(QPointF(sx, sy), rad, rad)
             return
 
         t = max(0.0, min(1.0, self._anim_progress / max(0.05, self._impact_t)))
@@ -1012,9 +1035,24 @@ class _BattleStageCanvas(QWidget):
                     painter.setBrush(QColor(86, 212, 224, 24))
                     painter.drawEllipse(QPointF(cx, py + size / 2.0), size * 0.60, size * 0.60)
 
-                # Per-Hero debuff portrait aura so you instantly see WHICH Hero is cursed/poisoned
-                if hero["alive"] and (hero.get("hexed") or hero.get("venom", 0) > 0):
-                    deb_c = QColor("#C084FC" if hero.get("hexed") else "#C9B063")
+                # Per-Hero debuff portrait aura so you instantly see WHICH Hero is cursed/poisoned/burning
+                if hero["alive"] and (
+                    hero.get("hexed")
+                    or int(hero.get("venom", 0) or 0) > 0
+                    or int(hero.get("burn", 0) or 0) > 0
+                    or hero.get("shattered")
+                    or hero.get("weakened")
+                ):
+                    aura_hex = (
+                        "#FF8A4C"
+                        if int(hero.get("burn", 0) or 0) > 0
+                        else (
+                            "#C084FC"
+                            if hero.get("hexed")
+                            else ("#E5C07B" if hero.get("shattered") else ("#7EC8E3" if hero.get("weakened") else "#C9B063"))
+                        )
+                    )
+                    deb_c = QColor(aura_hex)
                     deb_c.setAlpha(185)
                     painter.setPen(QPen(deb_c, 2.0, Qt.PenStyle.DashLine))
                     painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -1120,6 +1158,61 @@ class _BattleStageCanvas(QWidget):
                             width_px=245,
                         ),
                         stacks=v_cnt,
+                    )
+                    has_hero_badge = True
+                if hero["alive"] and int(hero.get("burn", 0) or 0) > 0:
+                    b_cnt = int(hero["burn"])
+                    b_dmg = int(hero.get("burn_dmg", b_cnt * 6) or b_cnt * 6)
+                    badge_x = self._draw_status_badge(
+                        painter,
+                        badge_x,
+                        badge_y,
+                        "🔥",
+                        "#FF8A4C",
+                        build_rich_tooltip_html(
+                            f"Cinder Burn ×{b_cnt} — {hero['name']}",
+                            subtitle=f"DEALS {b_dmg} FIRE DMG / ROUND",
+                            description=f"Sears {hero['name']} for {b_dmg} Fire damage at the end of each round (6 dmg per stack).",
+                            accent_hex="#FF8A4C",
+                            width_px=245,
+                        ),
+                        stacks=b_cnt,
+                    )
+                    has_hero_badge = True
+                if hero["alive"] and hero.get("shattered"):
+                    sr = int(hero.get("shattered_rounds", 1) or 1)
+                    badge_x = self._draw_status_badge(
+                        painter,
+                        badge_x,
+                        badge_y,
+                        "💔",
+                        "#E5C07B",
+                        build_rich_tooltip_html(
+                            f"Shattered Armor — {hero['name']}",
+                            subtitle=f"-30% DEF • {sr} {'TURN' if sr == 1 else 'TURNS'} LEFT",
+                            description="Armor cracked by siege blows: Hero Defense is reduced by 30%.",
+                            accent_hex="#E5C07B",
+                            width_px=240,
+                        ),
+                        rounds=sr,
+                    )
+                    has_hero_badge = True
+                if hero["alive"] and hero.get("weakened"):
+                    wr = int(hero.get("weakened_rounds", 1) or 1)
+                    badge_x = self._draw_status_badge(
+                        painter,
+                        badge_x,
+                        badge_y,
+                        "⬇",
+                        "#7EC8E3",
+                        build_rich_tooltip_html(
+                            f"Weakened — {hero['name']}",
+                            subtitle=f"-20% ATK • {wr} {'TURN' if wr == 1 else 'TURNS'} LEFT",
+                            description="Chilled by shadow or sand magic: Hero Attack damage is reduced by 20%.",
+                            accent_hex="#7EC8E3",
+                            width_px=240,
+                        ),
+                        rounds=wr,
                     )
                     has_hero_badge = True
 
@@ -1249,6 +1342,39 @@ class _BattleStageCanvas(QWidget):
                                     width_px=235,
                                 ),
                                 0,
+                                0,
+                            )
+                        )
+                    if enemy.get("phase2"):
+                        e_badges.append(
+                            (
+                                "♛",
+                                "#F6C85F",
+                                build_rich_tooltip_html(
+                                    f"Phase II — {enemy['name']}",
+                                    subtitle="ENRAGED BOSS PHASE",
+                                    description="Triggered below 50% HP with surging Fury and emergency Shield.",
+                                    accent_hex="#F6C85F",
+                                    width_px=235,
+                                ),
+                                0,
+                                0,
+                            )
+                        )
+                    if enemy.get("frenzied"):
+                        fr = int(enemy.get("frenzy_rounds", 1) or 1)
+                        e_badges.append(
+                            (
+                                "⚡",
+                                "#FF5A67",
+                                build_rich_tooltip_html(
+                                    f"Frenzied — {enemy['name']}",
+                                    subtitle=f"+20% ATTACK • {fr} {'TURN' if fr == 1 else 'TURNS'} LEFT",
+                                    description="Rallied by War-Drums or Boss Fury: deals +20% bonus Attack damage.",
+                                    accent_hex="#FF5A67",
+                                    width_px=240,
+                                ),
+                                fr,
                                 0,
                             )
                         )
