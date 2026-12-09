@@ -839,6 +839,25 @@ class ShopEffectDef:
     effects: dict[str, float]
     effect_family: str = "general"
     exclusive_source: str = ""  # "" (shop + loot) | "shrine" | "convoy" | "battle"
+    persists_region: bool = False  # True for Mythic exclusive elixirs that last the whole Region
+
+
+@dataclass(frozen=True)
+class ExpeditionScrollDef:
+    scroll_id: str
+    name: str
+    rarity: str  # "common" | "uncommon" | "rare"
+    effect_family: str  # "heal" | "boss_ward" | "economy" | "atk_crit"
+    duration_badge: str
+    stat_tags: tuple[str, ...]
+    description: str
+    art_key: str  # Key inside assets/items/<art_key>.jpg
+    boss_damage_pct: float = 0.0
+    heal_lowest_hero_pct: int = 0
+    free_rerolls: int = 0
+    bonus_insight: int = 0
+    temp_polish_best_relic: int = 0
+    fallback_salvage: int = 0
 
 
 WAR_TONICS: dict[str, ShopEffectDef] = {
@@ -922,33 +941,86 @@ WAR_TONICS: dict[str, ShopEffectDef] = {
         {"skill_mult": 0.20, "round1_skills_ready": 1.0, "start_shield": 12.0},
         effect_family="skill_burst",
     ),
-    # --- 0.1% Ultra-Rare Location-Exclusive Mythic Tonics (Never Sold in Standard Outposts!) ---
+    # --- Rare Location-Exclusive Mythic Elixirs (Persist for the ENTIRE Region — Never Sold in Outposts!) ---
     "sanctuary_ambrosia": ShopEffectDef(
         "sanctuary_ambrosia", "tonic", "Sanctuary Ambrosia", "mythic", 210,
-        "SHRINE EXCLUSIVE • 1 FIGHT",
-        ("1st KO Revives 40% HP", "+20% Heal", "Debuff Immune"),
-        "Ultra-rare Ancient Shrine exclusive elixir! Grants Venom/Hex immunity, +20% Heal Power, and revives the first fallen Hero at 40% HP.",
+        "SHRINE MYTHIC • THIS REGION",
+        ("1st KO Revives 40% HP", "+20% Heal", "Debuff Immune", "Whole Region"),
+        "Rare Ancient Shrine exclusive elixir! Persists all Region: grants Venom/Hex immunity, +20% Heal Power, and revives the first fallen Hero at 40% HP each battle.",
         {"phoenix_save": 1.0, "phoenix_save_hp_pct": 0.40, "heal_mult": 0.20, "debuff_immune": 1.0},
         effect_family="heal",
         exclusive_source="shrine",
+        persists_region=True,
     ),
     "imperial_reserve_flask": ShopEffectDef(
         "imperial_reserve_flask", "tonic", "Imperial Reserve Flask", "mythic", 210,
-        "CONVOY EXCLUSIVE • 1 FIGHT",
-        ("+25% Boss DMG", "+12% Crit", "+20 Shield"),
-        "Ultra-rare Supply Convoy exclusive vintage! Grants +25% Boss Damage, +12% Crit Chance, and +20 Start Shield for your next clash.",
+        "CONVOY MYTHIC • THIS REGION",
+        ("+25% Boss DMG", "+12% Crit", "+20 Shield", "Whole Region"),
+        "Rare Supply Convoy exclusive vintage! Persists all Region: grants +25% Boss Damage, +12% Crit Chance, and +20 Start Shield in every fight.",
         {"boss_dmg_mult": 0.25, "crit_bonus": 0.12, "start_shield": 20.0},
         effect_family="boss_ward",
         exclusive_source="convoy",
+        persists_region=True,
     ),
     "warlords_blood_distillate": ShopEffectDef(
         "warlords_blood_distillate", "tonic", "Warlord's Blood-Distillate", "mythic", 210,
-        "BATTLE EXCLUSIVE • 1 FIGHT",
-        ("Skills Ready R1", "+25% Skill Power", "+15% Cleave"),
-        "Ultra-rare 0.1% Battlefield trophy tonic! Starts Signature Skills ready on Round 1 with +25% Skill Power and +15% Attack Cleave.",
+        "SKIRMISH MYTHIC • THIS REGION",
+        ("Skills Ready R1", "+25% Skill Power", "+15% Cleave", "Whole Region"),
+        "Rare Elite Skirmish trophy elixir! Persists all Region: Signature Skills start ready on Round 1 with +25% Skill Power and +15% Attack Cleave.",
         {"round1_skills_ready": 1.0, "skill_mult": 0.25, "cleave_ratio": 0.15},
         effect_family="skill_burst",
         exclusive_source="battle",
+        persists_region=True,
+    ),
+}
+
+
+EXPEDITION_SCROLLS: dict[str, ExpeditionScrollDef] = {
+    "triage_field_kit": ExpeditionScrollDef(
+        scroll_id="triage_field_kit",
+        name="Triage Field Kit",
+        rarity="common",
+        effect_family="heal",
+        duration_badge="INSTANT TACTICAL",
+        stat_tags=("+45% HP Lowest Hero", "Instant"),
+        description="Emergency field surgery: immediately restores +45% Max HP to your most injured Hero.",
+        art_key="triage_field_kit",
+        heal_lowest_hero_pct=45,
+    ),
+    "cartographers_flare": ExpeditionScrollDef(
+        scroll_id="cartographers_flare",
+        name="Cartographer's Flare",
+        rarity="common",
+        effect_family="economy",
+        duration_badge="INSTANT TACTICAL",
+        stat_tags=("+1 Free Outpost Reroll", "+35 Insight"),
+        description="Signal Citadel scouts to gain +1 Free Outpost Reroll and +35 Insight immediately.",
+        art_key="cartographers_flare",
+        free_rerolls=1,
+        bonus_insight=35,
+    ),
+    "siege_barrage_scroll": ExpeditionScrollDef(
+        scroll_id="siege_barrage_scroll",
+        name="Siege Barrage Scroll",
+        rarity="uncommon",
+        effect_family="boss_ward",
+        duration_badge="INSTANT TACTICAL",
+        stat_tags=("-18% Boss HP", "Long-Range Strike"),
+        description="Call down a Citadel artillery volley that immediately shatters -18% of the Region Boss's HP.",
+        art_key="siege_barrage_scroll",
+        boss_damage_pct=0.18,
+    ),
+    "relic_tempering_kit": ExpeditionScrollDef(
+        scroll_id="relic_tempering_kit",
+        name="Relic Tempering Kit",
+        rarity="rare",
+        effect_family="atk_crit",
+        duration_badge="THIS CONTINENT",
+        stat_tags=("+1 Temp Tier Best Relic", "+15% Relic Stats"),
+        description="Immediately polishes your highest-rarity equipped Relic by +1 Temp Tier for this Continent (or grants +55 Salvage if pack is empty).",
+        art_key="relic_tempering_kit",
+        temp_polish_best_relic=1,
+        fallback_salvage=55,
     ),
 }
 
@@ -970,6 +1042,30 @@ REGION_BLESSINGS: dict[str, ShopEffectDef] = {
         {"party_atk": 2.0},
         effect_family="atk_crit",
     ),
+    "ironhide_vow": ShopEffectDef(
+        "ironhide_vow", "blessing", "Ironhide Vow", "common", 70,
+        "THIS REGION ONLY",
+        ("+2 Hero DEF", "Until Boss Falls"),
+        "All 3 Heroes fortify their armor with +2 DEF for every clash until this Region Boss falls.",
+        {"armor_bonus": 2.0},
+        effect_family="shield",
+    ),
+    "scavengers_compass": ShopEffectDef(
+        "scavengers_compass", "blessing", "Scavenger's Compass", "common", 75,
+        "THIS REGION ONLY",
+        ("+14% Gold", "+14% Salvage"),
+        "Marks rich frontier caches: earn +14% Gold and +14% Salvage from reviews until this Region ends.",
+        {"gold_mult": 0.14, "salvage_mult": 0.14},
+        effect_family="economy",
+    ),
+    "triage_satchel": ShopEffectDef(
+        "triage_satchel", "blessing", "Triage Satchel", "common", 75,
+        "THIS REGION ONLY",
+        ("+6% Post-Skirmish Heal", "+5 Hero HP"),
+        "Grants +5 Max HP and recovers +6% Squad HP after every Skirmish until this Region ends.",
+        {"post_skirmish_heal_pct": 0.06, "max_hp_bonus": 5.0},
+        effect_family="heal",
+    ),
     "wayfarers_ward": ShopEffectDef(
         "wayfarers_ward", "blessing", "Wayfarer's Ward", "uncommon", 115,
         "THIS REGION ONLY",
@@ -985,6 +1081,30 @@ REGION_BLESSINGS: dict[str, ShopEffectDef] = {
         "Earn +10% Gold, Grit, Insight & Salvage from card reviews until this Region ends.",
         {"gold_mult": 0.10, "grit_mult": 0.10, "insight_mult": 0.10, "salvage_mult": 0.10},
         effect_family="economy",
+    ),
+    "siege_sapper_charter": ShopEffectDef(
+        "siege_sapper_charter", "blessing", "Siege Sapper Charter", "uncommon", 115,
+        "THIS REGION ONLY",
+        ("+15% Boss DMG", "+2 Hero ATK"),
+        "Sapper munitions deal +15% bonus damage to the Region Boss and +2 Hero ATK until this Region ends.",
+        {"boss_dmg_mult": 0.15, "party_atk": 2.0},
+        effect_family="boss_ward",
+    ),
+    "foresight_lantern": ShopEffectDef(
+        "foresight_lantern", "blessing", "Foresight Lantern", "uncommon", 115,
+        "THIS REGION ONLY",
+        ("+8% Squad Crit", "+5% Squad Dodge"),
+        "Pierces battlefield fog: all 3 Heroes gain +8% Crit Chance and +5% Dodge until this Region ends.",
+        {"crit_bonus": 0.08, "dodge_bonus": 0.05},
+        effect_family="atk_crit",
+    ),
+    "alchemists_censer": ShopEffectDef(
+        "alchemists_censer", "blessing", "Alchemist's Censer", "uncommon", 115,
+        "THIS REGION ONLY",
+        ("Hex & Venom Immune", "+12% Heal Power"),
+        "Purifying incense shields all 3 Heroes from Bog Hex & Bog Venom and boosts healing by +12% all Region.",
+        {"debuff_immune": 1.0, "heal_mult": 0.12},
+        effect_family="heal",
     ),
     "bounty_charter": ShopEffectDef(
         "bounty_charter", "blessing", "Bounty Charter", "rare", 165,

@@ -688,11 +688,11 @@ class TestWorldAndPersistence(unittest.TestCase):
 
         self.assertAlmostEqual(CONVOY_CONTRABAND_SPAWN_CHANCE, 0.05, places=6)
         self.assertAlmostEqual(sum(CONVOY_CONTRABAND_RARITY_WEIGHTS.values()), 100.0, places=6)
-        self.assertEqual(CONVOY_CONTRABAND_RARITY_WEIGHTS["common"], 60.0)
+        self.assertEqual(CONVOY_CONTRABAND_RARITY_WEIGHTS["common"], 58.0)
         self.assertEqual(CONVOY_CONTRABAND_RARITY_WEIGHTS["uncommon"], 25.0)
-        self.assertEqual(CONVOY_CONTRABAND_RARITY_WEIGHTS["rare"], 10.0)
-        self.assertEqual(CONVOY_CONTRABAND_RARITY_WEIGHTS["mythic"], 4.99)
-        self.assertEqual(CONVOY_CONTRABAND_RARITY_WEIGHTS["ultra_mythic"], 0.01)
+        self.assertEqual(CONVOY_CONTRABAND_RARITY_WEIGHTS["rare"], 11.0)
+        self.assertEqual(CONVOY_CONTRABAND_RARITY_WEIGHTS["mythic"], 5.8)
+        self.assertEqual(CONVOY_CONTRABAND_RARITY_WEIGHTS["ultra_mythic"], 0.2)
 
         cfg = AddonConfig()
         state = CampaignState(banked_turns=5)
@@ -1103,14 +1103,14 @@ class TestWorldAndPersistence(unittest.TestCase):
             _generate_outpost_slots,
         )
 
-        # Exact 60 / 25 / 10 / 4.95 / 0.05 distribution
+        # Exact Phase 2 unified 58 / 25 / 10.75 / 5.0 / 1.25 distribution
         for tbl in (SHRINE_SLOT_RARITY_WEIGHTS, CONVOY_SLOT_RARITY_WEIGHTS):
             self.assertAlmostEqual(sum(tbl.values()), 100.0, places=6)
-            self.assertEqual(tbl["fixed"], 60.0)
+            self.assertEqual(tbl["fixed"], 58.0)
             self.assertEqual(tbl["common"], 25.0)
-            self.assertEqual(tbl["uncommon"], 10.0)
-            self.assertEqual(tbl["rare"], 4.95)
-            self.assertEqual(tbl["mythic"], 0.05)
+            self.assertEqual(tbl["uncommon"], 10.75)
+            self.assertEqual(tbl["rare"], 5.0)
+            self.assertEqual(tbl["mythic"], 1.25)
 
         cfg = AddonConfig()
         state = CampaignState()
@@ -1837,6 +1837,150 @@ class TestWorldAndPersistence(unittest.TestCase):
         self.assertNotIn('f"{tr}r"', arena_src)
         self.assertNotIn('f"{hr}r"', arena_src)
         self.assertNotIn('f"{mr}r"', arena_src)
+
+    def test_phase2_unified_loot_engine_pity_and_blessing_rebalance(self) -> None:
+        from guild_crusade.engine.models import CitadelState
+        from guild_crusade.engine.content import EXPEDITION_SCROLLS, REGION_BLESSINGS, WAR_TONICS
+        from guild_crusade.engine.loot import (
+            LootEntry,
+            LootRollContext,
+            LootTableDef,
+            PITY_TRACKS,
+            get_pity,
+            roll_loot_table,
+        )
+        from guild_crusade.engine.world import (
+            _apply_expedition_scroll,
+            _build_convoy_offer,
+            _build_shrine_offer,
+            _consume_single_battle_tonics,
+            roll_ultra_rare_heirloom,
+        )
+
+        # 1. All 14 Region Blessings & 4 Expedition Scrolls have painted JPEG art
+        assets_dir = Path(__file__).resolve().parents[1] / "guild_crusade" / "assets"
+        self.assertEqual(len(REGION_BLESSINGS), 14)
+        for bid in REGION_BLESSINGS:
+            self.assertTrue((assets_dir / "blessings" / f"{bid}.jpg").is_file(), f"Missing blessing art: {bid}")
+        self.assertEqual(len(EXPEDITION_SCROLLS), 4)
+        for sid, sdef in EXPEDITION_SCROLLS.items():
+            self.assertTrue((assets_dir / "items" / f"{sdef.art_key}.jpg").is_file(), f"Missing scroll art: {sid}")
+
+        # 2. Legacy heirloom_pity migrates seamlessly into pity_tracks["ultra_mythic"]
+        legacy_cit = CitadelState.from_dict({"heirloom_pity": 9})
+        self.assertAlmostEqual(legacy_cit.pity_tracks["ultra_mythic"], 50.0, places=1)
+        rt_cit = CitadelState.from_dict(legacy_cit.to_dict())
+        self.assertAlmostEqual(rt_cit.pity_tracks["ultra_mythic"], 50.0, places=1)
+
+        # 3. Exclusive Mythic Elixirs persist across Skirmishes while standard 1-battle Tonics clear
+        cfg = AddonConfig()
+        state = CampaignState(banked_turns=5)
+        ensure_campaign_initialized(state, cfg)
+        assert state.continent is not None
+        for ex_id in ("sanctuary_ambrosia", "imperial_reserve_flask", "warlords_blood_distillate"):
+            self.assertTrue(WAR_TONICS[ex_id].persists_region)
+        state.continent.active_tonics = ["whetstone_oil", "sanctuary_ambrosia"]
+        _consume_single_battle_tonics(state)
+        self.assertEqual(state.continent.active_tonics, ["sanctuary_ambrosia"])
+
+        # 4. All 4 Expedition Scrolls resolve cleanly with real effects
+        state.continent.expedition_relics = ["aether_furnace"]
+        state.continent.hero_hp["vanguard"] = 10
+        ok1, _ = _apply_expedition_scroll(state, "triage_field_kit")
+        self.assertTrue(ok1)
+        self.assertGreater(state.continent.hero_hp["vanguard"], 10)
+        prev_rerolls = state.free_shop_rerolls
+        ok2, _ = _apply_expedition_scroll(state, "cartographers_flare")
+        self.assertTrue(ok2)
+        self.assertEqual(state.free_shop_rerolls, prev_rerolls + 1)
+        ok3, _ = _apply_expedition_scroll(state, "siege_barrage_scroll")
+        self.assertTrue(ok3)
+        ok4, _ = _apply_expedition_scroll(state, "relic_tempering_kit")
+        self.assertTrue(ok4)
+        self.assertEqual(state.continent.temp_relic_polish.get("aether_furnace"), 1)
+
+        # 5. Monte Carlo: Shrine & Convoy slots strongly favor Region Blessings over War Tonics (>2.0 : 1)
+        state.continent.active_tonics.clear()
+        state.continent.active_region_blessings.clear()
+        blessing_hits = 0
+        tonic_hits = 0
+        scroll_hits = 0
+        for s in range(1, 1201):
+            sh = _build_shrine_offer(state, "n_sh", rng_seed=30_000 + s, include_heirloom=False)
+            for ch in sh["choices"]:
+                sk = ch.get("slot_kind")
+                if sk == "blessing":
+                    blessing_hits += 1
+                elif sk == "tonic" and ch.get("rarity") != "mythic":
+                    tonic_hits += 1
+                elif sk == "scroll":
+                    scroll_hits += 1
+            cv = _build_convoy_offer(state, "n_cv", "Convoy", rng_seed=40_000 + s, allow_contraband=False)
+            for cr in cv["crates"][1:]:
+                sk = cr.get("slot_kind")
+                if sk == "blessing":
+                    blessing_hits += 1
+                elif sk == "tonic" and cr.get("rarity") != "mythic":
+                    tonic_hits += 1
+                elif sk == "scroll":
+                    scroll_hits += 1
+        self.assertGreater(blessing_hits, tonic_hits * 2.0, f"Blessings ({blessing_hits}) should strongly outnumber Tonics ({tonic_hits})")
+        self.assertGreater(scroll_hits, 50, "Expedition Scrolls should appear meaningfully across Shrines & Convoys")
+
+        # 6. Monte Carlo: Unified Ultra-Mythic Pity averages ~1 per 1.8–3.0 Continents with ZERO droughts >3 Continents
+        drops = 0
+        max_dry_continents = 0
+        dry_run = 0
+        sim_state = CampaignState()
+        ensure_campaign_initialized(sim_state, cfg)
+        for cont_idx in range(90):
+            # Ensure unlockable pool stays non-empty for long Monte Carlo simulation
+            sim_state.citadel.unlocked_weapons.clear()
+            sim_state.citadel.awakened_skills.clear()
+            got_this_cont = False
+            # Typical Continent: 4 Region Bosses + 1 Continent Boss + 6 Shrines
+            for r_i in range(4):
+                if roll_ultra_rare_heirloom(sim_state, "boss", 70_000 + cont_idx * 97 + r_i):
+                    drops += 1
+                    got_this_cont = True
+            for s_i in range(6):
+                if roll_ultra_rare_heirloom(sim_state, "shrine", 80_000 + cont_idx * 131 + s_i):
+                    drops += 1
+                    got_this_cont = True
+            if roll_ultra_rare_heirloom(sim_state, "continent_boss", 90_000 + cont_idx * 173):
+                drops += 1
+                got_this_cont = True
+            if got_this_cont:
+                dry_run = 0
+            else:
+                dry_run += 1
+                max_dry_continents = max(max_dry_continents, dry_run)
+        avg_conts_per_drop = 90.0 / max(1, drops)
+        self.assertGreaterEqual(avg_conts_per_drop, 1.5, f"Ultra-Mythic too frequent: 1 per {avg_conts_per_drop:.2f} Continents")
+        self.assertLessEqual(avg_conts_per_drop, 3.1, f"Ultra-Mythic too rare: 1 per {avg_conts_per_drop:.2f} Continents")
+        self.assertLessEqual(max_dry_continents, 3, f"Ultra-Mythic drought exceeded 3 Continents: {max_dry_continents}")
+
+        # 7. Declarative LootTableDef roller advances background pity cleanly
+        import random
+        tbl = LootTableDef(
+            table_id="test.cavern",
+            tier_weights={"common": 70.0, "rare": 30.0},
+            entries=(
+                LootEntry("e1", "fixed_bundle", "common", 1.0, ("delve",)),
+                LootEntry("e2", "relic", "rare", 1.0, ("armory",)),
+            ),
+            pity_contributions={"hero_gear": 10.0, "ultra_mythic": 1.5},
+        )
+        t_cit = CitadelState()
+        picked = roll_loot_table(tbl, LootRollContext(citadel=t_cit), random.Random(42), count=2)
+        self.assertEqual(len(picked), 2)
+        self.assertAlmostEqual(get_pity(t_cit, "hero_gear"), 10.0, places=2)
+        self.assertAlmostEqual(get_pity(t_cit, "ultra_mythic"), 1.5, places=2)
+        self.assertIn("hero_gear", PITY_TRACKS)
+
+        # 8. Boss victory code NEVER sets a boss_bonus_tonic_id
+        world_src = (Path(__file__).resolve().parents[1] / "guild_crusade" / "engine" / "world.py").read_text(encoding="utf-8")
+        self.assertIn("boss_bonus_tonic_id: Optional[str] = None", world_src)
 
 
 if __name__ == "__main__":

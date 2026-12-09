@@ -14,6 +14,7 @@ from .content import (
     CITADEL_EXCHANGE_RATE,
     CONTINENT_NAMES,
     CORE_STARTER_IDS,
+    EXPEDITION_SCROLLS,
     FORGEMASTER_POLISHES,
     GREAT_WONDERS,
     GUILD_CLASSES,
@@ -50,6 +51,24 @@ from .economy import (
     compute_card_rewards,
     get_flow_tier,
     update_flow_on_answer,
+)
+from .loot import (
+    BATTLE_EXCLUSIVE_MYTHIC_TONIC_CHANCE,
+    CONVOY_CONTRABAND_RARITY_WEIGHTS,
+    CONVOY_CONTRABAND_SPAWN_CHANCE,
+    CONVOY_SLOT_RARITY_WEIGHTS,
+    EFFECT_CATEGORY_WEIGHTS,
+    PITY_TRACKS,
+    SHRINE_CRATE_RARITY_WEIGHTS,
+    SHRINE_SLOT_RARITY_WEIGHTS,
+    SKIRMISH_COMMON_TONIC_CHANCE,
+    ULTRA_MYTHIC_SOURCES,
+    advance_pity,
+    effective_pity_chance,
+    get_pity,
+    pick_tiered_effect_or_scroll,
+    reset_pity,
+    roll_pity_drop,
 )
 from .models import (
     AddonConfig,
@@ -809,37 +828,8 @@ def get_reachable_nodes(region: RegionMap) -> list[MapNode]:
     return [region.nodes[nid] for nid in current.next_ids if nid in region.nodes]
 
 
-# --- Ultra-Rare Permanent World Finds (~1 every ~3 Continents) ---
+# --- Unified Loot Tables & Thematic Affinities (core weights live in engine/loot.py) ---
 
-
-CONVOY_CONTRABAND_SPAWN_CHANCE: float = 0.05
-CONVOY_CONTRABAND_RARITY_WEIGHTS: dict[str, float] = {
-    "common": 60.0,
-    "uncommon": 25.0,
-    "rare": 10.0,
-    "mythic": 4.99,
-    "ultra_mythic": 0.01,
-}
-SHRINE_CRATE_RARITY_WEIGHTS: dict[str, float] = {
-    "rare": 74.0,
-    "mythic": 26.0,
-}
-
-# Unified Rarity-Tiered Loot Tables (Non-Rarity Common 60% / Common 25% / Uncommon 10% / Rare 4.95% / Exclusive Mythic 0.05%)
-SHRINE_SLOT_RARITY_WEIGHTS: dict[str, float] = {
-    "fixed": 60.0,
-    "common": 25.0,
-    "uncommon": 10.0,
-    "rare": 4.95,
-    "mythic": 0.05,
-}
-CONVOY_SLOT_RARITY_WEIGHTS: dict[str, float] = {
-    "fixed": 60.0,
-    "common": 25.0,
-    "uncommon": 10.0,
-    "rare": 4.95,
-    "mythic": 0.05,
-}
 SHRINE_THEMATIC_AFFINITIES: dict[str, tuple[str, ...]] = {
     "wandering_smith": ("heal", "boss_ward", "atk_crit"),
     "obsidian_obelisk": ("rare_box", "skill_burst", "economy"),
@@ -862,8 +852,6 @@ SHRINE_FIXED_CHOICE_FAMILIES: dict[str, str] = {
     "blood_oath": "rare_box",
     "buy_crate": "rare_box",
 }
-SKIRMISH_COMMON_TONIC_CHANCE: float = 0.12
-BATTLE_EXCLUSIVE_MYTHIC_TONIC_CHANCE: float = 0.001
 
 _RES_LABELS: dict[str, str] = {
     "gold": "Gold",
@@ -1005,6 +993,91 @@ def _peek_ultra_rare_heirloom(state: CampaignState, rng: random.Random) -> Optio
     }
 
 
+def _consume_single_battle_tonics(state: CampaignState) -> None:
+    """Clear standard 1-battle War Tonics after a Skirmish while keeping Region-long Mythic Elixirs."""
+    if state.continent is None:
+        return
+    state.continent.active_tonics = [
+        tid
+        for tid in state.continent.active_tonics
+        if (tid in WAR_TONICS and WAR_TONICS[tid].persists_region)
+    ]
+
+
+def _apply_expedition_scroll(state: CampaignState, scroll_id: str) -> tuple[bool, str]:
+    """Immediately execute a non-Tonic Expedition Scroll or Tactical Kit."""
+    if state.continent is None:
+        return False, "No active Continent."
+    sdef = EXPEDITION_SCROLLS.get(scroll_id)
+    if sdef is None:
+        return False, "Unknown Expedition Scroll."
+
+    notes: list[str] = []
+    if sdef.heal_lowest_hero_pct > 0:
+        sync_hero_hp_map(state)
+        best_cid = ""
+        best_ratio = 2.0
+        best_max = 100
+        for cid in state.citadel.active_party[:3]:
+            if cid not in GUILD_CLASSES:
+                continue
+            mhp = max(1, int(compute_hero_combat_stats(state, cid)["max_hp"]))
+            chp = int(state.continent.hero_hp.get(cid, mhp))
+            ratio = chp / float(mhp)
+            if ratio < best_ratio:
+                best_ratio = ratio
+                best_cid = cid
+                best_max = mhp
+        if best_cid:
+            cur = int(state.continent.hero_hp.get(best_cid, best_max))
+            gain = max(10, round(best_max * (sdef.heal_lowest_hero_pct / 100.0)))
+            new_hp = min(best_max, cur + gain)
+            actual = max(0, new_hp - cur)
+            state.continent.hero_hp[best_cid] = new_hp
+            sync_hero_hp_map(state)
+            hname = GUILD_CLASSES[best_cid].name
+            notes.append(f"restored +{actual} HP to {hname}")
+
+    if sdef.free_rerolls > 0:
+        state.free_shop_rerolls += int(sdef.free_rerolls)
+        notes.append(f"+{int(sdef.free_rerolls)} Free Outpost Reroll")
+
+    if sdef.bonus_insight > 0:
+        scale = 1.0 + 0.12 * state.continent.ascension
+        ins_amt = max(15, round(sdef.bonus_insight * scale))
+        state.resources.insight += float(ins_amt)
+        notes.append(f"+{ins_amt} Insight")
+
+    if sdef.boss_damage_pct > 0.0:
+        bnote = _damage_region_boss(state, float(sdef.boss_damage_pct)).strip()
+        if bnote:
+            notes.append(bnote)
+
+    if sdef.temp_polish_best_relic > 0:
+        rar_rank = {"common": 0, "uncommon": 1, "rare": 2, "mythic": 3}
+        eq = [r for r in state.continent.expedition_relics if r in RELICS]
+        if eq:
+            eq.sort(
+                key=lambda r: (
+                    -rar_rank.get(RELICS[r].rarity, 0),
+                    int(state.continent.temp_relic_polish.get(r, 0)),
+                )
+            )
+            best_r = eq[0]
+            state.continent.temp_relic_polish[best_r] = (
+                int(state.continent.temp_relic_polish.get(best_r, 0)) + int(sdef.temp_polish_best_relic)
+            )
+            sync_hero_hp_map(state)
+            notes.append(f"polished {RELICS[best_r].name} (+{sdef.temp_polish_best_relic} Temp Tier)")
+        elif sdef.fallback_salvage > 0:
+            sal_amt = max(25, round(sdef.fallback_salvage * (1.0 + 0.12 * state.continent.ascension)))
+            state.resources.salvage += float(sal_amt)
+            notes.append(f"+{sal_amt} Salvage (no Relics equipped)")
+
+    detail = ", ".join(notes) if notes else "effect applied"
+    return True, f"Used {sdef.name}: {detail}!"
+
+
 def _unlock_heirloom_record(state: CampaignState, heirloom: dict[str, str]) -> None:
     """Apply a previously rolled Ultra-Mythic Hero Heirloom unlock to Citadel state."""
     cit = state.citadel
@@ -1012,7 +1085,7 @@ def _unlock_heirloom_record(state: CampaignState, heirloom: dict[str, str]) -> N
     kind = str(heirloom.get("kind", ""))
     if cid not in GUILD_CLASSES:
         return
-    cit.heirloom_pity = 0
+    reset_pity(cit, "ultra_mythic")
     if kind == "weapon":
         if cid not in cit.unlocked_weapons:
             cit.unlocked_weapons.append(cid)
@@ -1037,18 +1110,34 @@ def roll_convoy_contraband_crate(
     rng_seed: int,
     force_spawn: bool = False,
 ) -> Optional[dict[str, Any]]:
-    """Roll for the rare 5% free Imperial Contraband Jackpot Crate on Supply Convoys.
+    """Roll for the rare Imperial Contraband Jackpot Crate on Supply Convoys using unified pity tracks.
 
-    Nested rarity odds when spawned:
-    60.00% Common, 25.00% Uncommon, 10.00% Rare, 4.99% Mythic, 0.01% Ultra-Mythic Heirloom.
-    Deterministic from rng_seed and non-mutating so the offer freezes safely in SQLite.
+    Spawns at 5% base chance with `contraband_jackpot` soft/hard pity protection (soft 12 / hard 18 Convoys).
+    When spawned, advances the shared `ultra_mythic` pity track (+2.5 pts) and evaluates Ultra-Mythic odds.
     """
     rng = random.Random(rng_seed ^ 0xC0470B)
-    if (not force_spawn) and (rng.random() >= CONVOY_CONTRABAND_SPAWN_CHANCE):
-        return None
+    if not force_spawn:
+        spawned = roll_pity_drop(
+            state.citadel,
+            "contraband_jackpot",
+            CONVOY_CONTRABAND_SPAWN_CHANCE,
+            1.0,
+            rng,
+            mutate=True,
+        )
+        if not spawned:
+            return None
 
-    tiers = list(CONVOY_CONTRABAND_RARITY_WEIGHTS.keys())
-    weights = [CONVOY_CONTRABAND_RARITY_WEIGHTS[t] for t in tiers]
+    # Advance unified ultra_mythic pity when cracking a rare Contraband manifest
+    um_base, um_pity_gain = ULTRA_MYTHIC_SOURCES["convoy_contraband"]
+    if not force_spawn:
+        advance_pity(state.citadel, "ultra_mythic", um_pity_gain)
+    um_eff_pct = effective_pity_chance(um_base, state.citadel, "ultra_mythic") * 100.0
+    eff_weights = dict(CONVOY_CONTRABAND_RARITY_WEIGHTS)
+    eff_weights["ultra_mythic"] = max(float(eff_weights.get("ultra_mythic", 0.2)), round(um_eff_pct, 3))
+
+    tiers = list(eff_weights.keys())
+    weights = [eff_weights[t] for t in tiers]
     rolled_rarity = rng.choices(tiers, weights=weights, k=1)[0]
 
     winner_heirloom: Optional[dict[str, str]] = None
@@ -1201,33 +1290,14 @@ def roll_ultra_rare_heirloom(
     source: str,
     rng_seed: int,
 ) -> Optional[dict[str, str]]:
-    """Roll for an ultra-rare permanent Hero Weapon or Skill Awakening (~1 per 3 Continents).
-
-    Pacing:
-    - Each Region Boss increments pity by +1 (Region 5 Continent Boss increments +2).
-    - Base chance is very rare (~1.5% on Bosses, ~0.5% on Shrines).
-    - Once pity >= 14 (~2.5-3 Continents without a find), chance ramps smoothly to 100% at pity >= 18.
+    """Roll for an ultra-rare permanent Hero Weapon or Skill Awakening (~1 per 2-3 Continents)
+    using the unified `ultra_mythic` background pity track in `engine/loot.py`.
     """
     cit = state.citadel
-    if source == "continent_boss":
-        cit.heirloom_pity += 2
-        base_chance = 0.04
-    elif source == "boss":
-        cit.heirloom_pity += 1
-        base_chance = 0.015
-    else:  # shrine
-        base_chance = 0.005
-
-    pity = cit.heirloom_pity
-    if pity >= 18:
-        chance = 1.0
-    elif pity >= 14:
-        chance = base_chance + (pity - 13) * 0.18
-    else:
-        chance = base_chance
-
-    rng = random.Random(rng_seed ^ (pity * 313))
-    if rng.random() < chance:
+    base_chance, pity_gain = ULTRA_MYTHIC_SOURCES.get(source, ULTRA_MYTHIC_SOURCES["shrine"])
+    cur_pity_int = int(round(get_pity(cit, "ultra_mythic") * 10.0))
+    rng = random.Random(rng_seed ^ (cur_pity_int * 313 + 17))
+    if roll_pity_drop(cit, "ultra_mythic", base_chance, pity_gain, rng, mutate=True):
         return grant_ultra_rare_heirloom(state, rng)
     return None
 
@@ -1653,8 +1723,8 @@ def _generate_outpost_slots(
 
     cat_weights_base: list[tuple[str, float]] = [
         ("relic", 32.0),
-        ("tonic", 15.0),
-        ("blessing", 15.0),
+        ("blessing", 21.0),
+        ("tonic", 10.0),
         ("caravan", 13.0),
     ]
     if equipped:
@@ -1855,18 +1925,25 @@ def _build_shrine_offer(
             "variance_pct": _variance_pct(var_mult) if rolled_reward else 0,
         }
 
-    def _tier_effect_candidates(tier_name: str) -> list[Any]:
-        pool: list[Any] = []
-        for tid, tdef in WAR_TONICS.items():
-            if tdef.rarity == tier_name and not tdef.exclusive_source:
-                if tid not in active_tonics and f"tonic:{tid}" not in used_ids:
-                    pool.append(tdef)
-        for bid, bdef in REGION_BLESSINGS.items():
-            if bdef.rarity == tier_name and not bdef.exclusive_source:
-                if bid not in active_blessings and f"blessing:{bid}" not in used_ids:
-                    pool.append(bdef)
-        fresh = [x for x in pool if x.effect_family not in used_families]
-        return fresh or pool
+    def _make_scroll_choice(sdef: Any) -> dict[str, Any]:
+        return {
+            "choice_id": f"scroll:{sdef.scroll_id}",
+            "slot_kind": "scroll",
+            "rarity": sdef.rarity,
+            "scroll_id": sdef.scroll_id,
+            "art_key": sdef.art_key,
+            "effect_family": sdef.effect_family,
+            "label": sdef.name,
+            "duration_badge": sdef.duration_badge,
+            "stat_tags": list(sdef.stat_tags),
+            "description": sdef.description,
+            "cost": {},
+            "reward": {},
+            "hp_delta": 0,
+            "boss_damage_pct": 0.0,
+            "grant_relic_rarity": "",
+            "is_rich_haul": False,
+        }
 
     for _slot_idx in range(2):
         tier = rng.choices(tiers, weights=tier_weights, k=1)[0]
@@ -1878,6 +1955,7 @@ def _build_shrine_offer(
                 amb is not None
                 and "sanctuary_ambrosia" not in active_tonics
                 and "tonic:sanctuary_ambrosia" not in used_ids
+                and amb.effect_family not in used_families
             ):
                 built = _make_effect_choice(amb, is_exclusive=True)
             else:
@@ -1890,30 +1968,40 @@ def _build_shrine_offer(
                 and "rare_box" not in used_families
                 and (not has_gold_cost or c.cost.get("gold", 0) <= 0)
             ]
-            elig_items = _tier_effect_candidates("rare")
-            box_w = (50.0 * _aff_w("rare_box")) if elig_boxes else 0.0
-            item_w = (
-                50.0 * (sum(_aff_w(x.effect_family) for x in elig_items) / len(elig_items))
-                if elig_items
-                else 0.0
+            picked_rare_eff = pick_tiered_effect_or_scroll(
+                "rare",
+                rng,
+                active_tonics=active_tonics,
+                active_blessings=active_blessings,
+                used_ids=used_ids,
+                used_families=used_families,
+                affinities=affinities,
             )
+            box_w = (50.0 * _aff_w("rare_box")) if elig_boxes else 0.0
+            item_w = (50.0 * _aff_w(picked_rare_eff[1].effect_family)) if picked_rare_eff is not None else 0.0
             if box_w + item_w > 0.0:
                 if rng.random() < (box_w / (box_w + item_w)):
                     picked_box = rng.choice(elig_boxes)
                     built = _make_box_choice(picked_box)
-                else:
-                    ws = [_aff_w(x.effect_family) for x in elig_items]
-                    picked_item = rng.choices(elig_items, weights=ws, k=1)[0]
-                    built = _make_effect_choice(picked_item)
+                elif picked_rare_eff is not None:
+                    p_cat, p_def = picked_rare_eff
+                    built = _make_scroll_choice(p_def) if p_cat == "scroll" else _make_effect_choice(p_def)
             else:
                 tier = "fixed"
 
         if built is None and tier in ("common", "uncommon"):
-            elig_items = _tier_effect_candidates(tier)
-            if elig_items:
-                ws = [_aff_w(x.effect_family) for x in elig_items]
-                picked_item = rng.choices(elig_items, weights=ws, k=1)[0]
-                built = _make_effect_choice(picked_item)
+            picked_eff = pick_tiered_effect_or_scroll(
+                tier,
+                rng,
+                active_tonics=active_tonics,
+                active_blessings=active_blessings,
+                used_ids=used_ids,
+                used_families=used_families,
+                affinities=affinities,
+            )
+            if picked_eff is not None:
+                p_cat, p_def = picked_eff
+                built = _make_scroll_choice(p_def) if p_cat == "scroll" else _make_effect_choice(p_def)
             else:
                 tier = "fixed"
 
@@ -2048,6 +2136,22 @@ def _build_convoy_offer(
             "is_rich_haul": False,
         }
 
+    def _make_scroll_crate(sdef: Any) -> dict[str, Any]:
+        return {
+            "crate_id": f"scroll:{sdef.scroll_id}",
+            "slot_kind": "scroll",
+            "rarity": sdef.rarity,
+            "scroll_id": sdef.scroll_id,
+            "art_key": sdef.art_key,
+            "effect_family": sdef.effect_family,
+            "label": sdef.name,
+            "duration_badge": sdef.duration_badge,
+            "stat_tags": list(sdef.stat_tags),
+            "description": sdef.description,
+            "reward": {},
+            "is_rich_haul": False,
+        }
+
     for _slot_i in range(2):
         tier = rng.choices(tiers, weights=tier_weights, k=1)[0]
         built: Optional[dict[str, Any]] = None
@@ -2064,20 +2168,18 @@ def _build_convoy_offer(
                 tier = "rare"
 
         if built is None and tier in ("common", "uncommon", "rare"):
-            cands: list[Any] = []
-            for tid, tdef in WAR_TONICS.items():
-                if tdef.rarity == tier and not tdef.exclusive_source:
-                    if tid not in active_tonics and f"tonic:{tid}" not in used_ids:
-                        cands.append(tdef)
-            for bid, bdef in REGION_BLESSINGS.items():
-                if bdef.rarity == tier and not bdef.exclusive_source:
-                    if bid not in active_blessings and f"blessing:{bid}" not in used_ids:
-                        cands.append(bdef)
-            fresh = [x for x in cands if x.effect_family not in used_families]
-            pick_pool = fresh or [x for x in cands if x.effect_family != "heal"]
-            if pick_pool:
-                picked = rng.choice(pick_pool)
-                built = _make_effect_crate(picked)
+            picked_eff = pick_tiered_effect_or_scroll(
+                tier,
+                rng,
+                active_tonics=active_tonics,
+                active_blessings=active_blessings,
+                used_ids=used_ids,
+                used_families=used_families,
+                forbid_families={"heal"},
+            )
+            if picked_eff is not None:
+                p_cat, p_def = picked_eff
+                built = _make_scroll_crate(p_def) if p_cat == "scroll" else _make_effect_crate(p_def)
             else:
                 tier = "fixed"
 
@@ -2206,7 +2308,7 @@ def enter_map_node(
             enemies_spec=enemies_spec,
             encounter_label=enc_label,
         )
-        state.continent.active_tonics.clear()
+        _consume_single_battle_tonics(state)
         _record_battle_stats(state, replay, enc_style, is_boss=False)
 
         if not replay["victory"]:
@@ -2233,22 +2335,25 @@ def enter_map_node(
             if rng.random() < relic_drop_chance
             else []
         )
-        # Roll Skirmish bonus War Tonic: 0.10% Battle-Exclusive Mythic OR 12.0% Common War Tonic
+        # Roll Skirmish bonus War Tonic ONLY on tough Duo / Swarm clashes (cuts throwaway Tonic spam!):
+        # 1.25% Region-long Mythic Elixir OR 3.5% Common War Tonic
         bonus_tonic_id: Optional[str] = None
-        tonic_roll = rng.random()
-        if tonic_roll < BATTLE_EXCLUSIVE_MYTHIC_TONIC_CHANCE:
-            bonus_tonic_id = "warlords_blood_distillate"
-        elif tonic_roll < BATTLE_EXCLUSIVE_MYTHIC_TONIC_CHANCE + SKIRMISH_COMMON_TONIC_CHANCE:
-            active_t = set(state.continent.active_tonics)
-            common_tonics = [
-                tid for tid, tdef in WAR_TONICS.items()
-                if tdef.rarity == "common" and not tdef.exclusive_source and tid not in active_t
-            ] or [
-                tid for tid, tdef in WAR_TONICS.items()
-                if tdef.rarity == "common" and not tdef.exclusive_source
-            ]
-            if common_tonics:
-                bonus_tonic_id = rng.choice(common_tonics)
+        if enc_style in ("duo", "swarm"):
+            tonic_roll = rng.random()
+            if tonic_roll < BATTLE_EXCLUSIVE_MYTHIC_TONIC_CHANCE:
+                if "warlords_blood_distillate" not in state.continent.active_tonics:
+                    bonus_tonic_id = "warlords_blood_distillate"
+            elif tonic_roll < BATTLE_EXCLUSIVE_MYTHIC_TONIC_CHANCE + SKIRMISH_COMMON_TONIC_CHANCE:
+                active_t = set(state.continent.active_tonics)
+                common_tonics = [
+                    tid for tid, tdef in WAR_TONICS.items()
+                    if tdef.rarity == "common" and not tdef.exclusive_source and tid not in active_t
+                ] or [
+                    tid for tid, tdef in WAR_TONICS.items()
+                    if tdef.rarity == "common" and not tdef.exclusive_source
+                ]
+                if common_tonics:
+                    bonus_tonic_id = rng.choice(common_tonics)
 
         spoils_scale = (1.0 + 0.14 * state.continent.ascension + 0.08 * state.continent.region_index) * risk_mult
         wc_var, wc_rich = _roll_variance(rng)
@@ -2391,11 +2496,8 @@ def enter_map_node(
             salvage=max(25, round(120 * reward_scale * boss_var)),
         )
         state.resources.add(boss_reward)
-        boss_bonus_tonic_id: Optional[str] = (
-            "warlords_blood_distillate"
-            if boss_rng.random() < BATTLE_EXCLUSIVE_MYTHIC_TONIC_CHANCE
-            else None
-        )
+        # Boss victories NEVER drop a 1-battle War Tonic (squad heals & advances to next Region/Continent!)
+        boss_bonus_tonic_id: Optional[str] = None
         is_cont_boss = state.continent.region_index + 1 >= state.continent.total_regions
         heirloom = roll_ultra_rare_heirloom(
             state, "continent_boss" if is_cont_boss else "boss", rng_seed
@@ -2922,6 +3024,15 @@ def resolve_node_choice(
             return False, "Unknown shrine choice."
 
         slot_kind = str((offer_choice or {}).get("slot_kind", "fixed"))
+        if slot_kind == "scroll":
+            sid = str((offer_choice or {}).get("scroll_id", ""))
+            ok_sc, msg_sc = _apply_expedition_scroll(state, sid)
+            if not ok_sc:
+                return False, msg_sc
+            if node is not None:
+                node.cleared = True
+            state.active_node_offer = None
+            return True, f"Resolved {event_title}: {msg_sc}"
         if slot_kind in ("tonic", "blessing"):
             eid = str((offer_choice or {}).get("effect_id", ""))
             ok_eff, msg_eff = _apply_tonic_or_blessing(
@@ -3069,6 +3180,15 @@ def resolve_node_choice(
         crate = next((c for c in offer.get("crates", []) if c["crate_id"] == base_action), None)
         if crate is None:
             return False, "Unknown convoy crate."
+        if crate.get("slot_kind") == "scroll":
+            sid = str(crate.get("scroll_id", ""))
+            ok_sc, msg_sc = _apply_expedition_scroll(state, sid)
+            if not ok_sc:
+                return False, msg_sc
+            if node is not None:
+                node.cleared = True
+            state.active_node_offer = None
+            return True, f"Claimed from Convoy: {msg_sc}"
         if crate.get("slot_kind") in ("tonic", "blessing"):
             eid = str(crate.get("effect_id", ""))
             ok_eff, msg_eff = _apply_tonic_or_blessing(

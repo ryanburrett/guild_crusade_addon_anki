@@ -552,9 +552,9 @@ def run_auto_battle(
     cleave_ratio = max(0.0, float(mods.get("cleave_ratio", 0.0)) + float(tonic_mods.get("cleave_ratio", 0.0)))
     party_thorns = max(0.0, float(mods.get("thorns_damage", 0.0)))
     on_kill_shield = int(round(max(0.0, float(mods.get("on_kill_shield", 0.0)))))
-    tonic_boss_dmg_mult = 1.0 + max(0.0, float(tonic_mods.get("boss_dmg_mult", 0.0)))
-    tonic_heal_mult = 1.0 + max(0.0, float(tonic_mods.get("heal_mult", 0.0)))
-    tonic_debuff_immune = float(tonic_mods.get("debuff_immune", 0.0)) > 0.0
+    tonic_boss_dmg_mult = 1.0 + max(0.0, float(tonic_mods.get("boss_dmg_mult", 0.0)) + float(mods.get("boss_dmg_mult", 0.0)))
+    tonic_heal_mult = 1.0 + max(0.0, float(tonic_mods.get("heal_mult", 0.0)) + float(mods.get("heal_mult", 0.0)))
+    tonic_debuff_immune = (float(tonic_mods.get("debuff_immune", 0.0)) + float(mods.get("debuff_immune", 0.0))) > 0.0
     phoenix_saves = {"left": int(round(max(0.0, float(tonic_mods.get("phoenix_save", 0.0)))))}
     phoenix_hp_pct = max(0.25, float(tonic_mods.get("phoenix_save_hp_pct", 0.25)))
 

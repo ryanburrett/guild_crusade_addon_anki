@@ -6789,6 +6789,7 @@ class CampfireDialog(QDialog):
                 and st.resources.salvage + 1e-6 >= cost.get("salvage", 0)
             )
             is_rare_box = slot_kind == "rare_box"
+            is_scroll_slot = slot_kind == "scroll"
             is_effect_slot = slot_kind in ("tonic", "blessing") and bool(effect_id)
             is_mythic_effect = is_effect_slot and rarity == "mythic"
 
@@ -6802,6 +6803,17 @@ class CampfireDialog(QDialog):
                 hover_hex = rcol
                 dur_badge = str(ch.get("duration_badge") or ("NEXT BATTLE ONLY" if slot_kind == "tonic" else "THIS REGION ONLY"))
                 cat_badge = f"{'⚗ WAR TONIC' if slot_kind == 'tonic' else '✦ REGION BLESSING'}  •  {dur_badge}"
+                eff_kind = "blessing"
+            elif is_scroll_slot:
+                art_cat = "items"
+                art_key = str(ch.get("art_key") or ch.get("scroll_id") or "siege_barrage_scroll")
+                rcol = RARITY_COLORS.get(rarity, "#CBD5E1")
+                accent_hex = rcol
+                border_hex = rcol
+                title_col = rcol
+                hover_hex = rcol
+                dur_badge = str(ch.get("duration_badge") or "INSTANT TACTICAL")
+                cat_badge = f"📜 TACTICAL SCROLL  •  {dur_badge}"
                 eff_kind = "blessing"
             elif is_rare_box:
                 art_cat, art_key, _, cat_badge, eff_kind = choice_art_map.get(
@@ -7142,6 +7154,7 @@ class CampfireDialog(QDialog):
             var_pct = crate.get("variance_pct")
             rew_names = _reward_resource_names(crate.get("reward"))
             has_fixed_fx = int(crate.get("hp_delta", 0)) > 0 or float(crate.get("boss_damage_pct", 0.0)) > 0.0
+            is_scroll_crate = (not is_contra) and slot_kind == "scroll"
             is_effect_crate = (not is_contra) and slot_kind in ("tonic", "blessing") and bool(effect_id)
             is_mythic_crate = is_effect_crate and rarity == "mythic"
             tags = [str(t) for t in crate.get("stat_tags", [])]
@@ -7158,7 +7171,18 @@ class CampfireDialog(QDialog):
                 accent_hex = rcol
                 border_hex = rcol
                 title_col = rcol
-                cat_txt = "⚗ WAR TONIC • NEXT BATTLE" if slot_kind == "tonic" else "✦ BLESSING • THIS REGION"
+                dur_c = str(crate.get("duration_badge") or ("NEXT BATTLE" if slot_kind == "tonic" else "THIS REGION"))
+                cat_txt = f"{'⚗ WAR TONIC' if slot_kind == 'tonic' else '✦ BLESSING'} • {dur_c}"
+                eff_kind = "treasury"
+            elif is_scroll_crate:
+                art_cat = "items"
+                em_key = str(crate.get("art_key") or crate.get("scroll_id") or "siege_barrage_scroll")
+                rcol = RARITY_COLORS.get(rarity, "#CBD5E1")
+                accent_hex = rcol
+                border_hex = rcol
+                title_col = rcol
+                dur_c = str(crate.get("duration_badge") or "INSTANT TACTICAL")
+                cat_txt = f"📜 TACTICAL SCROLL • {dur_c}"
                 eff_kind = "treasury"
             else:
                 art_cat, em_key, _, cat_txt, eff_kind = crate_meta.get(
@@ -7175,15 +7199,15 @@ class CampfireDialog(QDialog):
                 card.setStyleSheet("QFrame { background: transparent; border: none; }")
                 tip_html = build_rich_tooltip_html(
                     "Imperial Contraband Crate",
-                    subtitle="RARE 5% FREE JACKPOT • ODDS-WEIGHTED SPIN",
+                    subtitle="RARE FREE JACKPOT • ODDS-WEIGHTED SPIN",
                     bullets=[
-                        ("60.00% Common", "Relic"),
-                        ("25.00% Uncommon", "Relic"),
-                        ("10.00% Rare", "Relic"),
-                        ("4.99% Mythic", "Relic"),
-                        ("0.01% Ultra-Mythic", "Permanent Hero Weapon or Skill Awakening"),
+                        ("58.0% Common", "Relic"),
+                        ("25.0% Uncommon", "Relic"),
+                        ("11.0% Rare", "Relic"),
+                        ("5.8% Mythic", "Relic"),
+                        ("Ultra-Mythic", "Permanent Hero Weapon or Skill Awakening (scales with Pity!)"),
                     ],
-                    description="Free bonus contraband crate! Unsealing spins an odds-weighted reel dynamically reflecting these drop rates.",
+                    description="Free bonus contraband crate! Unsealing spins an odds-weighted reel and builds your shared Ultra-Mythic pity.",
                     footer="Guaranteed free — pack-full Relics hand off cleanly to Relic Swap.",
                     accent_hex="#C084FC",
                     width_px=295,

@@ -624,10 +624,11 @@ class CitadelState:
             "cartographer": 1,
         }
     )
-    # Ultra-rare permanent world finds (~1 every ~3 Continents): 1 Mythic Weapon + 1 Skill Awakening per Hero
+    # Ultra-rare permanent world finds (~1 every ~2-3 Continents): 1 Mythic Weapon + 1 Skill Awakening per Hero
     unlocked_weapons: list[str] = field(default_factory=list)  # class_ids whose Mythic Weapon was found
     awakened_skills: list[str] = field(default_factory=list)   # class_ids whose Evolved Skill was unlocked
-    heirloom_pity: int = 0
+    heirloom_pity: int = 0  # Legacy counter mirrored from pity_tracks["ultra_mythic"] for save compatibility
+    pity_tracks: dict[str, float] = field(default_factory=dict)  # Modular background pity counters across loot tables
     discovered_relics: list[str] = field(default_factory=list)
     forged_relic_levels: dict[str, int] = field(default_factory=dict)
     wonders_progress: dict[str, int] = field(default_factory=dict)
@@ -650,6 +651,7 @@ class CitadelState:
             "unlocked_weapons": list(self.unlocked_weapons),
             "awakened_skills": list(self.awakened_skills),
             "heirloom_pity": self.heirloom_pity,
+            "pity_tracks": {str(k): round(float(v), 3) for k, v in self.pity_tracks.items()},
             "discovered_relics": list(self.discovered_relics),
             "forged_relic_levels": dict(self.forged_relic_levels),
             "wonders_progress": dict(self.wonders_progress),
@@ -669,6 +671,18 @@ class CitadelState:
         districts = dict(base.districts)
         for k, v in data.get("districts", {}).items():
             districts[str(k)] = max(1, int(v))
+        raw_pity_tracks = data.get("pity_tracks")
+        pity_tracks: dict[str, float] = {}
+        if isinstance(raw_pity_tracks, Mapping):
+            for k, v in raw_pity_tracks.items():
+                try:
+                    pity_tracks[str(k)] = max(0.0, float(v))
+                except (TypeError, ValueError):
+                    continue
+        legacy_hp = max(0, int(data.get("heirloom_pity", 0)))
+        if "ultra_mythic" not in pity_tracks and legacy_hp > 0:
+            # Seamless migration from legacy 0..18 scale to unified 0..100 ultra_mythic pity scale
+            pity_tracks["ultra_mythic"] = round(min(100.0, legacy_hp * (100.0 / 18.0)), 2)
         return cls(
             guild_name=str(data.get("guild_name", base.guild_name)),
             setup_completed=bool(data.get("setup_completed", False)),
@@ -681,7 +695,8 @@ class CitadelState:
             },
             unlocked_weapons=list(data.get("unlocked_weapons", [])),
             awakened_skills=list(data.get("awakened_skills", [])),
-            heirloom_pity=int(data.get("heirloom_pity", 0)),
+            heirloom_pity=legacy_hp,
+            pity_tracks=pity_tracks,
             discovered_relics=list(data.get("discovered_relics", [])),
             forged_relic_levels={
                 str(k): int(v) for k, v in data.get("forged_relic_levels", {}).items()
