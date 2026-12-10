@@ -21,6 +21,7 @@ import random
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from .stats import compute_hero_stats, collect_tonic_mods
 from .content import (
     BIOME_ALT_BOSS_TRAITS,
     BIOME_ENEMY_ROSTERS,
@@ -30,7 +31,6 @@ from .content import (
     RELICS,
     WAR_TONICS,
     aggregate_party_and_citadel_mods,
-    compute_hero_combat_stats,
     format_relic_live_tags,
     get_biome_by_id,
 )
@@ -280,19 +280,8 @@ def _apply_damage_to_hero(
 
 
 def _collect_tonic_mods(state: CampaignState) -> tuple[dict[str, float], list[str]]:
-    """Aggregate one-battle War Tonic effects active on the current Continent."""
-    t_mods: dict[str, float] = {}
-    t_names: list[str] = []
-    if state.continent is None:
-        return t_mods, t_names
-    for tid in getattr(state.continent, "active_tonics", []) or []:
-        tdef = WAR_TONICS.get(tid)
-        if tdef is None:
-            continue
-        t_names.append(tdef.name)
-        for k, v in tdef.effects.items():
-            t_mods[k] = t_mods.get(k, 0.0) + v
-    return t_mods, t_names
+    """Aggregate one-battle War Tonic effects (single source: engine.stats)."""
+    return collect_tonic_mods(state)
 
 
 def _build_heroes(
@@ -319,7 +308,7 @@ def _build_heroes(
         if cid not in GUILD_CLASSES:
             continue
         cdef = GUILD_CLASSES[cid]
-        stats = compute_hero_combat_stats(state, cid)
+        stats = compute_hero_stats(state, cid).final
         cur_hp = hero_hp_map.get(cid, stats["max_hp"])
         cur_hp = max(1, min(stats["max_hp"], cur_hp))
         base_shield = start_shield_relic + momentum_shield

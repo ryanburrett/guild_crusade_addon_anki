@@ -1433,7 +1433,8 @@ class TestWorldAndPersistence(unittest.TestCase):
         self.assertIn("ddef.base_cost", dist_src)
         self.assertIn("TEMPERING COST", camp_src)
         self.assertIn("UPGRADE COST", camp_src)
-        self.assertIn("PROMOTION COST", camp_src)
+        roster_src = (camp_path.parent / "tabs" / "roster_tab.py").read_text(encoding="utf-8")
+        self.assertIn("PROMOTION COST", roster_src)
         self.assertIn("ASCENSION COST", camp_src)
         self.assertIn("_set_exchange_source", methods)
 
