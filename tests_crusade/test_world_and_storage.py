@@ -326,6 +326,16 @@ class TestWorldAndPersistence(unittest.TestCase):
                         resolve_node_choice(state, "claim", cfg, cal)
                     elif state.active_node_offer and state.active_node_offer.get("kind") == "relic_swap":
                         resolve_node_choice(state, "dismantle_incoming", cfg, cal)
+                elif kind == "cavern":
+                    resolve_node_choice(state, "cavern_excavate", cfg, cal)
+                elif kind == "ruins":
+                    dist_ids = [d["district_id"] for d in offer["districts"]]
+                    pick = dist_ids[i % len(dist_ids)]
+                    resolve_node_choice(state, pick, cfg, cal)
+                    if state.active_node_offer and state.active_node_offer.get("kind") == "relic_crate":
+                        resolve_node_choice(state, "claim", cfg, cal)
+                    elif state.active_node_offer and state.active_node_offer.get("kind") == "relic_swap":
+                        resolve_node_choice(state, "dismantle_incoming", cfg, cal)
                 elif kind == "region_defeat":
                     resolve_node_choice(state, "continue", cfg, cal)
                 elif kind == "continent_complete":

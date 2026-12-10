@@ -14,6 +14,7 @@ from .content import (
     CITADEL_EXCHANGE_RATE,
     CONTINENT_NAMES,
     CORE_STARTER_IDS,
+    ENEMY_ARCHETYPES,
     EXPEDITION_SCROLLS,
     FORGEMASTER_POLISHES,
     GREAT_WONDERS,
@@ -70,6 +71,15 @@ from .loot import (
     reset_pity,
     roll_pity_drop,
 )
+from .map_gen import (
+    NODE_TITLES,
+    REGION_COLUMNS,
+    REGION_ROWS,
+    REGIONS_PER_CONTINENT,
+    compute_boss_stats as _compute_boss_stats,
+    compute_skirmish_stats as _compute_skirmish_stats,
+    generate_region_map,
+)
 from .models import (
     AddonConfig,
     CampaignState,
@@ -87,17 +97,6 @@ from .models import (
     TurnLedger,
     default_combat_records,
 )
-
-REGIONS_PER_CONTINENT = 5
-REGION_COLUMNS = 10  # Row 0 (Start at bottom) .. Row 9 (Boss at top) = 26 nodes
-REGION_ROWS = 3
-
-NODE_TITLES: dict[str, tuple[str, ...]] = {
-    "outpost": ("Frontier Outpost", "Wayfarer Bazaar", "Relic Trader", "Lantern Camp"),
-    "skirmish": ("Border Skirmish", "Corrupted Watch", "Raider Ridge", "Ash Ambush"),
-    "shrine": ("Ancient Shrine", "Forgotten Obelisk", "Echoing Ruin", "Sunken Vault"),
-    "convoy": ("Supply Convoy", "Citadel Caravan", "Reclamation Cache", "Iron Wagon"),
-}
 
 SKIRMISH_ENEMY_NAMES: dict[str, tuple[str, ...]] = {
     "ashen_steppe": ("Cinder Stalkers", "Ash-Blade Raiders", "Charred Marauders"),
@@ -333,200 +332,11 @@ def compute_turn_target(base_cards: int, dynamic_stride: bool, next_node_kind: s
     base = max(10, min(300, int(base_cards)))
     if not dynamic_stride:
         return base
-    if next_node_kind == "boss":
+    if next_node_kind in ("boss", "elite"):
         return max(15, round(base * 1.4))
-    if next_node_kind in ("outpost", "convoy"):
+    if next_node_kind in ("outpost", "convoy", "cavern", "ruins"):
         return max(10, round(base * 0.75))
     return base
-
-
-def _compute_boss_stats(
-    continent_number: int,
-    region_index: int,
-    difficulty_scale: float,
-    boss_intensity_mult: float,
-) -> tuple[int, int, int]:
-    """Compute Region Boss (hp, atk, defense) for a true upgrade-driven Escalating Wall.
-
-    A fresh Rank-1 party with zero upgrades/Relics will fail even the Region 1 Boss,
-    rewarding players who promote Heroes, build Citadel districts, and equip Relics on the climb.
-    """
-    region_curve = (1.00, 1.14, 1.30, 1.48, 1.68)[min(4, max(0, region_index))]
-    scale = difficulty_scale * boss_intensity_mult * region_curve
-    hp = max(340, round(610 * scale))
-    atk = max(34, round(53 * (0.55 + 0.45 * scale) * (1.0 + 0.08 * region_index)))
-    defense = max(7, round(10.8 * scale + region_index * 1.8))
-    return hp, atk, defense
-
-
-def _compute_skirmish_stats(
-    continent_number: int,
-    region_index: int,
-    difficulty_scale: float,
-    boss_intensity_mult: float,
-) -> tuple[int, int, int]:
-    """Compute Skirmish (hp, atk, defense) for snappy clashes with real attritional chip damage."""
-    region_curve = (0.86, 1.00, 1.15, 1.32, 1.50)[min(4, max(0, region_index))]
-    scale = difficulty_scale * boss_intensity_mult * region_curve
-    hp = max(175, round(320 * scale))
-    atk = max(31, round(49 * (0.58 + 0.42 * scale) * (1.0 + 0.08 * region_index)))
-    defense = max(4, round(5.5 * scale + region_index * 1.2))
-    return hp, atk, defense
-
-
-def generate_region_map(
-    continent_number: int,
-    region_index: int,
-    seed: int,
-    ascension: int = 0,
-    boss_intensity_mult: float = 1.0,
-    difficulty_scale: float = 1.0,
-    reset_count: int = 0,
-    subdeck_name: Optional[str] = None,
-) -> RegionMap:
-    """Deterministically generate a 10-step (26-node) branching Region Map (bottom-to-top)."""
-    rng = random.Random(seed * 997 + region_index * 131 + continent_number * 37 + reset_count * 503)
-    biome = get_biome_for_region(continent_number, region_index)
-    region_name = (
-        f"{subdeck_name} — {biome.name}" if subdeck_name else f"{biome.name} ({region_index + 1}/{REGIONS_PER_CONTINENT})"
-    )
-    boss_name = rng.choice(biome.boss_titles)
-
-    nodes: dict[str, MapNode] = {}
-    start_id = "n_0_1"
-    nodes[start_id] = MapNode(
-        node_id=start_id, col=0, row=1, kind="start", title="Expedition Trailhead", next_ids=[], cleared=True
-    )
-
-    kind_pool = ["skirmish", "skirmish", "skirmish", "shrine", "convoy"]
-    summit_row_kinds = ["outpost", "shrine", "convoy"]
-    rng.shuffle(summit_row_kinds)
-    # Guarantee a mid-region Outpost checkpoint on row 4 so bruised squads have a tactical rest/shop route!
-    mid_outpost_row = rng.randrange(REGION_ROWS)
-
-    skirmish_styles = ("pack", "pack", "pack", "swarm", "swarm", "duo")
-    style_meta = {
-        "pack": (3, "Pack"),
-        "swarm": (5, "Swarm"),
-        "duo": (2, "Elite Duo"),
-    }
-    shrine_bag: list[Any] = list(SHRINE_EVENTS)
-    rng.shuffle(shrine_bag)
-    shrine_idx = 0
-
-    for col in range(1, REGION_COLUMNS - 1):
-        for row in range(REGION_ROWS):
-            nid = f"n_{col}_{row}"
-            if col == 1:
-                kind = ["skirmish", "convoy", "shrine"][row]
-            elif col == 4 and row == mid_outpost_row:
-                kind = "outpost"
-            elif col == REGION_COLUMNS - 2:
-                kind = summit_row_kinds[row]
-            else:
-                kind = rng.choice(kind_pool)
-
-            enc_style = ""
-            enemy_cnt = 0
-            shrine_eid = ""
-            title = rng.choice(NODE_TITLES[kind])
-            if kind == "skirmish":
-                enc_style = "pack" if col == 1 else rng.choice(skirmish_styles)
-                enemy_cnt, style_lbl = style_meta[enc_style]
-                title = f"{title} — {style_lbl} ({enemy_cnt} Foes)"
-            elif kind == "shrine":
-                if shrine_idx >= len(shrine_bag):
-                    shrine_bag = list(SHRINE_EVENTS)
-                    rng.shuffle(shrine_bag)
-                    shrine_idx = 0
-                sev = shrine_bag[shrine_idx]
-                shrine_idx += 1
-                shrine_eid = sev.event_id
-                title = sev.title
-
-            nodes[nid] = MapNode(
-                node_id=nid,
-                col=col,
-                row=row,
-                kind=kind,
-                title=title,
-                next_ids=[],
-                cleared=False,
-                encounter_style=enc_style,
-                enemy_count=enemy_cnt,
-                shrine_event_id=shrine_eid,
-            )
-
-    # Rotate Boss encounter formats across the Continent so Solo, Boss + Escorts & Twin Bosses all shine!
-    if continent_number == 1:
-        boss_format_schedule = ("solo", "escorts", "twins", "escorts", "twins")
-        boss_enc_type = boss_format_schedule[region_index % len(boss_format_schedule)]
-    else:
-        boss_enc_type = rng.choice(("solo", "escorts", "twins"))
-
-    boss_id = f"n_{REGION_COLUMNS - 1}_1"
-    boss_hp, boss_atk, _boss_def = _compute_boss_stats(
-        continent_number, region_index, difficulty_scale, boss_intensity_mult
-    )
-    boss_fmt_tag = {
-        "solo": "Solo Titan",
-        "escorts": "Boss + 2 Escorts",
-        "twins": "Twin Bosses",
-    }.get(boss_enc_type, "Solo Titan")
-    nodes[boss_id] = MapNode(
-        node_id=boss_id,
-        col=REGION_COLUMNS - 1,
-        row=1,
-        kind="boss",
-        title=f"Boss: {boss_name} ({boss_fmt_tag})",
-        next_ids=[],
-        cleared=False,
-        boss_hp=boss_hp,
-        boss_max_hp=boss_hp,
-        boss_attack=boss_atk,
-        encounter_style=f"boss_{boss_enc_type}",
-        enemy_count=1 if boss_enc_type == "solo" else (3 if boss_enc_type == "escorts" else 2),
-    )
-
-    nodes[start_id].next_ids = [f"n_1_{r}" for r in range(REGION_ROWS)]
-
-    for col in range(1, REGION_COLUMNS - 2):
-        incoming_counts = {r: 0 for r in range(REGION_ROWS)}
-        for row in range(REGION_ROWS):
-            nid = f"n_{col}_{row}"
-            candidates = [r for r in (row - 1, row, row + 1) if 0 <= r < REGION_ROWS]
-            chosen = {row}
-            diags = [r for r in candidates if r != row]
-            if diags:
-                chosen.add(rng.choice(diags))
-            sorted_rows = sorted(chosen)
-            nodes[nid].next_ids = [f"n_{col + 1}_{r}" for r in sorted_rows]
-            for r in sorted_rows:
-                incoming_counts[r] += 1
-
-        for target_row, count in incoming_counts.items():
-            if count == 0:
-                src_row = max(0, min(REGION_ROWS - 1, target_row))
-                src_id = f"n_{col}_{src_row}"
-                target_id = f"n_{col + 1}_{target_row}"
-                if target_id not in nodes[src_id].next_ids:
-                    nodes[src_id].next_ids.append(target_id)
-
-    for row in range(REGION_ROWS):
-        nodes[f"n_{REGION_COLUMNS - 2}_{row}"].next_ids = [boss_id]
-
-    return RegionMap(
-        region_index=region_index,
-        name=region_name,
-        biome_id=biome.biome_id,
-        boss_name=boss_name,
-        nodes=nodes,
-        current_node_id=start_id,
-        completed=False,
-        turns_spent=0,
-        reset_count=reset_count,
-        boss_encounter_type=boss_enc_type,
-    )
 
 
 def create_continent(
@@ -2217,6 +2027,286 @@ def _build_convoy_offer(
     }
 
 
+def _build_cavern_offer(
+    state: CampaignState,
+    node_id: str,
+    title: str,
+    rng_seed: int,
+    ledger_dict: Optional[dict[str, Any]] = None,
+    include_heirloom: bool = True,
+) -> dict[str, Any]:
+    """Generate a Forgotten Cavern exploration offer: Safe Vein Excavation vs. Deep Chasm Ambush."""
+    assert state.continent is not None
+    rng = random.Random(rng_seed ^ 0xCA7E2)
+    scale = 1.0 + 0.14 * state.continent.ascension + 0.08 * state.continent.region_index
+    heirloom = roll_ultra_rare_heirloom(state, "cavern", rng_seed) if include_heirloom else None
+    advance_pity(state.citadel, "hero_gear", 10.0)
+
+    vm, is_rich = _roll_variance(rng)
+    sal_amt = max(30, round(72 * scale * vm))
+    gold_amt = max(25, round(62 * scale * vm))
+
+    # Pre-roll a safe excavation bonus (Uncommon Region Blessing or Tactical Scroll)
+    active_b = set(state.continent.active_region_blessings)
+    bonus_blessing_id = ""
+    bonus_scroll_id = ""
+    bonus_tag = ""
+    if rng.random() < 0.65:
+        elig_b = [b for bid, b in REGION_BLESSINGS.items() if b.rarity in ("common", "uncommon") and bid not in active_b]
+        if elig_b:
+            picked_b = rng.choice(elig_b)
+            bonus_blessing_id = picked_b.effect_id
+            bonus_tag = f"Blessing: {picked_b.name}"
+    if not bonus_blessing_id:
+        picked_s = rng.choice(list(EXPEDITION_SCROLLS.values()))
+        bonus_scroll_id = picked_s.scroll_id
+        bonus_tag = f"Scroll: {picked_s.name}"
+
+    exc_tags = [f"+{sal_amt} Salvage", f"+{gold_amt} Gold", bonus_tag]
+    return {
+        "node_id": node_id,
+        "kind": "cavern",
+        "title": title,
+        "subtitle": "Sapphire crystal veins gleam in the abyss. Excavate safely or descend into a Deep Chasm Ambush:",
+        "heirloom_found": heirloom,
+        "rng_seed": rng_seed,
+        "excavate_payload": {
+            "reward": {"salvage": sal_amt, "gold": gold_amt},
+            "bonus_blessing_id": bonus_blessing_id,
+            "bonus_scroll_id": bonus_scroll_id,
+            "stat_tags": exc_tags,
+            "is_rich_haul": is_rich,
+            "variance_pct": _variance_pct(vm),
+        },
+        "deep_delve_tags": ["Subterranean Ambush", "Guaranteed 2× Rare+ Relics", "+Ultra-Mythic & Gear Pity"],
+        "ledger": ledger_dict or {},
+    }
+
+
+def _build_ruins_offer(
+    state: CampaignState,
+    node_id: str,
+    title: str,
+    rng_seed: int,
+    ledger_dict: Optional[dict[str, Any]] = None,
+    include_heirloom: bool = True,
+) -> dict[str, Any]:
+    """Generate an Abandoned Town scavenge offer across 3 distinct districts (Armory, Apothecary, Vault)."""
+    assert state.continent is not None
+    rng = random.Random(rng_seed ^ 0x201A5)
+    scale = 1.0 + 0.14 * state.continent.ascension + 0.08 * state.continent.region_index
+    heirloom = roll_ultra_rare_heirloom(state, "ruins", rng_seed) if include_heirloom else None
+    advance_pity(state.citadel, "hero_gear", 12.0)
+
+    # District 1: Ruined Armory (45% Rare+ Sealed Relic Crate OR 55% +1 Temp Relic Polish + Salvage)
+    grants_rare_crate = rng.random() < 0.45
+    arm_vm, arm_rich = _roll_variance(rng)
+    arm_sal = max(25, round(60 * scale * arm_vm))
+    if grants_rare_crate:
+        arm_tags = ["Sealed Rare+ Relic Crate", "74% Rare / 26% Mythic"]
+        arm_desc = "Pry open a collapsed blacksmith vault containing a guaranteed Rare or Mythic Relic!"
+    else:
+        arm_tags = ["+1 Temp Tier Best Relic", f"+{arm_sal} Salvage"]
+        arm_desc = "Recover masterwork whetstones (+1 Temp Tier to best Relic) and forged Salvage ore."
+
+    # District 2: Overgrown Apothecary (Uncommon/Rare Region Blessing + 18% Squad HP)
+    active_b = set(state.continent.active_region_blessings)
+    elig_b = [b for bid, b in REGION_BLESSINGS.items() if b.rarity in ("uncommon", "rare") and bid not in active_b] or [
+        b for bid, b in REGION_BLESSINGS.items() if bid not in active_b
+    ]
+    picked_b = rng.choice(elig_b) if elig_b else None
+    apo_tags = ["+18% Squad HP"]
+    if picked_b is not None:
+        apo_tags.append(f"Blessing: {picked_b.name}")
+    apo_desc = (
+        f"Mend wounds (+18% Squad HP) and claim {picked_b.name} ({picked_b.rarity.title()} Region Blessing)."
+        if picked_b is not None
+        else "Tend every Hero's wounds (+18% Squad HP) from intact apothecary stocks."
+    )
+
+    # District 3: Mayor's Vault (High Gold + Insight + 18% rare Wheel Banish Seal)
+    v_vm, v_rich = _roll_variance(rng)
+    v_gold = max(35, round(92 * scale * v_vm))
+    v_ins = max(30, round(88 * scale * v_vm))
+    grants_banish = (
+        int(getattr(state.continent, "wheel_banishes", 0)) < MAX_WHEEL_BANISHES
+        and rng.random() < 0.18
+    )
+    vault_tags = [f"+{v_gold} Gold", f"+{v_ins} Insight"]
+    if grants_banish:
+        vault_tags.append("★ Wheel Banish Seal!")
+    vault_desc = (
+        "Crack the town treasury for Gold, Insight, AND a rare Wheel Banish Seal!"
+        if grants_banish
+        else "Crack the abandoned town treasury for a rich haul of Gold and Citadel Insight."
+    )
+
+    districts = [
+        {
+            "district_id": "ruins_armory",
+            "label": "Ruined Armory",
+            "rarity": "rare" if grants_rare_crate else "uncommon",
+            "grants_rare_crate": grants_rare_crate,
+            "reward": {} if grants_rare_crate else {"salvage": arm_sal},
+            "stat_tags": arm_tags,
+            "description": arm_desc,
+            "is_rich_haul": (not grants_rare_crate) and arm_rich,
+            "variance_pct": _variance_pct(arm_vm) if not grants_rare_crate else 0,
+        },
+        {
+            "district_id": "ruins_apothecary",
+            "label": "Overgrown Apothecary",
+            "rarity": picked_b.rarity if picked_b is not None else "common",
+            "blessing_id": picked_b.effect_id if picked_b is not None else "",
+            "heal_pct": 18,
+            "stat_tags": apo_tags,
+            "description": apo_desc,
+            "is_rich_haul": False,
+            "variance_pct": 0,
+        },
+        {
+            "district_id": "ruins_vault",
+            "label": "Mayor's Vault",
+            "rarity": "rare" if grants_banish else "fixed",
+            "grants_banish": grants_banish,
+            "reward": {"gold": v_gold, "insight": v_ins},
+            "stat_tags": vault_tags,
+            "description": vault_desc,
+            "is_rich_haul": v_rich,
+            "variance_pct": _variance_pct(v_vm),
+        },
+    ]
+    return {
+        "node_id": node_id,
+        "kind": "ruins",
+        "title": title,
+        "subtitle": "Lanterns flicker across the ruined frontier square. Choose 1 district to scavenge:",
+        "heirloom_found": heirloom,
+        "rng_seed": rng_seed,
+        "districts": districts,
+        "ledger": ledger_dict or {},
+    }
+
+
+def _enter_elite_arena_node(
+    state: CampaignState,
+    node: MapNode,
+    config: AddonConfig,
+    calibration: Optional[CollectionCalibration],
+    ledger: TurnLedger,
+    rng_seed: int,
+) -> tuple[bool, str]:
+    """Run a high-stakes Cursed Arena Champion Trial awarding Rare+ Relics & elevated pity."""
+    assert state.continent is not None
+    region = state.continent.region
+    s_hp, s_atk, s_def = _compute_skirmish_stats(
+        state.continent.number,
+        state.continent.region_index,
+        state.continent.difficulty_scale,
+        state.citadel.deck_profile.boss_intensity_mult,
+    )
+    champ_hp = round(s_hp * 1.18)
+    champ_atk = round(s_atk * 1.12)
+    champ_def = round(s_def * 1.10)
+    enemies_spec = build_encounter_enemies(
+        encounter_style="pack",
+        biome_id=region.biome_id,
+        base_name="Arena Champions",
+        base_hp=champ_hp,
+        base_atk=champ_atk,
+        base_def=champ_def,
+        seed=rng_seed ^ 0xE117E,
+    )
+    for sp in enemies_spec:
+        sp["name"] = f"Champion {sp['name']}"
+
+    replay = run_auto_battle(
+        state=state,
+        enemy_name=f"{node.title.split(' — ')[0]} Champions",
+        is_boss=False,
+        biome_id=region.biome_id,
+        enemy_hp=champ_hp,
+        enemy_atk=champ_atk,
+        enemy_def=champ_def,
+        ledger=ledger,
+        seed=rng_seed ^ 0xE117E,
+        enemies_spec=enemies_spec,
+        encounter_label="Cursed Arena Trial",
+    )
+    _consume_single_battle_tonics(state)
+    _record_battle_stats(state, replay, "duo", is_boss=False)
+    if not replay["victory"]:
+        _trigger_region_checkpoint_reset(state, config, calibration, "Arena Champions", replay)
+        return True, "Fallen in the Cursed Arena! Region Checkpoint Reset triggered."
+
+    state.continent.hero_hp.update(replay["final_hero_hp"])
+    sync_hero_hp_map(state)
+    rng = random.Random(rng_seed ^ 0xE117F)
+    base_var, base_rich = _roll_variance(rng)
+    effort_bonus = (1.0 + 0.04 * max(0.0, ledger.avg_difficulty - 4.0) + 0.02 * ledger.overdue_cards) * 1.55
+    gold_loot = max(20, round((42.0 + state.continent.number * 9.0) * effort_bonus * base_var))
+    grit_loot = max(16, round((26.0 + ledger.hard_count * 1.2) * effort_bonus * base_var))
+    salvage_loot = max(16, round((22.0 + ledger.overdue_cards * 0.9) * effort_bonus * base_var))
+    state.resources.add(ResourceBundle(gold=gold_loot, grit=grit_loot, salvage=salvage_loot))
+
+    heirloom = roll_ultra_rare_heirloom(state, "elite", rng_seed)
+    advance_pity(state.citadel, "hero_gear", 15.0)
+    draft_relics = _pick_shop_relics(state, count=2, rng_seed=rng_seed ^ 0xE117E, min_rarity="rare")
+    _, skip_sal = relic_dismantle_payout(draft_relics[0], ascension=state.continent.ascension) if draft_relics else (0, 60)
+
+    rich_note = " (✦ Rich Haul!)" if base_rich else ""
+    state.active_node_offer = {
+        "node_id": node.node_id,
+        "kind": "skirmish",
+        "is_elite_arena": True,
+        "title": "Cursed Arena Conquered!",
+        "subtitle": (
+            f"Looted +{gold_loot} Gold, +{grit_loot} Grit, +{salvage_loot} Salvage{rich_note}! "
+            "Claim or Dismantle 1 Rare+ Arena Trophy Relic:"
+        ),
+        "battle_replay": replay,
+        "heirloom_found": heirloom,
+        "spoils_choices": [],
+        "draft_relics": draft_relics,
+        "bonus_tonic_id": None,
+        "bonus_tonic_claimed": False,
+        "base_loot": {"gold": int(gold_loot), "grit": int(grit_loot), "salvage": int(salvage_loot)},
+        "base_loot_rich_haul": base_rich,
+        "base_loot_variance_pct": _variance_pct(base_var),
+        "skip_salvage_bonus": skip_sal,
+        "ledger": ledger.to_dict(),
+    }
+    return True, "Conquered the Cursed Arena Champions!"
+
+
+def debug_launch_poi_preview(
+    state: CampaignState,
+    config: AddonConfig,
+    poi_kind: str = "cavern",
+) -> str:
+    """Sandbox helper to preview Forgotten Cavern, Abandoned Town, or Cursed Arena immediately."""
+    ensure_campaign_initialized(state, config)
+    assert state.continent is not None
+    region = state.continent.region
+    seed = 7777 + state.total_turns_resolved * 19 + len(poi_kind) * 31
+    if poi_kind == "ruins":
+        state.active_node_offer = _build_ruins_offer(
+            state, region.current_node_id, "[Sandbox] Abandoned Town", seed, include_heirloom=False
+        )
+        return "Opened Abandoned Town preview!"
+    if poi_kind == "elite":
+        dummy = MapNode(
+            node_id=region.current_node_id, col=5, row=1, kind="elite",
+            title="Cursed Arena — Champion Trial (3 Foes)", encounter_style="elite_champion", enemy_count=3,
+        )
+        _, msg = _enter_elite_arena_node(state, dummy, config, None, TurnLedger(cards_reviewed=50), seed)
+        return f"[Sandbox] {msg}"
+    state.active_node_offer = _build_cavern_offer(
+        state, region.current_node_id, "[Sandbox] Forgotten Cavern", seed, include_heirloom=False
+    )
+    return "Opened Forgotten Cavern preview!"
+
+
 def enter_map_node(
     state: CampaignState,
     node_id: str,
@@ -2437,6 +2527,29 @@ def enter_map_node(
             allow_contraband=True,
         )
         return True, f"Rendezvous with {node.title}."
+
+    if node.kind == "cavern":
+        state.active_node_offer = _build_cavern_offer(
+            state,
+            node_id=node_id,
+            title=node.title,
+            rng_seed=rng_seed,
+            ledger_dict=ledger.to_dict(),
+        )
+        return True, f"Discovered {node.title}."
+
+    if node.kind == "ruins":
+        state.active_node_offer = _build_ruins_offer(
+            state,
+            node_id=node_id,
+            title=node.title,
+            rng_seed=rng_seed,
+            ledger_dict=ledger.to_dict(),
+        )
+        return True, f"Entered {node.title}."
+
+    if node.kind == "elite":
+        return _enter_elite_arena_node(state, node, config, calibration, ledger, rng_seed)
 
     # --- Region Boss Live Auto-Battle Showdown ---
     b_hp_base, _b_atk, b_def = _compute_boss_stats(
@@ -3351,6 +3464,196 @@ def resolve_node_choice(
             state.active_node_offer = None
             return True, f"Set sail for Continent {state.continent.number}: {state.continent.name}!"
         return False, "Spin the Relic Carry Wheel before departing!"
+
+    if kind == "cavern":
+        if action_id == "cavern_excavate":
+            exc = offer.get("excavate_payload") or {}
+            rew = exc.get("reward") or {}
+            state.resources.add(ResourceBundle.from_dict(rew))
+            extra = ""
+            if exc.get("bonus_scroll_id"):
+                ok_s, msg_s = _apply_expedition_scroll(state, str(exc["bonus_scroll_id"]))
+                if ok_s:
+                    extra = f" {msg_s}"
+            elif exc.get("bonus_blessing_id"):
+                ok_b, msg_b = _apply_tonic_or_blessing(state, "blessing", str(exc["bonus_blessing_id"]))
+                if ok_b:
+                    extra = f" {msg_b}"
+            if node is not None:
+                node.cleared = True
+            state.active_node_offer = None
+            return True, f"Excavated crystal vein!{extra}"
+
+        if action_id == "cavern_deep_delve":
+            s_hp, s_atk, s_def = _compute_skirmish_stats(
+                state.continent.number,
+                state.continent.region_index,
+                state.continent.difficulty_scale,
+                state.citadel.deck_profile.boss_intensity_mult,
+            )
+            delve_archs = ("bone_colossus", "sapper_breaker", "shadow_wraith")
+            delve_specs = []
+            for idx, aid in enumerate(delve_archs):
+                adef = ENEMY_ARCHETYPES[aid]
+                hp_v = max(36, round(s_hp * 0.44 * adef.hp_mult))
+                atk_v = max(10, round(s_atk * 0.56 * adef.atk_mult))
+                def_v = max(2, round(s_def * 0.85 * adef.def_mult))
+                delve_specs.append(
+                    {
+                        "enemy_id": f"e_{idx}",
+                        "name": f"Deep {adef.label}",
+                        "archetype": aid,
+                        "row": adef.row,
+                        "is_boss": False,
+                        "biome_id": state.continent.region.biome_id,
+                        "portrait_category": "enemies",
+                        "portrait_key": aid,
+                        "hp": hp_v,
+                        "max_hp": hp_v,
+                        "atk": atk_v,
+                        "defense": def_v,
+                        "crit": adef.crit,
+                        "dodge": adef.dodge,
+                        "aggro_weight": adef.aggro_weight,
+                        "trait_id": aid,
+                        "trait_name": adef.label,
+                        "vfx": adef.vfx,
+                        "shield": round(hp_v * 0.12) if aid == "bone_colossus" else 0,
+                    }
+                )
+            d_seed = int(offer.get("rng_seed", 404)) ^ 0xD31F
+            ledger = TurnLedger.from_dict(offer.get("ledger"))
+            replay = run_auto_battle(
+                state=state,
+                enemy_name="Cavern Guardians",
+                is_boss=False,
+                biome_id=state.continent.region.biome_id,
+                enemy_hp=s_hp,
+                enemy_atk=s_atk,
+                enemy_def=s_def,
+                ledger=ledger,
+                seed=d_seed,
+                enemies_spec=delve_specs,
+                encounter_label="Deep Cavern Ambush",
+            )
+            _consume_single_battle_tonics(state)
+            _record_battle_stats(state, replay, "duo", is_boss=False)
+            if not replay["victory"]:
+                _trigger_region_checkpoint_reset(state, config, calibration, "Cavern Guardians", replay)
+                return True, "Overwhelmed in the Deep Cavern! Region Checkpoint Reset triggered."
+
+            state.continent.hero_hp.update(replay["final_hero_hp"])
+            sync_hero_hp_map(state)
+            scale = 1.0 + 0.14 * state.continent.ascension + 0.08 * state.continent.region_index
+            g_win = max(25, round(78 * scale))
+            s_win = max(25, round(65 * scale))
+            state.resources.add(ResourceBundle(gold=g_win, salvage=s_win))
+            advance_pity(state.citadel, "ultra_mythic", 1.0)
+            advance_pity(state.citadel, "hero_gear", 5.0)
+            rare_picks = _pick_shop_relics(state, count=2, rng_seed=d_seed, min_rarity="rare")
+            _, skip_sal = relic_dismantle_payout(rare_picks[0], ascension=state.continent.ascension) if rare_picks else (0, 50)
+            state.active_node_offer = {
+                "node_id": offer["node_id"],
+                "kind": "skirmish",
+                "is_elite_arena": True,
+                "title": "Deep Cavern Cleared!",
+                "subtitle": f"Looted +{g_win} Gold & +{s_win} Salvage! Claim or Dismantle a Rare+ Subterranean Relic:",
+                "battle_replay": replay,
+                "spoils_choices": [],
+                "draft_relics": rare_picks,
+                "bonus_tonic_id": None,
+                "bonus_tonic_claimed": False,
+                "base_loot": {"gold": g_win, "grit": 0, "salvage": s_win},
+                "base_loot_rich_haul": False,
+                "base_loot_variance_pct": 0,
+                "skip_salvage_bonus": skip_sal,
+                "ledger": ledger.to_dict(),
+            }
+            return True, "Conquered the Deep Cavern Ambush — Rare+ Relics uncovered!"
+        return False, "Unknown cavern action."
+
+    if kind == "ruins":
+        base_action, replace_id, do_convert = _parse_effect_action(action_id)
+        dist = next((d for d in offer.get("districts", []) if d["district_id"] == base_action), None)
+        if dist is None:
+            return False, "Unknown ruined town district."
+
+        if base_action == "ruins_armory":
+            if dist.get("grants_rare_crate"):
+                picked = _pick_shop_relics(state, count=1, rng_seed=int(offer.get("rng_seed", 1)) ^ 0xA240, min_rarity="rare")
+                if picked:
+                    winner_rid = picked[0]
+                    owned_set = set(state.continent.expedition_relics)
+                    crate_pool = [r for r, rd in RELICS.items() if rd.rarity in ("rare", "mythic") and r not in owned_set] or [
+                        r for r, rd in RELICS.items() if rd.rarity in ("rare", "mythic")
+                    ]
+                    if winner_rid not in crate_pool:
+                        crate_pool.append(winner_rid)
+                    if node is not None:
+                        node.cleared = True
+                    if len(state.continent.expedition_relics) < MAX_EXPEDITION_RELICS:
+                        _grant_relic(state, winner_rid)
+                        state.active_node_offer = {
+                            "node_id": offer["node_id"],
+                            "kind": "relic_crate",
+                            "title": f"Ruined Armory Cache — {RELICS[winner_rid].name}",
+                            "subtitle": "Unsealed a Rare+ Relic hidden beneath the collapsed forge!",
+                            "winner_relic_id": winner_rid,
+                            "crate_pool": crate_pool,
+                            "rarity_weights": dict(SHRINE_CRATE_RARITY_WEIGHTS),
+                            "source_title": "Ruined Armory",
+                            "crate_spun": False,
+                        }
+                        return True, f"Recovered {RELICS[winner_rid].name} from the Ruined Armory!"
+                    if winner_rid not in state.citadel.discovered_relics:
+                        state.citadel.discovered_relics.append(winner_rid)
+                    state.active_node_offer = {
+                        "node_id": offer["node_id"],
+                        "kind": "relic_swap",
+                        "title": f"Pack Full ({MAX_EXPEDITION_RELICS}/{MAX_EXPEDITION_RELICS}) — {RELICS[winner_rid].name}",
+                        "subtitle": "From Ruined Armory: swap an equipped Relic or dismantle for Insight & Salvage.",
+                        "incoming_relic_id": winner_rid,
+                        "source_title": "Ruined Armory",
+                        "crate_pool": crate_pool,
+                        "rarity_weights": dict(SHRINE_CRATE_RARITY_WEIGHTS),
+                        "crate_spun": False,
+                    }
+                    return True, f"Discovered {RELICS[winner_rid].name} in the Ruined Armory!"
+            rew = dist.get("reward") or {}
+            state.resources.add(ResourceBundle.from_dict(rew))
+            ok_t, msg_t = _apply_expedition_scroll(state, "relic_tempering_kit")
+            if node is not None:
+                node.cleared = True
+            state.active_node_offer = None
+            return True, f"Scavenged Ruined Armory! {msg_t if ok_t else ''}"
+
+        if base_action == "ruins_apothecary":
+            bid = str(dist.get("blessing_id") or "")
+            msg_eff = ""
+            if bid:
+                ok_eff, msg_eff = _apply_tonic_or_blessing(
+                    state, "blessing", bid, replace_id=replace_id, convert=do_convert
+                )
+                if not ok_eff:
+                    return False, msg_eff
+            healed = heal_all_heroes_pct(state, float(dist.get("heal_pct", 18)))
+            if node is not None:
+                node.cleared = True
+            state.active_node_offer = None
+            return True, f"Scavenged Overgrown Apothecary (+{healed} Squad HP). {msg_eff}".strip()
+
+        if base_action == "ruins_vault":
+            rew = dist.get("reward") or {}
+            state.resources.add(ResourceBundle.from_dict(rew))
+            banish_note = ""
+            if dist.get("grants_banish") and int(getattr(state.continent, "wheel_banishes", 0)) < MAX_WHEEL_BANISHES:
+                state.continent.wheel_banishes += 1
+                banish_note = f" Found rare Wheel Banish Seal ({state.continent.wheel_banishes}/{MAX_WHEEL_BANISHES})!"
+            if node is not None:
+                node.cleared = True
+            state.active_node_offer = None
+            return True, f"Looted Mayor's Vault!{banish_note}"
+        return False, "Unknown ruined town choice."
 
     if kind == "boss_victory":
         if action_id == "claim_bonus_tonic" or action_id.startswith("claim_bonus_tonic:"):

@@ -36,6 +36,9 @@ NODE_META: dict[str, tuple[str, str, str]] = {
     "skirmish": ("skirmish_pack", "#E06C75", "Frontier Skirmish — Live Auto-Battle + Battlefield Spoils"),
     "shrine": ("node_shrine", "#C084FC", "Ancient Shrine — 2 variable choices (rare Relic Crate or Heirloom chance)"),
     "convoy": ("node_convoy", "#56D4E0", "Supply Convoy — 1 guaranteed Healing/Siege crate + 2 variable crates"),
+    "cavern": ("node_cavern", "#56D4E0", "Forgotten Cavern — Safe crystal excavation or Deep Chasm ambush for 2× Rare+ Relics"),
+    "ruins": ("node_ruins", "#E5C07B", "Abandoned Town — Scavenge Ruined Armory, Apothecary, or Mayor's Vault (chase loot)"),
+    "elite": ("node_elite", "#FF5A67", "Cursed Arena — Tough Champion Trial for 1.55× spoils, 2× Rare+ Relics & high Pity"),
     "boss": ("node_boss", "#F6C85F", "Region Citadel Boss — Live Showdown Battle"),
 }
 
@@ -147,10 +150,13 @@ def _resolve_node_visuals(node: MapNode) -> tuple[str, str, str, str, str]:
     short = {
         "outpost": "Outpost",
         "convoy": "Convoy",
+        "cavern": "Cavern",
+        "ruins": "Ruins",
+        "elite": "Arena",
         "start": "Trailhead",
         "boss": "Boss",
     }.get(node.kind, node.kind.title())
-    pip = {"outpost": "⛺", "convoy": "📦"}.get(node.kind, "")
+    pip = {"outpost": "⛺", "convoy": "📦", "cavern": "◈", "ruins": "🏛", "elite": "⚔"}.get(node.kind, "")
     return (emblem, accent, short, pip, desc)
 
 
