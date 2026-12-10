@@ -8,6 +8,7 @@ import time
 from typing import Any, Optional
 
 from .combat import build_encounter_enemies, run_auto_battle
+from .stats import compute_hero_stats
 from .content import (
     CARAVAN_TRADES,
     CITADEL_DISTRICTS,
@@ -37,7 +38,6 @@ from .content import (
     WHEEL_BANISH_REFUND_INSIGHT,
     WHEEL_BANISH_REFUND_SALVAGE,
     aggregate_party_and_citadel_mods,
-    compute_hero_combat_stats,
     compute_party_combat_rating,
     district_upgrade_cost,
     effect_convert_payout,
@@ -258,7 +258,7 @@ def sync_hero_hp_map(state: CampaignState, full_heal: bool = False) -> None:
             tracked_ids.append(cid)
 
     for cid in tracked_ids:
-        max_hp = compute_hero_combat_stats(state, cid)["max_hp"]
+        max_hp = compute_hero_stats(state, cid).final["max_hp"]
         if full_heal or cid not in existing_map:
             cur = max_hp
         else:
@@ -270,7 +270,7 @@ def sync_hero_hp_map(state: CampaignState, full_heal: bool = False) -> None:
     for cid in state.citadel.active_party[:3]:
         if cid not in GUILD_CLASSES:
             continue
-        max_hp = compute_hero_combat_stats(state, cid)["max_hp"]
+        max_hp = compute_hero_stats(state, cid).final["max_hp"]
         total_hp += new_map.get(cid, max_hp)
         total_max += max_hp
 
@@ -288,7 +288,7 @@ def heal_all_heroes_pct(state: CampaignState, pct: float) -> int:
     for cid in state.citadel.active_party[:3]:
         if cid not in GUILD_CLASSES:
             continue
-        max_hp = compute_hero_combat_stats(state, cid)["max_hp"]
+        max_hp = compute_hero_stats(state, cid).final["max_hp"]
         before = state.continent.hero_hp.get(cid, max_hp)
         after = min(max_hp, before + max(1, round(max_hp * (pct / 100.0))))
         state.continent.hero_hp[cid] = after
@@ -306,7 +306,7 @@ def damage_all_heroes_pct(state: CampaignState, pct: float) -> int:
     for cid in state.citadel.active_party[:3]:
         if cid not in GUILD_CLASSES:
             continue
-        max_hp = compute_hero_combat_stats(state, cid)["max_hp"]
+        max_hp = compute_hero_stats(state, cid).final["max_hp"]
         before = state.continent.hero_hp.get(cid, max_hp)
         delta = max(1, round(max_hp * (pct / 100.0)))
         after = max(1, before - delta)
@@ -320,7 +320,7 @@ def compute_party_max_hp(state: CampaignState) -> int:
     total = 0
     for cid in state.citadel.active_party[:3]:
         if cid in GUILD_CLASSES:
-            total += compute_hero_combat_stats(state, cid)["max_hp"]
+            total += compute_hero_stats(state, cid).final["max_hp"]
     return max(100, total)
 
 
@@ -831,7 +831,7 @@ def _apply_expedition_scroll(state: CampaignState, scroll_id: str) -> tuple[bool
         for cid in state.citadel.active_party[:3]:
             if cid not in GUILD_CLASSES:
                 continue
-            mhp = max(1, int(compute_hero_combat_stats(state, cid)["max_hp"]))
+            mhp = max(1, int(compute_hero_stats(state, cid).final["max_hp"]))
             chp = int(state.continent.hero_hp.get(cid, mhp))
             ratio = chp / float(mhp)
             if ratio < best_ratio:
