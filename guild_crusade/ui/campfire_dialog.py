@@ -98,6 +98,7 @@ from ..engine.world import (
     debug_fill_tonics_and_blessings,
     debug_grant_sample_relics,
     debug_launch_test_battle,
+    debug_launch_poi_preview,
     debug_launch_ultimates_debuffs_showcase,
     debug_preview_continent_complete,
     debug_preview_convoy,
@@ -125,6 +126,7 @@ from ..engine.world import (
 from .assets import load_pixmap
 from .battle_arena import BattleArenaWidget
 from .map_canvas import RegionMapCanvas
+from .views.poi_views import build_poi_fullscreen_widget
 from .node_effects import (
     SHRINE_MOOD_COLORS,
     BattleRewardBackdrop,
@@ -5123,7 +5125,7 @@ class CampfireDialog(QDialog):
                 cl.addWidget(btn)
                 reward_btns.append(btn)
 
-                if is_boss_victory:
+                if is_boss_victory or len(draft_relics) >= 2:
                     d_ins, d_sal = relic_dismantle_payout(rid, ascension=(cont.ascension if cont else 0))
                     dbtn = QPushButton(f"🔥 Dismantle (+{d_ins}I / +{d_sal}S)")
                     dbtn.setMinimumHeight(26)
@@ -5162,8 +5164,8 @@ class CampfireDialog(QDialog):
                 _attach_deal(card, card_idx, rcol)
                 card_idx += 1
 
-            # Skirmish Relic Drop pairs the Relic with a Rarity-Scaled Dismantle option (keeps Blueprint!)
-            if kind == "skirmish":
+            # Single Skirmish Relic Drop pairs the Relic with a Rarity-Scaled Dismantle option (keeps Blueprint!)
+            if kind == "skirmish" and len(draft_relics) == 1:
                 rid0 = draft_relics[0]
                 r0_def = RELICS[rid0]
                 r0_col = RARITY_COLORS.get(r0_def.rarity, "#CBD5E1")
@@ -5622,6 +5624,14 @@ class CampfireDialog(QDialog):
                 self._tabs.setVisible(False)
                 self._battle_stage_container.setVisible(True)
                 self._render_convoy_fullscreen(offer)
+                return
+
+            if kind in ("cavern", "ruins"):
+                self._decision_spotlight.overlay.set_active(False)
+                self._header.setVisible(False)
+                self._tabs.setVisible(False)
+                self._battle_stage_container.setVisible(True)
+                self._render_poi_fullscreen(offer)
                 return
 
             if kind == "region_defeat":
@@ -7379,6 +7389,27 @@ class CampfireDialog(QDialog):
         root.addStretch(1)
         root.addWidget(self._build_fullscreen_loadout_hp_bar())
         self._battle_stage_layout.addWidget(outer, 1)
+
+    def _render_poi_fullscreen(self, offer: dict[str, Any]) -> None:
+        """Render Forgotten Cavern or Abandoned Town fullscreen scenic encounter view."""
+        self._clear_layout(self._battle_stage_layout)
+        self._active_battle_arena = None
+
+        def _on_poi_blessing(district_action: str, blessing_id: str) -> None:
+            self._acquire_effect_choice(
+                district_action,
+                "blessing",
+                blessing_id,
+                source_label="Abandoned Town" if offer.get("kind") == "ruins" else "Forgotten Cavern",
+            )
+
+        widget = build_poi_fullscreen_widget(
+            self._state,
+            offer,
+            on_action=self._on_node_action,
+            on_blessing_choice=_on_poi_blessing,
+        )
+        self._battle_stage_layout.addWidget(widget, 1)
 
     def _build_battle_defeat_overlay(self, offer: dict[str, Any], animate_shatter: bool = True) -> QWidget:
         """Compact, low-text floating Death Summary card with continuing blood-fill & auto-shattering lost Relics."""
@@ -10414,6 +10445,9 @@ class CampfireDialog(QDialog):
         _add_dbg_btn(13, 1, "⚗ Fill 2/2 Tonics + Blessings (Test Swap)", self._dbg_fill_tonics_and_blessings)
         _add_dbg_btn(14, 0, "♻ Reset Sandbox Database", self._dbg_reset_sandbox)
         _add_dbg_btn(14, 1, "✦ Showcase: Ultimates && Debuffs Battle", self._dbg_ultimates_debuffs_battle, primary=True)
+        _add_dbg_btn(15, 0, "◈ Preview Forgotten Cavern", lambda: self._dbg_preview_poi("cavern"))
+        _add_dbg_btn(15, 1, "🏛 Preview Abandoned Town", lambda: self._dbg_preview_poi("ruins"))
+        _add_dbg_btn(16, 0, "⚔ Launch Cursed Arena Trial", lambda: self._dbg_preview_poi("elite"), primary=True)
 
         self._debug_layout.addLayout(grid)
         self._debug_layout.addStretch(1)
@@ -10550,6 +10584,12 @@ class CampfireDialog(QDialog):
         msg = debug_launch_ultimates_debuffs_showcase(
             self._state, self._config, calibration=self._calibration
         )
+        self._persist_and_refresh(f"[Sandbox] {msg}")
+        self._tabs.setCurrentIndex(0)
+
+    def _dbg_preview_poi(self, poi_kind: str) -> None:
+        self._battle_revealed_id = None
+        msg = debug_launch_poi_preview(self._state, self._config, poi_kind=poi_kind)
         self._persist_and_refresh(f"[Sandbox] {msg}")
         self._tabs.setCurrentIndex(0)
 
